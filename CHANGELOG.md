@@ -4,6 +4,9 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 
 ## [Unreleased]
 
+- The server uses curve25519-dalek 5.1.0, which fixes RUSTSEC-2026-0620, a wrong result of scalar multiplication
+  in the library's AVX-512 backend. Crucible's builds never enabled that backend, so 0.1.3 was not affected. The
+  server also moves to pin-project-lite 0.2.19, since crates.io yanked versions 0.2.14 to 0.2.18.
 - The span list, the filtered trace list and search return their rows while deletions wait to be applied, and an
   MCP read returns its rows for more than 128 servers of one capture source: each value list of a statement is one
   ClickHouse parameter, so no request passes the default `http_max_fields` of 1,000. In 0.1.3 ClickHouse refused
