@@ -3,7 +3,9 @@
 //! dashboards that duplicate into rows, and the built-in dashboards without a control plane.
 
 use axum::http::Method;
-use crucible_plan::{Source, SourceSchema};
+use crucible_control::{Dashboard, JsonDoc, Repos as _, Widget};
+use crucible_plan::{MAX_LIST, Source, SourceSchema};
+use crucible_records::{DashboardId, Uuid, WidgetId};
 use serde_json::{Value, json};
 
 use crate::identity::{As, PASSWORD, call, platform_with, session};
@@ -368,6 +370,127 @@ fn a_widget_query_is_checked_against_the_metrics_schema_and_its_kind() {
             .send(Method::POST, "", &p.owner, Some(untitled), None)
             .await;
         assert_eq!(refused.field_errors(), [("/name", "invalid")]);
+    });
+}
+
+/// A widget's `in` condition takes the distinct values `metrics/query` reads, at most 512: a longer list is refused
+/// when the widget is saved. A widget stored with one, as 0.1.3 saved it, is served, and its query answers 422
+/// when it runs, until an edit splits the list.
+#[test]
+fn a_widget_filter_list_above_512_values_is_refused_when_saved_and_when_run() {
+    run(|env| async move {
+        let world = World::new(10);
+        let p = platform_with(&env, &world, false).await;
+        let c = Client { router: &p.router };
+        let condition =
+            |values: &[String]| json!({"in": {"field": "environment", "values": values}});
+        let values: Vec<String> = (0..=MAX_LIST).map(|i| format!("env-{i}")).collect();
+        let mut long = stat("Long", 0, 0);
+        long["query"]["filter"] = condition(&values);
+
+        let body = json!({"name": "Long", "widgets": [long.clone()]});
+        let refused = c.send(Method::POST, "", &p.owner, Some(body), None).await;
+        refused.assert_problem(422, "validation_failed");
+        assert_eq!(
+            refused.field_errors(),
+            [("/widgets/0/query/filter", "too_many_values")]
+        );
+        let empty = json!({"name": "Empty"});
+        let created = c.send(Method::POST, "", &p.owner, Some(empty), None).await;
+        assert_eq!(created.status.as_u16(), 201, "{}", created.pretty());
+        let id = created.body["id"].as_str().unwrap().to_owned();
+        let widgets = json!({"widgets": [long.clone()]});
+        let refused = c
+            .send(
+                Method::PATCH,
+                &format!("/{id}"),
+                &p.owner,
+                Some(widgets),
+                Some("\"1\""),
+            )
+            .await;
+        refused.assert_problem(422, "validation_failed");
+        assert_eq!(
+            refused.field_errors(),
+            [("/widgets/0/query/filter", "too_many_values")]
+        );
+        let refused = c
+            .send(
+                Method::POST,
+                &format!("/{id}/widgets"),
+                &p.owner,
+                Some(long.clone()),
+                None,
+            )
+            .await;
+        refused.assert_problem(422, "validation_failed");
+        assert_eq!(
+            refused.field_errors(),
+            [("/query/filter", "too_many_values")]
+        );
+
+        let dashboard = DashboardId::from_uuid(Uuid::from_v7_parts(1_795_046_400_000, 1));
+        let widget = WidgetId::from_uuid(Uuid::from_v7_parts(1_795_046_400_000, 2));
+        let doc = |value: &Value| JsonDoc::parse(&value.to_string()).unwrap();
+        let row = Dashboard {
+            id: dashboard,
+            project_id: project(1),
+            name: "Stored".to_owned(),
+            description: String::new(),
+            version: 1,
+            created_at: NOW,
+            updated_at: NOW,
+        };
+        let stored = Widget {
+            id: widget,
+            query: Some(doc(&long["query"])),
+            display: doc(&long["display"]),
+            layout: doc(&long["layout"]),
+        };
+        p.model.dashboards().insert(&row, &[stored]).await.unwrap();
+        let read = c
+            .send(Method::GET, &format!("/{dashboard}"), &p.key, None, None)
+            .await;
+        assert_eq!(read.status.as_u16(), 200, "{}", read.pretty());
+        let mut run_query = read.body["widgets"][0]["query"].clone();
+        run_query["from"] = json!(NOW.saturating_add_micros(-3_600_000_000).to_string());
+        run_query["to"] = json!(NOW.to_string());
+        let metrics = format!("/api/v1/projects/{}/metrics/query", project(1));
+        let ran = call(
+            &p.router,
+            Method::POST,
+            &metrics,
+            &p.key,
+            Some(run_query),
+            &[],
+        )
+        .await;
+        ran.assert_problem(422, "validation_failed");
+        assert_eq!(ran.field_errors(), [("/filter", "too_many_values")]);
+
+        let one = format!("/{dashboard}/widgets/{widget}");
+        let renamed = json!({"display": {"kind": "stat", "title": "Renamed"}});
+        let refused = c
+            .send(Method::PATCH, &one, &p.owner, Some(renamed), Some("\"1\""))
+            .await;
+        refused.assert_problem(422, "validation_failed");
+        assert_eq!(
+            refused.field_errors(),
+            [("/query/filter", "too_many_values")]
+        );
+        let (first, second) = values.split_at(300);
+        let mut split = long["query"].clone();
+        split["filter"] = json!({"or": [condition(first), condition(second)]});
+        let fixed = c
+            .send(
+                Method::PATCH,
+                &one,
+                &p.owner,
+                Some(json!({"query": split})),
+                Some("\"1\""),
+            )
+            .await;
+        assert_eq!(fixed.status.as_u16(), 200, "{}", fixed.pretty());
     });
 }
 

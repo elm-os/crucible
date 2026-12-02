@@ -4,6 +4,12 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 
 ## [Unreleased]
 
+- An `in` condition of a metrics filter holds 1 to 512 distinct values. `POST .../metrics/query`, which runs each
+  dashboard widget, answers a longer list with 422 `validation_failed` and `too_many_values`, whose message says to
+  split the values into several `in` conditions joined by `or`, and an empty list with 422 `validation_failed` and
+  `invalid_value`; saving a dashboard widget whose query holds such a list is refused the same way. In 0.1.3 these
+  queries answered 500 `internal_error` (ClickHouse refused a list above 512 values under its default
+  `http_max_fields`), and dashboards saved such widgets.
 - The span list, the filtered trace list and search return their rows while deletions wait to be applied, and an
   MCP read returns its rows for more than 128 servers of one capture source: each value list of a statement is one
   ClickHouse parameter, so no request passes the default `http_max_fields` of 1,000. In 0.1.3 ClickHouse refused

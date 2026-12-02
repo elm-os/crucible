@@ -10,6 +10,6 @@ export type MetricsFilter = { "and": Array<MetricsFilter> } | { "or": Array<Metr
  */
 field: string, 
 /**
- * The values.
+ * The values: 1 to 512 distinct.
  */
 values: Array<string>, } };
