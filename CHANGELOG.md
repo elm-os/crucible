@@ -21,6 +21,9 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   `unauthenticated`. On ingest, `/mcp` and compat media, a Basic pair whose two halves belong to different keys gets
   the mismatch message whatever the keys' scopes; in 0.1.3 it got the unknown-key message when the secret key lacked
   the scope.
+- A request on the gRPC ingest listener that is not gRPC, such as an export from an SDK whose OTLP protocol is
+  `http/protobuf`, gets 415 with a message that names `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc` (or
+  `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`) as the setting that sends gRPC. In 0.1.3 it named only the HTTP ingest listener.
 - The span list, the filtered trace list and search return their rows while deletions wait to be applied, and an
   MCP read returns its rows for more than 128 servers of one capture source: each value list of a statement is one
   ClickHouse parameter, so no request passes the default `http_max_fields` of 1,000. In 0.1.3 ClickHouse refused

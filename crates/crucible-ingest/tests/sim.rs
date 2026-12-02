@@ -43,6 +43,13 @@ const NOW_NANOS: u64 = SIM_EPOCH_MICROS as u64 * 1_000;
 const PAIR_MISMATCH: &str = "the public key does not belong to the same project as the secret key; use the \
                              key pair shown together in Settings";
 
+/// The 415 of the gRPC listener for a request that is not gRPC, such as an export from an SDK whose OTLP protocol
+/// is `http/protobuf`: the exporter setting that sends gRPC, and where OTLP over HTTP goes instead.
+const NOT_GRPC: &str = "this listener takes OTLP over gRPC (Content-Type: application/grpc), and this request is \
+                        not gRPC: set OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc (or OTEL_EXPORTER_OTLP_PROTOCOL=grpc) \
+                        in the exporter's environment, or send OTLP over HTTP to POST /v1/traces on the HTTP ingest \
+                        listener\n";
+
 struct Node {
     host: Host,
     wal: Wal,
@@ -1208,13 +1215,13 @@ fn grpc_refusals_carry_the_contract_codes() {
             .await
             .unwrap_err();
         assert_eq!(status.code(), Code::Unimplemented);
-        // OTLP over HTTP sent to the gRPC routes gets 415 and where to send it: a gRPC status on HTTP 200 would
-        // read as success to an HTTP exporter.
+        // OTLP over HTTP sent to the gRPC routes gets 415, the exporter setting that sends gRPC, and where OTLP over
+        // HTTP goes: a gRPC status on HTTP 200 would read as success to an HTTP exporter.
         for path in [EXPORT, "/v1/traces"] {
             let reply = send(&node.grpc, Req::protobuf(&request).to(path)).await;
             assert_eq!(reply.status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{path}");
             assert_eq!(reply.header("grpc-status"), None);
-            assert!(String::from_utf8_lossy(&reply.body).contains("POST /v1/traces"));
+            assert_eq!(String::from_utf8_lossy(&reply.body), NOT_GRPC, "{path}");
         }
 
         let written = payloads(&node.wal).await;

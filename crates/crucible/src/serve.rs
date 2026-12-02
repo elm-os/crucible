@@ -2945,9 +2945,17 @@ mod tests {
             ("authorization", bearer.as_str()),
             ("content-type", protobuf_type),
         ];
-        let (status, ..) =
+        let (status, _, body) =
             exchange(env, addrs.grpc, "POST", "/v1/traces", &headers, &protobuf).await;
         assert_eq!(status, "HTTP/1.1 415 Unsupported Media Type");
+        // As from an SDK whose OTLP protocol is `http/protobuf`: the answer names the setting that sends gRPC.
+        let body = String::from_utf8_lossy(&body);
+        assert!(
+            body.contains(
+                "set OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc (or OTEL_EXPORTER_OTLP_PROTOCOL=grpc)"
+            ),
+            "{body}"
+        );
 
         // Paths under a route's first segment that name no route, and the signals v0 does not ingest, answer
         // problem 404 on both HTTP listeners; the ingest listener answers it for every other path too.
