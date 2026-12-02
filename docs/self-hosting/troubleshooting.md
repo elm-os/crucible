@@ -98,9 +98,11 @@ limit, shows no code.
 | Answer | Fix |
 |---|---|
 | 401 ``send the project's secret key as `Authorization: Bearer <secret key>` `` | Send the key in `Authorization` ([sending traces](../guides/sending-traces.md#authentication)) |
-| 401 `this server does not accept the secret key; check that it was copied whole and that the server lists it` | Check the key. A key made with `crucible admin create-key` reaches a running server within 5 seconds |
+| 401 `this server does not accept the secret key; check that it was copied whole and that the server lists it` | The key is unknown, revoked or expired. Check the key. A key made with `crucible admin create-key` reaches a running server within 5 seconds |
+| 403 (gRPC `PERMISSION_DENIED`) ``this key lacks the `ingest` scope (it has: read); a project admin can make a key that has it with `crucible admin create-key --project <project> --scopes ingest,read`, or with "scopes" in POST /api/v1/projects/{project_id}/api-keys`` | The key lacks the `ingest` scope: send with a key that has it, made as the message says |
 | 413 | The body is above 67,043,328 bytes after gzip is inflated, or holds more than 50,000 spans: send smaller batches |
 | 415 | Send `application/x-protobuf` or `application/json`, plain or gzip |
+| 415 from port 4317: `this listener takes OTLP over gRPC (Content-Type: application/grpc), and this request is not gRPC` | The exporter sends OTLP over HTTP to the gRPC port. Set `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc`, or send to port 4318 |
 | 429 or 503 with `Retry-After` | The server is busy, starting, or protecting its disk: retry after the delay. A 503 that lasts means the write-ahead log is not draining; check `/readyz`, ClickHouse and the disk ([operations](operations.md#memory-and-disk)) |
 | 200 with `partialSuccess` | Some spans were rejected: an all-zero or missing trace or span id, or a start more than 400 days ago. A retry is rejected the same way |
 
@@ -109,7 +111,9 @@ limit, shows no code.
 | Answer | Fix |
 |---|---|
 | 404 `not_found` for a project you can see in the UI | The key belongs to another project: each key reads only its own |
-| 403 ``this needs the `manage` permission on the project; ask a project admin`` (or another permission) | The role or the key's scopes do not allow it ([security](security.md#api-keys-and-roles)) |
+| 403 ``this needs the `manage` permission on the project; ask a project admin`` (or another permission) | The signed-in person's role does not allow it ([security](security.md#api-keys-and-roles)) |
+| 403 ``this key lacks the `<scope>` scope (it has: ...)``, or 403 `key_scope_missing` from `/mcp` | The key lacks the scope the request needs. Make a key that has it, as the message says ([security](security.md#making-a-key-with-fewer-scopes)) |
+| 403 ``API keys never have the `<permission>` permission that this needs; sign in as ...`` | No key may do this, such as saving a query: sign in as the role the message names |
 | 422 `query_too_broad`: `the window is longer than the project's maximum of 30 days` | Ask for a window of at most 30 days |
 | 422 `query_too_broad` for a read with a very long filter value, and the server log warns `a read was not sent and fails as query_too_broad` | One value of the read, such as a filter value, is longer than 131,072 bytes, ClickHouse's default `http_max_field_value_size`, so Crucible does not send it. Narrow the filter to shorter values |
 | 400 `cursor_invalid` | The cursor expired (after 24 hours) or belongs to another query: start again from the first page |
@@ -137,4 +141,4 @@ limit, shows no code.
 | `sql_invalid`: `Use a table from the schema browser, for example crucible_sql.spans` | Query the `crucible_sql.*` views, not Crucible's own tables |
 | `sql_invalid`: `The workspace is read-only: start the query with SELECT or WITH` | The workspace reads only |
 | `sql_quota_exceeded` (429) | Wait for the next hour, or raise `sql.statements_per_hour` and restart the server |
-| 403 ``this needs the `run_sql` permission`` | Ad hoc SQL needs the member role, or a key with the `sql` scope |
+| 403 ``this needs the `run_sql` permission``, or ``this key lacks the `sql` scope`` | Ad hoc SQL needs the member role, or a key with the `sql` scope |

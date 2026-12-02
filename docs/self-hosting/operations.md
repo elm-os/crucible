@@ -165,7 +165,7 @@ docker run --rm --network container:crucible-crucible-1 curlimages/curl:8.23.0 -
 | `crucible_build_info{version}` | gauge | The server's version; always 1 |
 | `crucible_http_requests_total{listener,status}` | counter | HTTP requests answered, by listener (`api`, `ingest`) and status |
 | `crucible_http_request_duration_microseconds` | histogram | Time from receipt to the response head |
-| `crucible_ingest_requests_total{outcome}` | counter | OTLP export requests, by outcome: `accepted`, `partial`, `malformed`, `unauthenticated`, `payload_too_large`, `rate_limited`, `internal` and the rest |
+| `crucible_ingest_requests_total{outcome}` | counter | OTLP export requests, by outcome: `accepted`, `partial`, `malformed`, `unauthenticated`, `forbidden` (a key without `ingest`), `payload_too_large`, `rate_limited`, `internal` and the rest |
 | `crucible_ingest_spans_total{outcome}` | counter | Spans of the acknowledged requests |
 | `crucible_ingest_inflight_bytes` | gauge | Request bytes held by ingest, against its budget |
 | `crucible_ingest_facts_total`, `crucible_ingest_fact_writes_total` | counter | Fact writes (tags, flags, scores, corrections) made durable, and their outcomes |

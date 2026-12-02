@@ -106,7 +106,9 @@ with `mcp` 2.3.0 on Python 3.12. The tools' output schemas give integer fields t
 which JSON Schema does not define, so the TypeScript MCP SDK logs `unknown format "uint64" ignored in schema` (or
 `"uint32"`) for each such field when it lists the tools; the tools work as described.
 
-A request without a usable key answers 401 with a problem document that says how to send one. The transport's own
+A request without a usable key answers 401 with a problem document that says how to send one. A key that lacks the
+`read` scope answers 403 `key_scope_missing`, whose `detail` names the scope, the scopes the key has and how to make
+a key with it. The transport's own
 refusals are plain text, with the status codes of the MCP specification: 400 `Bad Request: Session ID is required`
 for a request of the session-based revisions without its session id, and 404 `Not Found: Session not found` for a
 session the server does not hold, such as one from before it restarted; the client then starts a new session.

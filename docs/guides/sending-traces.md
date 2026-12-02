@@ -17,7 +17,8 @@ metrics.
 - HTTP bodies are `application/x-protobuf` or `application/json`, plain or with `Content-Encoding: gzip`. The
   response comes in the request's format. Any other media type or content coding answers 415.
 - The gRPC listener speaks HTTP/2 without TLS and accepts gzip-compressed messages. A request on it that is not
-  gRPC answers 415.
+  gRPC, such as one from an exporter whose protocol is `http/protobuf`, answers 415 with a message that says to set
+  `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc`, or to send OTLP over HTTP to the HTTP ingest listener.
 - The server speaks plain HTTP only. On a network you do not trust, put a TLS-terminating proxy in front of it.
 - Every other path on the OTLP/HTTP listener, `/v1/logs` and `/v1/metrics` included, answers a problem 404.
 - Both HTTP listeners also serve compatibility routes that take other tracing SDKs' OTLP exports, with the same
@@ -52,7 +53,9 @@ Postgres or a keys file every export answers 401. A key in the file has the scop
 `write`), so it can both send traces and read them through the [REST API](../api/README.md).
 
 A refused credential answers 401 with `WWW-Authenticate: Bearer, Basic realm="crucible"` and a message that says
-how to fix the header, in the OTLP status body; gRPC answers `UNAUTHENTICATED` with the same message. No refusal
+how to fix the header, in the OTLP status body; gRPC answers `UNAUTHENTICATED` with the same message. A key the
+server knows that lacks the `ingest` scope answers 403, status code 7 in the body, and gRPC `PERMISSION_DENIED`,
+with a message that names the scope, the scopes the key has and how to make a key with it. No refusal
 echoes a key. A public key on its own is refused, and so is a public key sent with the secret key of another
 project.
 
@@ -172,9 +175,10 @@ soon as its request is acknowledged. In one local run the export and a read of i
 | 200 with an empty body, `{}` in JSON; `OK` | Every span was accepted | Nothing |
 | 200 with `partialSuccess`; `OK` with partial success | Some spans were rejected, the rest accepted. A span is rejected when its trace or span id is missing or all zero, when it started more than 400 days ago, or when it started before its project's retention cut-off (`retention_days`) | Nothing: a retry would be rejected the same way |
 | 400; `INVALID_ARGUMENT` | The body is not valid OTLP | Fix the sender |
-| 401; `UNAUTHENTICATED` | No usable key | Fix the key |
+| 401; `UNAUTHENTICATED` | No usable key: none, an unknown one, or one revoked or expired | Fix the key |
+| 403; `PERMISSION_DENIED` | The key lacks the `ingest` scope | Send with a key that has `ingest` |
 | 413; `INVALID_ARGUMENT` | The body is above 67,043,328 bytes, measured after gzip is inflated, or it holds more than 50,000 spans | Send smaller batches |
-| 415 (HTTP only) | Another media type or content coding | Send protobuf or JSON, plain or gzip |
+| 415 | On the HTTP listeners, another media type or content coding; on the gRPC listener, a request that is not gRPC | Send protobuf or JSON, plain or gzip, over HTTP; or set the exporter's protocol to `grpc` |
 | 429 with `Retry-After` of 1 to 5 s; `RESOURCE_EXHAUSTED` with `RetryInfo` | The server holds as many request bytes in flight as its budget allows | Retry after the delay |
 | 503 with `Retry-After` of 5 to 30 s; `UNAVAILABLE` with `RetryInfo` | The write-ahead log is above its high-water mark, the disk is nearly full, or a disk sync failed | Retry after the delay |
 | 503 with `Retry-After: 5`; `UNAVAILABLE` with `RetryInfo` | The server is still starting; `GET /readyz` says what it waits for | Retry after the delay |

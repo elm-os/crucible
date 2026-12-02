@@ -51,9 +51,11 @@ scopes grant: `ingest` (send telemetry), `read` (every read, exports and the MCP
 (deletion requests) and `sql` (SQL runs). A new key has `ingest`, `read` and `write`. A key never manages keys,
 members, channels, alert rules or settings. `{project_id}` must be the key's project: any other id, a malformed one
 included, answers 404 `not_found`, so a key learns nothing about projects it cannot read. A missing or unknown key
-answers 401 `unauthenticated` with `WWW-Authenticate: Bearer`. Without Postgres the keys come from the server's keys
-file, each with the scopes `ingest`, `read` and `write`, and the API takes them as Bearer only: the key pair as Basic
-answers 401 there.
+answers 401 `unauthenticated` with `WWW-Authenticate: Bearer`. A key without the scope a route needs answers 403
+`forbidden`, with a message that names the scope, the scopes the key has and how to make a key with it; a route
+that no key may call, such as saving a query, says which role to sign in as. Without Postgres the keys come from
+the server's keys file, each with the scopes `ingest`, `read` and `write`, and the API takes them as Bearer only:
+the key pair as Basic answers 401 there.
 
 **A public key on its own** writes feedback and nothing else: `POST projects/{project_id}/feedback` takes it as
 `Authorization: Bearer <public key>`, acting as its key pair, so the pair needs the `write` scope. Its body may hold
@@ -1031,6 +1033,7 @@ content-type: application/problem+json
 | `unauthenticated` | 401 | No credential, or one the server does not accept |
 | `invalid_credentials` | 401 | Sign-in with a wrong email or password |
 | `forbidden` | 403 | The role or scope does not grant the route's permission |
+| `key_scope_missing` | 403 | On `/mcp` and the compatibility media endpoint, a valid API key lacks the scope the request needs; `detail` names the scope, the scopes the key has and how to make a key with it. The REST API answers `forbidden` for the same case |
 | `csrf_invalid` | 403 | A cookie-authenticated write without the session's `X-Crucible-CSRF` token |
 | `origin_invalid` | 403 | A cookie-authenticated write from another origin |
 | `sql_forbidden` | 403 | SQL that is not read-only, or that ClickHouse refused for the workspace user |
