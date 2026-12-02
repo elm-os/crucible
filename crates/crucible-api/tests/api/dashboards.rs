@@ -375,7 +375,7 @@ fn a_widget_query_is_checked_against_the_metrics_schema_and_its_kind() {
 
 /// A widget's `in` condition takes the distinct values `metrics/query` reads, at most 512: a longer list is refused
 /// when the widget is saved. A widget stored with one, as 0.1.3 saved it, is served, and its query answers 422
-/// when it runs, until an edit splits the list.
+/// when it runs; a save that sends it again or copies it is refused until an edit splits the list.
 #[test]
 fn a_widget_filter_list_above_512_values_is_refused_when_saved_and_when_run() {
     run(|env| async move {
@@ -469,15 +469,55 @@ fn a_widget_filter_list_above_512_values_is_refused_when_saved_and_when_run() {
         assert_eq!(ran.field_errors(), [("/filter", "too_many_values")]);
 
         let one = format!("/{dashboard}/widgets/{widget}");
-        let renamed = json!({"display": {"kind": "stat", "title": "Renamed"}});
+        let retitled = json!({"display": {"kind": "stat", "title": "Renamed"}});
         let refused = c
-            .send(Method::PATCH, &one, &p.owner, Some(renamed), Some("\"1\""))
+            .send(Method::PATCH, &one, &p.owner, Some(retitled), Some("\"1\""))
             .await;
         refused.assert_problem(422, "validation_failed");
         assert_eq!(
             refused.field_errors(),
             [("/query/filter", "too_many_values")]
         );
+        // The widgets sent again as they are, and a copy, are checked whole; a new name alone is not a widget change.
+        let resent = json!({"widgets": [read.body["widgets"][0].clone()]});
+        let refused = c
+            .send(
+                Method::PATCH,
+                &format!("/{dashboard}"),
+                &p.owner,
+                Some(resent),
+                Some("\"1\""),
+            )
+            .await;
+        refused.assert_problem(422, "validation_failed");
+        assert_eq!(
+            refused.field_errors(),
+            [("/widgets/0/query/filter", "too_many_values")]
+        );
+        let refused = c
+            .send(
+                Method::POST,
+                &format!("/{dashboard}/duplicate"),
+                &p.owner,
+                Some(json!({})),
+                None,
+            )
+            .await;
+        refused.assert_problem(422, "validation_failed");
+        assert_eq!(
+            refused.field_errors(),
+            [("/widgets/0/query/filter", "too_many_values")]
+        );
+        let renamed = c
+            .send(
+                Method::PATCH,
+                &format!("/{dashboard}"),
+                &p.owner,
+                Some(json!({"name": "Stored again"})),
+                Some("\"1\""),
+            )
+            .await;
+        assert_eq!(renamed.status.as_u16(), 200, "{}", renamed.pretty());
         let (first, second) = values.split_at(300);
         let mut split = long["query"].clone();
         split["filter"] = json!({"or": [condition(first), condition(second)]});
@@ -487,7 +527,7 @@ fn a_widget_filter_list_above_512_values_is_refused_when_saved_and_when_run() {
                 &one,
                 &p.owner,
                 Some(json!({"query": split})),
-                Some("\"1\""),
+                Some("\"2\""),
             )
             .await;
         assert_eq!(fixed.status.as_u16(), 200, "{}", fixed.pretty());
