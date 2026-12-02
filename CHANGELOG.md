@@ -4,6 +4,9 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 
 ## [Unreleased]
 
+- The server uses curve25519-dalek 5.1.0, which fixes RUSTSEC-2026-0620, a wrong result of scalar multiplication
+  in the library's AVX-512 backend. Crucible's builds never enabled that backend, so 0.1.3 was not affected. The
+  server also moves to pin-project-lite 0.2.19, since crates.io yanked versions 0.2.14 to 0.2.18.
 - A REST request whose API key lacks the scope that the route needs gets 403 `forbidden` with a message that names
   the missing scope, lists the scopes the key has, and gives the `crucible admin create-key --scopes` command and the
   `"scopes"` field of the API keys endpoint that make a key with it; a key on a route that no key may use is told to
