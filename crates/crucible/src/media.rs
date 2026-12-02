@@ -204,7 +204,9 @@ fn principal(
                 .insert(RETRY_AFTER, HeaderValue::from_static("5"));
             response
         }
-        Refusal::MissingScope(_) => crucible_api::problem(rid, ProblemCode::KeyScopeMissing, &detail),
+        Refusal::MissingScope(_) => {
+            crucible_api::problem(rid, ProblemCode::KeyScopeMissing, &detail)
+        }
         _ => crucible_api::problem(rid, ProblemCode::Unauthenticated, &detail),
     }))
 }

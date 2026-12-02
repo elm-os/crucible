@@ -56,7 +56,8 @@ problem_codes! {
     /// The `Origin` or `Sec-Fetch-Site` check failed.
     OriginInvalid = 403 => "origin_invalid",
     /// A valid API key lacks the scope the request needs, on the MCP server and the compat media endpoint;
-    /// `detail` names the scope, the scopes the key has and how to make a key with it.
+    /// `detail` names the scope, the scopes the key has and how to make a key with it. The REST API answers
+    /// `forbidden` for the same case.
     KeyScopeMissing = 403 => "key_scope_missing",
     /// Unknown route or entity, an entity the caller cannot see, or one that was deleted or expired.
     NotFound = 404 => "not_found",

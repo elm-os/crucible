@@ -3103,13 +3103,56 @@ mod tests {
         let json_type = ("content-type", "application/json");
         let mcp_accept = ("accept", "application/json, text/event-stream");
         // (listener, method, path, code, key, what the key is told, what an unknown key is told).
-        let (rest_unknown, unknown_says) = ("a valid secret key is required", "does not accept the secret key");
+        let (rest_unknown, unknown_says) = (
+            "a valid secret key is required",
+            "does not accept the secret key",
+        );
         let problems = [
-            (addrs.api, "GET", bounds.as_str(), "forbidden", &sender_bearer, &no_read, rest_unknown),
-            (addrs.api, "POST", "/mcp", "key_scope_missing", &sender_bearer, &no_read, unknown_says),
-            (addrs.ingest, "POST", media, "key_scope_missing", &reader_bearer, &no_ingest, unknown_says),
-            (addrs.api, "POST", media, "key_scope_missing", &reader_pair, &no_ingest, unknown_says),
-            (addrs.ingest, "GET", media_one.as_str(), "key_scope_missing", &sender_bearer, &no_read, unknown_says),
+            (
+                addrs.api,
+                "GET",
+                bounds.as_str(),
+                "forbidden",
+                &sender_bearer,
+                &no_read,
+                rest_unknown,
+            ),
+            (
+                addrs.api,
+                "POST",
+                "/mcp",
+                "key_scope_missing",
+                &sender_bearer,
+                &no_read,
+                unknown_says,
+            ),
+            (
+                addrs.ingest,
+                "POST",
+                media,
+                "key_scope_missing",
+                &reader_bearer,
+                &no_ingest,
+                unknown_says,
+            ),
+            (
+                addrs.api,
+                "POST",
+                media,
+                "key_scope_missing",
+                &reader_pair,
+                &no_ingest,
+                unknown_says,
+            ),
+            (
+                addrs.ingest,
+                "GET",
+                media_one.as_str(),
+                "key_scope_missing",
+                &sender_bearer,
+                &no_read,
+                unknown_says,
+            ),
         ];
         for (addr, method, path, code, authorization, says, unknown_says) in problems {
             let body: &[u8] = if method == "POST" {
@@ -3123,7 +3166,11 @@ mod tests {
             };
             let (status, _, reply) = send(authorization).await;
             assert_eq!(status, "HTTP/1.1 403 Forbidden", "{method} {path}");
-            assert_eq!(problem(&reply), (code.to_owned(), says.clone()), "{method} {path}");
+            assert_eq!(
+                problem(&reply),
+                (code.to_owned(), says.clone()),
+                "{method} {path}"
+            );
             let (status, _, reply) = send(&unknown).await;
             assert_eq!(status, "HTTP/1.1 401 Unauthorized", "{method} {path}");
             let (code, detail) = problem(&reply);
@@ -3150,7 +3197,12 @@ mod tests {
                 ("application/x-protobuf", protobuf.as_slice())
             };
             for (authorization, status, code, says) in [
-                (authorization.as_str(), "403 Forbidden", 7, no_ingest.as_str()),
+                (
+                    authorization.as_str(),
+                    "403 Forbidden",
+                    7,
+                    no_ingest.as_str(),
+                ),
                 (unknown_pair.as_str(), "401 Unauthorized", 16, ""),
             ] {
                 let headers = [
@@ -3173,7 +3225,10 @@ mod tests {
                     assert_eq!(message, says, "{path}");
                     assert_eq!(header(&headers, "www-authenticate"), None);
                 } else {
-                    assert!(message.contains("does not accept the secret key"), "{message}");
+                    assert!(
+                        message.contains("does not accept the secret key"),
+                        "{message}"
+                    );
                     assert_eq!(header(&headers, "www-authenticate"), Some(CHALLENGES));
                 }
             }
@@ -3195,7 +3250,11 @@ mod tests {
             .unwrap_err();
         assert_eq!(status.code(), tonic::Code::Unauthenticated);
         // The key with the scope is accepted.
-        assert!(grpc_export(&channel, &sender_bearer, &protobuf).await.is_ok());
+        assert!(
+            grpc_export(&channel, &sender_bearer, &protobuf)
+                .await
+                .is_ok()
+        );
         assert_eq!(
             prod.recorder
                 .counter_value(&registry::INGEST_REQUESTS, &["forbidden"]),

@@ -233,7 +233,10 @@ fn a_known_key_without_the_scope_is_told_which_scope_it_lacks() {
         assert_eq!(said(&reads, &bearer(&sender.secret)), Err(no_read.clone()));
         let sender_pair = basic(&sender.public_key, &sender.secret);
         assert_eq!(said(&reads, &sender_pair), Err(no_read));
-        assert_eq!(said(&*keys, &bearer(&reader.secret)), Err(no_ingest.clone()));
+        assert_eq!(
+            said(&*keys, &bearer(&reader.secret)),
+            Err(no_ingest.clone())
+        );
         let reader_pair = basic(&reader.public_key, &reader.secret);
         assert_eq!(said(&*keys, &reader_pair), Err(no_ingest));
         // A pair whose public key is another key's is a mismatch first, with or without the scope.

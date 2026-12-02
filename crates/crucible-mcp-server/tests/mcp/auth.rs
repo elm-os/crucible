@@ -211,7 +211,10 @@ fn a_known_key_without_the_read_scope_is_403_with_the_scope_it_lacks() {
         let reply = send(&mcp, Method::POST, &headers, Some(&initialize())).await;
         reply.assert_problem(401, "unauthenticated");
         let detail = reply.body["detail"].as_str().unwrap();
-        assert!(detail.contains("does not accept the secret key"), "{detail}");
+        assert!(
+            detail.contains("does not accept the secret key"),
+            "{detail}"
+        );
         let headers = [("authorization", format!("Bearer {}", reader.secret))];
         let reply = send(&mcp, Method::POST, &headers, Some(&initialize())).await;
         reply.assert_problem(503, "telemetry_store_unavailable");

@@ -1027,7 +1027,13 @@ fn a_known_key_without_the_ingest_scope_is_403_with_the_scope_it_lacks() {
             ],
         });
         let config = compat_config();
-        let service = Ingest::new(&host.env, wal.clone(), &wal_config(), Arc::new(keys), config);
+        let service = Ingest::new(
+            &host.env,
+            wal.clone(),
+            &wal_config(),
+            Arc::new(keys),
+            config,
+        );
         let (router, grpc) = (service.router(), service.grpc_router());
         let requests = |outcome| {
             host.recorder
