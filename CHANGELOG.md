@@ -138,6 +138,8 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   the flag; the trace list and the facts route show only flags that someone set.
 - The MCP server's list_spans takes `order: "duration_desc"` to list the slowest spans first, and `min_duration_us`
   to keep spans at least that long.
+- A dashboard widget, save or duplicate refused because a filter condition holds more than 512 values says so and
+  how to fix it, a refused save names the widget, and the widget sheet stops at 512 values in one condition.
 
 ## [0.1.4] - 2026-12-03
 

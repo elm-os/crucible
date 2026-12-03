@@ -269,7 +269,8 @@ The REST API's span objects carry `provider`, `finish_reasons`, `prompt_name`, `
 `prompt_version`, `completion_start_time`, `provider`, `tool_names` and `finish_reasons`; in
 `crucible_sql.span_payloads` they are `trace_metadata` and `model_parameters`, which holds the request parameters and
 the `crucible.model_parameters.<key>` values. The traces and spans lists can filter on the version.
-`crucible.trace.public` does not set the trace's Public flag.
+`crucible.trace.public` on the trace's head span turns on **Public** on the trace page and `facts.public` in the
+trace detail, until someone sets the flag.
 
 Spans that carry `mcp.method.name`, which the Crucible SDKs and `crucible proxy` send with the keys of
 [contract 9.1](../architecture/contracts.md#91-wire-attribute-contract), are stored as spans like any other: a

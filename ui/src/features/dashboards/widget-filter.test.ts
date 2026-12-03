@@ -29,10 +29,10 @@ describe("a widget's filter in the sheet", () => {
   });
 
   test("a value joins its field's condition of the same match, and leaving the last one drops it", () => {
-    let conditions = withValue([], "environment", false, "prod");
-    conditions = withValue(conditions, "environment", false, "staging");
-    conditions = withValue(conditions, "environment", false, "prod");
-    conditions = withValue(conditions, "environment", true, "dev");
+    let conditions = withValue([], "environment", false, "prod") ?? [];
+    conditions = withValue(conditions, "environment", false, "staging") ?? [];
+    conditions = withValue(conditions, "environment", false, "prod") ?? [];
+    conditions = withValue(conditions, "environment", true, "dev") ?? [];
     expect(conditions).toEqual([
       { field: "environment", negated: false, values: ["prod", "staging"] },
       { field: "environment", negated: true, values: ["dev"] },
@@ -50,5 +50,21 @@ describe("a widget's filter in the sheet", () => {
     expect(withoutValue(conditions, "environment", false, "prod")).toEqual([
       { field: "environment", negated: false, values: ["staging"] },
     ]);
+  });
+
+  test("a condition takes at most 512 values: one more is refused, a value it holds is not", () => {
+    const values = Array.from({ length: 512 }, (_, i) => `env-${i}`);
+    const full = [{ field: "environment", negated: false, values }];
+    expect(withValue(full, "environment", false, "env-512")).toBeNull();
+    expect(withValue(full, "environment", false, "env-0")).toEqual(full);
+    expect(withValue(full, "environment", true, "env-512")).toEqual([
+      ...full,
+      { field: "environment", negated: true, values: ["env-512"] },
+    ]);
+    const room = [{ field: "environment", negated: false, values: values.slice(1) }];
+    expect(withValue(room, "environment", false, "env-512")?.[0]?.values).toHaveLength(512);
+    // A condition saved with more, as 0.1.3 allowed, takes no new value either.
+    const over = [{ field: "environment", negated: false, values: [...values, "env-512"] }];
+    expect(withValue(over, "environment", false, "env-513")).toBeNull();
   });
 });

@@ -22,7 +22,7 @@ import type { SchemaMeasure } from "@/api/generated/SchemaMeasure";
 import type { WidgetInput } from "@/api/generated/WidgetInput";
 import type { WidgetLayout } from "@/api/generated/WidgetLayout";
 import { EmptyState } from "@/components/empty-state";
-import { FormAlert, failureCopy } from "@/components/form-alert";
+import { type Copy, FormAlert, failureCopy } from "@/components/form-alert";
 import { Section, SectionFrame } from "@/components/section";
 import { useProject } from "@/lib/project";
 import { useTimeRange } from "@/lib/time-range";
@@ -40,9 +40,11 @@ import {
   gridHeight,
   KIND_LABEL,
   MAX_DESCRIPTION,
+  MAX_FILTER_VALUES,
   MAX_NAME,
   MAX_WIDGETS,
   minSize,
+  overfullWidget,
   overlaps,
   startSize,
 } from "./rules";
@@ -89,6 +91,18 @@ function body(draft: Draft, kept: (id: string) => boolean): DashboardPatch {
       layout: w.layout,
     }));
   return { name: draft.name.trim(), description: draft.description, widgets };
+}
+
+// A widget refused for a filter condition over the limit is named as the save sent it: by its title, or by its
+// place when it has none.
+function saveFailure(error: UiError, sent: Draft): Copy {
+  const at = overfullWidget(error);
+  if (at === null) return failureCopy(error, "The dashboard couldn't be saved.");
+  const title = body(sent, () => true).widgets?.[at]?.display.title.trim();
+  return {
+    title: `${title ? `“${title}”` : `Widget ${at + 1}`} has a filter condition with more than ${MAX_FILTER_VALUES} values.`,
+    detail: "Remove values from that condition, then save again.",
+  };
 }
 
 const sameDraft = (a: Draft, b: Draft) => JSON.stringify(a) === JSON.stringify(b);
@@ -190,7 +204,7 @@ type Outcome =
   | { kind: "saved" }
   | { kind: "conflict" }
   | { kind: "deleted" }
-  | { kind: "failed"; error: UiError };
+  | { kind: "failed"; copy: Copy };
 
 function Editor({ project, loaded }: { project: string; loaded: Dashboard }) {
   const queryClient = useQueryClient();
@@ -214,25 +228,25 @@ function Editor({ project, loaded }: { project: string; loaded: Dashboard }) {
     setDraft(draftOf(saved));
   };
   const save = useMutation({
-    mutationFn: async (over: boolean) => {
+    mutationFn: async ({ sent, over }: { sent: Draft; over: boolean }) => {
       // Saving over someone else's change starts from their version; widgets they deleted come back as new.
       const target = over ? await getDashboard(project, base.id) : base;
       const ids = new Set(target.widgets.map((w) => w.id));
       return patchDashboard(
         project,
         target,
-        body(draft, (id) => ids.has(id)),
+        body(sent, (id) => ids.has(id)),
       );
     },
     onSuccess: (saved) => {
       adopt(saved);
       setOutcome({ kind: "saved" });
     },
-    onError: (error) => {
+    onError: (error, { sent }) => {
       const failed = asUiError(error);
       if (failed.code === "precondition_failed") setOutcome({ kind: "conflict" });
       else if (failed.kind === "not_found") setOutcome({ kind: "deleted" });
-      else setOutcome({ kind: "failed", error: failed });
+      else setOutcome({ kind: "failed", copy: saveFailure(failed, sent) });
     },
   });
   const reload = useMutation({
@@ -324,7 +338,7 @@ function Editor({ project, loaded }: { project: string; loaded: Dashboard }) {
         </Button>
         <Button
           data-variant="solid"
-          onClick={() => save.mutate(false)}
+          onClick={() => save.mutate({ sent: draft, over: false })}
           disabled={!dirty || nameBlank || save.isPending}
         >
           {save.isPending ? "Saving" : "Save"}
@@ -358,7 +372,10 @@ function Editor({ project, loaded }: { project: string; loaded: Dashboard }) {
               <Button onClick={() => reload.mutate()} disabled={reload.isPending}>
                 {reload.isPending ? "Loading" : "Load their version"}
               </Button>
-              <Button onClick={() => save.mutate(true)} disabled={save.isPending}>
+              <Button
+                onClick={() => save.mutate({ sent: draft, over: true })}
+                disabled={save.isPending}
+              >
                 Save mine over theirs
               </Button>
             </div>
@@ -376,9 +393,7 @@ function Editor({ project, loaded }: { project: string; loaded: Dashboard }) {
           }}
         />
       ) : null}
-      {outcome?.kind === "failed" ? (
-        <FormAlert copy={failureCopy(outcome.error, "The dashboard couldn't be saved.")} />
-      ) : null}
+      {outcome?.kind === "failed" ? <FormAlert copy={outcome.copy} /> : null}
       <p id={hint} className="text-label text-ink-soft">
         Drag a widget by its handle, or focus the handle and use the arrow keys to move it a cell.
         The corner handle resizes it the same way. Widgets never overlap.
