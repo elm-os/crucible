@@ -11,7 +11,14 @@ import { SpanStatusLabel } from "@/components/status";
 import { Timestamp } from "@/components/timestamp";
 import { PayloadViewer } from "@/features/payload/payload-viewer";
 import { SpanMedia } from "@/features/payload/span-media";
-import { formatCost, formatCount, formatDuration, formatOffset } from "@/lib/format";
+import {
+  formatCost,
+  formatCount,
+  formatDuration,
+  formatModel,
+  formatOffset,
+  parseMicros,
+} from "@/lib/format";
 import { useUrlParam } from "@/lib/url-state";
 import { TYPE_LABEL } from "./span-waterfall";
 import type { TraceNode, TraceTree } from "./trace-tree";
@@ -167,6 +174,12 @@ function SpanOverview({
   const failed = span.status_code === "error";
   const message = span.status_message;
   const cost = costOf(span);
+  const model = formatModel(span.model, span.model_requested);
+  const requested =
+    span.model && span.model_requested && span.model_requested !== span.model
+      ? span.model_requested
+      : "";
+  const firstToken = firstTokenUs(span);
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-data">
       <Field label="Status">
@@ -195,7 +208,21 @@ function SpanOverview({
         <span className="text-ink-soft">({formatOffset(node.startUs - tree.startUs)})</span>
       </Field>
       <Field label="Duration">{formatDuration(span.duration_us)}</Field>
-      {span.model ? <Field label="Model">{span.model}</Field> : null}
+      {model ? <Field label="Model">{model}</Field> : null}
+      {requested ? <Field label="Requested model">{requested}</Field> : null}
+      {span.provider ? <Field label="Provider">{span.provider}</Field> : null}
+      {span.finish_reasons?.length ? (
+        <Field label="Finish reasons">{span.finish_reasons.join(", ")}</Field>
+      ) : null}
+      {span.prompt_name ? (
+        <Field label="Prompt">
+          {span.prompt_version ? `${span.prompt_name}@${span.prompt_version}` : span.prompt_name}
+        </Field>
+      ) : null}
+      {span.version ? <Field label="Version">{span.version}</Field> : null}
+      {firstToken === null ? null : (
+        <Field label="Time to first token">{formatDuration(firstToken)}</Field>
+      )}
       {span.total_tokens > 0 ? (
         <Field label="Tokens">
           {formatCount(span.input_tokens)} in, {formatCount(span.output_tokens)} out,{" "}
@@ -232,11 +259,20 @@ function costOf(span: Span): string | null {
   return span.total_cost_usd > 0 ? amount : null;
 }
 
+// From the span's start to its first output token; none when the span did not say, or said a time
+// before its start.
+function firstTokenUs(span: Span): number | null {
+  if (span.completion_start_time === null) return null;
+  const first = parseMicros(span.completion_start_time);
+  const start = parseMicros(span.start_time);
+  return first === null || start === null || first < start ? null : first - start;
+}
+
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <>
       <dt className="text-ink-soft">{label}</dt>
-      <dd className="min-w-0">{children}</dd>
+      <dd className="min-w-0 break-words">{children}</dd>
     </>
   );
 }

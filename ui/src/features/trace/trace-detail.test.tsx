@@ -562,6 +562,17 @@ function field(panel: HTMLElement, label: string): HTMLElement {
   return term.nextElementSibling as HTMLElement;
 }
 
+// The overview rows a generation may add.
+const GENERATION_ROWS = [
+  "Model",
+  "Requested model",
+  "Provider",
+  "Finish reasons",
+  "Prompt",
+  "Version",
+  "Time to first token",
+];
+
 // SPANS' failed tool span and its generation span.
 const FAILED = "00f067aa0ba902b8";
 const GENERATION = "00f067aa0ba902b9";
@@ -709,5 +720,89 @@ describe("the span overview", () => {
       expect(overview(panel).get("Cost"), JSON.stringify(fields)).toBe(cost);
       cleanup();
     }
+  });
+
+  test("a generation shows its model, then the requested model, provider, finish reasons, prompt, version and time to first token", async () => {
+    const panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, {
+        model: "gpt-4o-2024-08-06",
+        model_requested: "gpt-4o",
+        provider: "openai",
+        finish_reasons: ["stop", "length"],
+        prompt_name: "support-reply",
+        prompt_version: "3",
+        version: "2.7.0",
+        // The span starts at 14:00:00.900000.
+        completion_start_time: "2026-11-17T14:00:01.150000Z",
+      }),
+    );
+    const rows = overview(panel);
+    expect([...rows].filter(([label]) => GENERATION_ROWS.includes(label))).toEqual([
+      ["Model", "gpt-4o-2024-08-06"],
+      ["Requested model", "gpt-4o"],
+      ["Provider", "openai"],
+      ["Finish reasons", "stop, length"],
+      ["Prompt", "support-reply@3"],
+      ["Version", "2.7.0"],
+      ["Time to first token", "250 ms"],
+    ]);
+  });
+
+  test("each generation field shows only when the span set it", async () => {
+    const shown = (panel: HTMLElement) =>
+      [...overview(panel)].filter(([label]) => GENERATION_ROWS.includes(label));
+    const unset: Partial<Span> = {
+      provider: "",
+      finish_reasons: [],
+      prompt_name: "",
+      prompt_version: "",
+      version: "",
+      completion_start_time: null,
+    };
+
+    // A generation that named only the request model.
+    let panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, { ...unset, model: "", model_requested: "gpt-4o" }),
+    );
+    expect(shown(panel)).toEqual([["Model", "gpt-4o (requested)"]]);
+    cleanup();
+
+    // The same model requested and reported, a prompt without a version, a first token at the start.
+    panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, {
+        ...unset,
+        model: "gpt-x",
+        model_requested: "gpt-x",
+        prompt_name: "support-reply",
+        completion_start_time: "2026-11-17T14:00:00.900000Z",
+      }),
+    );
+    expect(shown(panel)).toEqual([
+      ["Model", "gpt-x"],
+      ["Prompt", "support-reply"],
+      ["Time to first token", "<1 ms"],
+    ]);
+    cleanup();
+
+    // No model at all, a prompt version without a name, and a first token before the span started.
+    panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, {
+        ...unset,
+        model: "",
+        model_requested: null,
+        prompt_version: "3",
+        completion_start_time: "2026-11-17T14:00:00.800000Z",
+      }),
+    );
+    expect(shown(panel)).toEqual([]);
+    cleanup();
+
+    // A span only the recent index holds.
+    panel = await openSpan(GENERATION);
+    expect(shown(panel)).toEqual([["Model", "gpt-x"]]);
   });
 });

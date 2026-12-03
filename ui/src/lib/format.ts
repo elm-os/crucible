@@ -44,6 +44,12 @@ export function formatCost(usd: number): string {
   return usd < 1 ? smallCost.format(usd) : cost.format(usd);
 }
 
+// The model the provider reported, else the model the request named, marked as requested.
+export function formatModel(model: string, requested: string | null): string {
+  if (model) return model;
+  return requested ? `${requested} (requested)` : "";
+}
+
 const count = new Intl.NumberFormat("en-US");
 
 export function formatCount(value: number): string {

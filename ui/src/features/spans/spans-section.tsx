@@ -14,7 +14,7 @@ import { Section } from "@/components/section";
 import { isWhole, MetaNotice, SpanStatusLabel } from "@/components/status";
 import { Timestamp } from "@/components/timestamp";
 import { FILTER_FIELDS, filterKey, hasFilters, useListFilters } from "@/lib/filters";
-import { formatCost, formatDuration } from "@/lib/format";
+import { formatCost, formatDuration, formatModel } from "@/lib/format";
 import { metaOf, rowsOf, usePagedList } from "@/lib/paged-list";
 import { useProject } from "@/lib/project";
 import { RANGE_PHRASE, useTimeRange } from "@/lib/time-range";
@@ -115,7 +115,9 @@ export function SpansSection() {
                         <td className="pe-4 whitespace-nowrap tabular-nums">
                           {formatDuration(row.duration_us)}
                         </td>
-                        <td className="max-w-40 truncate pe-4">{row.model || "None"}</td>
+                        <td className="max-w-40 truncate pe-4">
+                          {formatModel(row.model, row.model_requested)}
+                        </td>
                         <td className="pe-4 whitespace-nowrap tabular-nums">
                           {row.cost_source === "none" && row.total_tokens > 0
                             ? "Not priced"

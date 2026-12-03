@@ -141,6 +141,29 @@ describe("spans", () => {
     expect(cellOf("recent", "Cost")).toBe("$0.0031");
   });
 
+  test("model: the model the provider reported, else the requested one marked so, else nothing", async () => {
+    window.history.replaceState(null, "", "/spans/?project=p-1");
+    const rows = [
+      spanItem({ span_id: "a000000000000001", name: "reported", model_requested: "gpt-4.1-mini" }),
+      spanItem({
+        span_id: "a000000000000002",
+        name: "requested",
+        model: "",
+        model_requested: "gpt-4o",
+      }),
+      spanItem({ span_id: "a000000000000003", name: "neither", model: "", model_requested: "" }),
+      spanItem({ span_id: "a000000000000004", name: "recent", model: "", model_requested: null }),
+    ];
+    fetchMock.mockResolvedValue(json(page(rows)));
+    renderWithClient(<SpansSection />);
+    await screen.findByRole("link", { name: "reported" });
+    expect(cellOf("reported", "Model")).toBe("gpt-4.1");
+    expect(cellOf("requested", "Model")).toBe("gpt-4o (requested)");
+    expect(cellOf("neither", "Model")).toBe("");
+    expect(cellOf("recent", "Model")).toBe("");
+    expect(screen.queryByText("None")).toBeNull();
+  });
+
   test("filters: adding and removing conditions rewrites the URL and refetches", async () => {
     window.history.replaceState(null, "", "/spans/?project=p-1");
     fetchMock.mockImplementation(async () => json(page([spanItem()])));
