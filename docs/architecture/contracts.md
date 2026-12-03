@@ -127,7 +127,7 @@ types either (#224).
 | `crucible-ui-assets` | `crucible-env` |
 | `crucible-api` | `crucible-env`, `crucible-records`, `crucible-plan`, `crucible-query`, `crucible-recent`, `crucible-auth`, `crucible-api-types`, `crucible-cursor`, `crucible-control` (identity and authorization), `crucible-sqlws`, `crucible-alerts`, `crucible-notify`, `crucible-export`, `crucible-lifecycle`, `crucible-media` |
 | `crucible-cursor` | `crucible-records` |
-| `crucible-config` | none (it reads the `CRUCIBLE_*` variables of the configuration. Two other crates read the process environment: the binary reads `RUST_LOG` for its log filter, through `tracing-subscriber`'s `EnvFilter` (#214), and the `CRUCIBLE_*` variables of `crucible proxy`, through `clap`; `crucible-env-prod` reads `PATH` and `PATHEXT` to find a child process's program (section 2.8)) |
+| `crucible-config` | none (it reads the `CRUCIBLE_*` variables of the configuration. The binary also reads the process environment: `RUST_LOG` for its log filter, through `tracing-subscriber`'s `EnvFilter` (#214), and the `CRUCIBLE_*` variables of `crucible proxy`, through `clap`; and `crucible-env-prod` reads `PATH` and `PATHEXT` to find a child process's program (section 2.8)) |
 | `crucible-control` | `crucible-records` (`crucible-env` depends on it for the `ControlStore` trait, so it never depends on `crucible-env`) |
 | `crucible-control-pg` | `crucible-env`, `crucible-records`, `crucible-control` |
 | `crucible-fake-collector` | `crucible-env`, `crucible-env-prod`, `crucible-records`, `crucible-otlp`, `crucible-normalize` (it runs every export through the real normalizer) |
@@ -474,7 +474,7 @@ Decisions made while implementing the traits above; they bind every backend.
 | Agent statement slots (#142) | Each node holds its own `crucible_read_agent` reads to the 16 statements that identity may run at once (section 7.1): a read waits for one of 16 slots before it is sent and keeps it until its answer ends, and the wait counts against its Rust-side deadline. A read that finds no slot by its deadline ends with `query_timeout` and was never sent; one whose slot frees too late for the server to answer in time ends as the read deadline row says. A read that the server refuses with code 202 before any answer, because the reads of other nodes fill the identity's cap, is sent again after 50 ms, doubling to 1 s, within its deadline, and ends with `query_timeout` when the next wait would pass the deadline (#179) |
 | Metrics turns (#158) | Each server lets one project run at most `metrics.queries_per_project` metrics queries at once (`CRUCIBLE_METRICS_QUERIES_PER_PROJECT`, default 4): the reads of `POST metrics/query`, and so of every dashboard widget, for both sources. The others wait, oldest first, within the deadline of the query's class, and one that gets no turn by then ends as `query_timeout`, never as unavailable. A metrics query sends its statements one after another, so a turn is at most one statement in flight. Alert evaluation does not take turns |
 | Deletion drops (#144) | `crucible_shipper_deletion_drops_total{kind}` counts what stage B drops from the frames the shipper ships because a deletion request selects it (section 13.3), by `kind`: `span`, `mcp_operation` and `fact`. An MCP operation counts whether it went with its span or a deletion by user named it by its own identity. The rebuild of the retained prefix is not counted |
-| Ingest requests (#228) | `crucible_ingest_requests_total{outcome}` counts the OTLP export requests that ingest answers, over HTTP (`/v1/traces` and the compat ingest routes, on both HTTP listeners) and over gRPC, by `outcome`: `accepted`, `partial` (some spans rejected), or the refusal, here with its HTTP status: `unauthenticated` (401), `forbidden` (403: a known key without the `ingest` scope, section 11.3), `unsupported_media_type` (415), `payload_too_large` (413), `malformed` (400), `rate_limited` (429), `unavailable` (503) and `internal` (500). The 503 that the binary answers while ingest is closed (section 12.1) comes before ingest and is not counted |
+| Ingest requests (#228) | `crucible_ingest_requests_total{outcome}` counts the OTLP export requests that ingest answers, over HTTP (`/v1/traces` and the compat ingest routes, on both HTTP listeners) and over gRPC, by `outcome`: `accepted`, `partial` (some spans rejected), or the refusal, here with its HTTP status: `unauthenticated` (401), `forbidden` (403: a known key without the `ingest` scope, section 11.3), `unsupported_media_type` (415), `payload_too_large` (413), `malformed` (400), `rate_limited` (429), `unavailable` (503) and `internal` (500). What the binary answers while ingest is closed (503, or `UNAVAILABLE` over gRPC; section 12.1) comes before ingest and is not counted |
 | Shutdown order (#114) | One signal reaches every task. The listeners finish their open requests, the jobs let a leader run end and release their leases (section 11.7), and the telemetry store's task stops the shipper, whose in-flight inserts are left in doubt for the next start to probe (section 5.5); every loop of the key feed, the SQL workspace and the project salts ends at the signal. The Postgres pools close after those tasks, because each may still need Postgres, and the WAL committer stops once no handle to the log is left. Whatever is still running after the 30 s grace is aborted |
 | Id state | `new_id` needs state for strict monotonicity, and statics are forbidden, so `Env` owns one `IdGen`; the free form is `new_id(&IdGen, &dyn Clock, &dyn Rng)`. Backward wall-clock steps and an exhausted random field keep ids increasing |
 | `AssetSource` | Not a field of `Env`: the router takes an `Arc<dyn AssetSource>`, and `manifest()` returns a reference to the source's manifest. A directory source (`--ui-dir`) reads its files once at startup |
@@ -3336,14 +3336,14 @@ Stage B as built (#121):
 
 ### 13.6 Settled in code
 
-- Immediate hiding (13.5) is bounded per read (default; revisit): each read carries at most 128 trace ids
-  (`HIDDEN_TRACE_IDS`) and 32 user or session requests (`HIDDEN_REQUESTS`), the oldest requests first; of a trace
-  deletion that does not fit whole it carries the ids that fit, and what it does not carry stays readable until its
-  deletes run. The requests a read carries become one `ArrivedBefore` per kind of selector (traces, users,
-  sessions) on each table it reads that has the selector's column, or, on `trace_stats`, `session_rollup` and
-  `user_rollup`, which record no arrival time, an `In` by key alone; their values and instants are bound as array
-  parameters (sections 8.1 and 8.3; #224). Until the delete runs, reads hide MCP rows of a deletion by user by
-  `user_id` only, not by subject hash. A `Tombstone` record carries no issuer; anything that
+- Immediate hiding (13.5) is bounded per read: each read carries at most 128 trace ids and 32 user or session
+  requests (default; revisit), the oldest requests first; of a trace deletion that does not fit whole it carries the
+  ids that fit, and what it does not carry stays readable until its deletes run (`HIDDEN_TRACE_IDS` and
+  `HIDDEN_REQUESTS` in `crucible-plan`). The requests a read carries become one `ArrivedBefore` per kind of
+  selector (traces, users, sessions) on each table it reads that has the selector's column, or, on `trace_stats`,
+  `session_rollup` and `user_rollup`, which record no arrival time, an `In` by key alone; their values and instants
+  are bound as array parameters (sections 8.1 and 8.3; #224). Until the delete runs, reads hide MCP rows of a
+  deletion by user by `user_id` only, not by subject hash. A `Tombstone` record carries no issuer; anything that
   needs it reads the Postgres request.
 - Stage B applies deletion requests, and a node reads them before it ships (section 13.3; #121, #144). Requests are
   never pruned; the read covers the requests made after the arrival of the oldest frame stage B admits.
