@@ -7,6 +7,26 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 - The server uses curve25519-dalek 5.1.0, which fixes RUSTSEC-2026-0620, a wrong result of scalar multiplication
   in the library's AVX-512 backend. Crucible's builds never enabled that backend, so 0.1.3 was not affected. The
   server also moves to pin-project-lite 0.2.19, since crates.io yanked versions 0.2.14 to 0.2.18.
+- A REST request whose API key lacks the scope that the route needs gets 403 `forbidden` with a message that names
+  the missing scope, lists the scopes the key has, and gives the `crucible admin create-key --scopes` command and the
+  `"scopes"` field of the API keys endpoint that make a key with it; a key on a route that no key may use is told to
+  sign in. In 0.1.3 both read "this needs the `<permission>` permission on the project; ask a project admin", which
+  stays the message for signed-in people.
+- On `/mcp` and the compat media endpoint, an API key that the server knows but that lacks the scope a request needs
+  (`read` for `/mcp` and for reading media, `ingest` for uploading media) gets 403 with the new problem code
+  `key_scope_missing` and the REST API's message: the missing scope, the scopes the key has and how to make a key
+  with it. In 0.1.3 it got 401 `unauthenticated` with the message for a key the server does not know ("check that it
+  was copied whole and that the server lists it"), which unknown, revoked and expired keys keep.
+- OTLP ingest refuses a known key without the `ingest` scope with 403 and a `google.rpc.Status` of code 7 on
+  `POST /v1/traces` and the compat ingest routes, with Bearer or Basic, and with `PERMISSION_DENIED` over gRPC, with
+  the message that names the missing scope; `crucible_ingest_requests_total` counts these under the new outcome
+  `forbidden`. In 0.1.3 they were 401 and `UNAUTHENTICATED` with the unknown-key message, counted as
+  `unauthenticated`. On ingest, `/mcp` and compat media, a Basic pair whose two halves belong to different keys gets
+  the mismatch message whatever the keys' scopes; in 0.1.3 it got the unknown-key message when the secret key lacked
+  the scope.
+- A request on the gRPC ingest listener that is not gRPC, such as an export from an SDK whose OTLP protocol is
+  `http/protobuf`, gets 415 with a message that names `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc` (or
+  `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`) as the setting that sends gRPC. In 0.1.3 it named only the HTTP ingest listener.
 - The span list, the filtered trace list and search return their rows while deletions wait to be applied, and an
   MCP read returns its rows for more than 128 servers of one capture source: each value list of a statement is one
   ClickHouse parameter, so no request passes the default `http_max_fields` of 1,000. In 0.1.3 ClickHouse refused
