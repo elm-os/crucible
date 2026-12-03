@@ -1,4 +1,5 @@
 import type { MetricsFilter } from "@/api/generated/MetricsFilter";
+import { MAX_FILTER_VALUES } from "./rules";
 
 // One condition the sheet edits: the field is, or is not, one of the values.
 export interface FilterCondition {
@@ -35,14 +36,18 @@ export function filterOf(conditions: readonly FilterCondition[]): MetricsFilter 
   return nodes.length === 1 ? nodes[0] : { and: nodes };
 }
 
+// The conditions with the value added to its field's condition of the same match, or null when that condition
+// already holds the most values the server reads (one saved on 0.1.3 may hold more).
 export function withValue(
   conditions: readonly FilterCondition[],
   field: string,
   negated: boolean,
   value: string,
-): FilterCondition[] {
+): FilterCondition[] | null {
   const at = conditions.findIndex((c) => c.field === field && c.negated === negated);
   if (at < 0) return [...conditions, { field, negated, values: [value] }];
+  const { values } = conditions[at];
+  if (!values.includes(value) && values.length >= MAX_FILTER_VALUES) return null;
   return conditions.map((c, i) =>
     i === at && !c.values.includes(value) ? { ...c, values: [...c.values, value] } : c,
   );

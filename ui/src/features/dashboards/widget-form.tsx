@@ -522,6 +522,7 @@ export function WidgetForm({
               range,
               catalog,
               onWiden: () => undefined,
+              editing: true,
             }}
           />
         )}

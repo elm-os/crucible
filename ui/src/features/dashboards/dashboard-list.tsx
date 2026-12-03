@@ -25,7 +25,7 @@ import { Section } from "@/components/section";
 import { formatTime } from "@/lib/format";
 import { useProject } from "@/lib/project";
 import { useWide } from "@/lib/wide";
-import { MAX_NAME } from "./rules";
+import { MAX_FILTER_VALUES, MAX_NAME, overfullWidget } from "./rules";
 import { dashboardHref, dashboardKeys, editorHref, useDashboardAccess } from "./shared";
 
 /** Where a new dashboard opens: the editor where there is room for it, else the dashboard itself. */
@@ -125,6 +125,12 @@ function Cards({
   );
 }
 
+// A copy is checked whole, so a widget saved on 0.1.3 with a longer filter condition stops it.
+const OVERFULL = {
+  title: "This dashboard can't be duplicated.",
+  detail: `One of its widgets has a filter condition with more than ${MAX_FILTER_VALUES} values. Open the dashboard, remove values from that condition, then duplicate it again.`,
+};
+
 export function DuplicateButton({
   project,
   dashboard,
@@ -143,7 +149,7 @@ export function DuplicateButton({
   });
   const error = duplicate.isError ? asUiError(duplicate.error) : null;
   return (
-    <div className="flex flex-col items-start gap-2">
+    <div className="flex max-w-prose flex-col items-start gap-2">
       <Button
         aria-label={`Duplicate ${dashboard.name}`}
         onClick={() => duplicate.mutate()}
@@ -152,7 +158,13 @@ export function DuplicateButton({
         {duplicate.isPending ? "Duplicating" : "Duplicate"}
       </Button>
       {error ? (
-        <FormAlert copy={failureCopy(error, "The dashboard couldn't be duplicated.")} />
+        <FormAlert
+          copy={
+            overfullWidget(error) === null
+              ? failureCopy(error, "The dashboard couldn't be duplicated.")
+              : OVERFULL
+          }
+        />
       ) : null}
     </div>
   );

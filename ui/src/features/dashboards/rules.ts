@@ -1,3 +1,4 @@
+import type { UiError } from "@/api/errors";
 import type { MeasureRequest } from "@/api/generated/MeasureRequest";
 import type { SchemaMeasure } from "@/api/generated/SchemaMeasure";
 import type { WidgetKind } from "@/api/generated/WidgetKind";
@@ -16,6 +17,7 @@ export const MAX_TITLE = 120;
 export const MAX_NAME = 120;
 export const MAX_DESCRIPTION = 1_000;
 export const MAX_TEXT = 10_000;
+export const MAX_FILTER_VALUES = 512;
 
 export const KINDS: readonly WidgetKind[] = ["timeseries", "stat", "table", "bar", "markdown"];
 
@@ -99,6 +101,16 @@ export function gridHeight(widgets: readonly Placed[]): number {
 /** Reading order: by row, then by column. */
 export function byReadingOrder<T extends { id: string; layout: WidgetLayout }>(a: T, b: T): number {
   return a.layout.y - b.layout.y || a.layout.x - b.layout.x || a.id.localeCompare(b.id);
+}
+
+/** The index of the first widget sent that the server refused for a filter condition over the limit, or null. */
+export function overfullWidget(error: UiError): number | null {
+  if (error.code !== "validation_failed") return null;
+  for (const { pointer, code } of error.fieldErrors) {
+    const at = /^\/widgets\/(\d+)\/query\/filter$/.exec(pointer);
+    if (at && code === "too_many_values") return Number(at[1]);
+  }
+  return null;
 }
 
 export interface QueryShape {

@@ -27,6 +27,7 @@ import { AlertIcon } from "@/components/icons";
 import { formatCount } from "@/lib/format";
 import { LEVELS, OBSERVATION_TYPES } from "@/lib/filters";
 import { RANGE_PHRASE, type Range, rangeWindow } from "@/lib/time-range";
+import { MAX_FILTER_VALUES } from "./rules";
 import { conditionsOf, filterOf, withoutValue, withValue } from "./widget-filter";
 
 const FIELD_LABEL: Record<string, string> = {
@@ -97,6 +98,11 @@ export function WidgetFilters({
     );
   }
 
+  // Any change to the conditions settles the problem an earlier add ran into.
+  const update = (next: MetricsFilter | undefined) => {
+    onChange(next);
+    setProblem(null);
+  };
   const add = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const text = value.trim();
@@ -104,9 +110,15 @@ export function WidgetFilters({
       setProblem(`Choose or type a ${label(field).toLowerCase()} to filter by.`);
       return;
     }
-    onChange(filterOf(withValue(conditions, field, match === "is_not", text)));
+    const next = withValue(conditions, field, match === "is_not", text);
+    if (next === null) {
+      setProblem(
+        `A condition holds at most ${MAX_FILTER_VALUES} values. Remove one before you add another.`,
+      );
+      return;
+    }
+    update(filterOf(next));
     setValue("");
-    setProblem(null);
   };
 
   return (
@@ -220,7 +232,7 @@ export function WidgetFilters({
                     <Button
                       aria-label={`Remove filter ${text}`}
                       onClick={() =>
-                        onChange(filterOf(withoutValue(conditions, c.field, c.negated, v)))
+                        update(filterOf(withoutValue(conditions, c.field, c.negated, v)))
                       }
                       className="max-w-full truncate text-data"
                     >
@@ -232,7 +244,7 @@ export function WidgetFilters({
               }),
             )}
           </ul>
-          <Button onClick={() => onChange(undefined)}>Clear filters</Button>
+          <Button onClick={() => update(undefined)}>Clear filters</Button>
         </div>
       ) : null}
     </div>
