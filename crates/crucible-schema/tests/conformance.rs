@@ -132,9 +132,7 @@ fn split_checks(file: &'static str) -> (Vec<Vec<&'static str>>, Vec<Vec<&'static
 fn later_step_rows(servers: &[&'static str]) -> Vec<Vec<&'static str>> {
     servers
         .iter()
-        .flat_map(|server| {
-            LATER_STEP_CHECKS.map(|(check, answer)| vec![*server, check, answer])
-        })
+        .flat_map(|server| LATER_STEP_CHECKS.map(|(check, answer)| vec![*server, check, answer]))
         .collect()
 }
 
