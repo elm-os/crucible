@@ -72,10 +72,16 @@ whole on every save:
 - a name and widget titles of 1 to 120 characters, and a description of at most 1,000;
 - each `in` condition of a widget's filter holds at most 512 values.
 
-A widget saved on Crucible 0.1.3 with a longer list still loads, but its query is refused when the dashboard runs
-it, and editing the widget is refused until its list is split into several conditions.
+In the widget sheet, **Add filter** adds no value past 512 to one condition, and says so; a value the condition holds
+already is not a new value.
 
-A refused save names the widget and the member to fix.
+A widget saved on Crucible 0.1.3 with a longer list still loads, but the dashboard can't run its query: the widget says
+its filter has too many values, with an **Edit widget** link for members and admins. Saving or duplicating a dashboard
+with such a widget is refused until values are removed from that condition, and the save names the widget, such as
+“Latency by model” has a filter condition with more than 512 values (a widget without a title is named by its place,
+such as Widget 2).
+
+Any other refused save names the widget and the member to fix.
 
 ## Who can edit
 
