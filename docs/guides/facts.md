@@ -8,7 +8,10 @@ which never change, and show wherever the target shows: the trace list, the trac
 
 The trace page has a **Tags, flags and feedback** section. There you add or remove a tag (up to 256 bytes),
 switch **Bookmark** and **Public**, and add a score with a name, a value (a number, `true` or `false`, or a word) and
-a comment. Writing facts needs the member role on the project; viewers see them. **Public** is a label, as
+a comment. Writing facts needs the member role on the project; viewers see them. **Public** starts on when the
+trace's head span was sent with its public flag set (`crucible.trace.public`, or the public flag of an
+instrumentation library Crucible maps), and the value someone sets wins after that; the trace list and the facts
+route show only a flag someone set. **Public** is a label, as
 **Bookmark** is: it does not change who can read the trace, which still takes a person signed in with a role on the
 project, or a key with the `read` scope.
 

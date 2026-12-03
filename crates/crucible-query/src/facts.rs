@@ -170,6 +170,20 @@ pub struct TraceFacts {
     pub facts: Facts,
     /// The effective tags: the trace's ingest tags with the tag edits applied.
     pub tags: Vec<Arc<str>>,
+    /// The `public` flag the trace's head span was sent with (`trace_public`, contract 3.8): true when it was
+    /// sent public, false when private. `None` when it was sent with neither, while only the recent index holds
+    /// the head span (the index does not keep the flag), and on list items, whose heads do not carry it.
+    pub sent_public: Option<bool>,
+}
+
+impl TraceFacts {
+    /// The trace's `public` flag: the latest flag fact's value, else the value the head span was sent with.
+    pub fn public(&self) -> Option<bool> {
+        self.facts
+            .public
+            .map(|flag| flag.value)
+            .or(self.sent_public)
+    }
 }
 
 /// The facts of one target.
@@ -583,11 +597,12 @@ impl Read<'_> {
         ids.dedup();
         let facts = self.page_facts(&ids, trace_window(first, last)?).await?;
         for item in items {
-            // A trace with several roots is listed once per root, each row with the trace's facts.
             let found = facts.get(&item.head.trace_id).cloned().unwrap_or_default();
             item.facts = TraceFacts {
                 tags: found.effective_tags(&item.head.tags),
                 facts: found,
+                // `trace_heads` keeps no public flag: a list item shows only a flag someone set.
+                sent_public: None,
             };
         }
         Ok(())

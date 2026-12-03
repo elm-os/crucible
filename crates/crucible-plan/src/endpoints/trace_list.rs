@@ -2,7 +2,7 @@
 //! page's traces. Under a list filter, the conditions on fields that heads carry filter the scan, and the
 //! conditions on fields that only spans carry restrict it to the traces that have a matching span.
 
-use crucible_records::{ProjectScope, TableId, TimeWindow, Timestamp, TraceId};
+use crucible_records::{HeadKind, ProjectScope, TableId, TimeWindow, Timestamp, TraceId};
 use crucible_schema::{Column, SpanCoreCol, SpanPayloadCol, TraceHeadsCol, TraceStatsCol};
 
 use crate::build::RetentionClamp;
@@ -14,7 +14,7 @@ use crate::node::{
     Aggregate, ArrivalBounds, DEFAULT_MAX_IDS, Direction, Measure, Node, Order, Scan, SemiJoin,
 };
 use crate::plan::QueryPlan;
-use crate::pred::Pred;
+use crate::pred::{CmpOp, Pred};
 
 /// The largest page of the trace list.
 pub const TRACE_LIST_MAX_LIMIT: u32 = 200;
@@ -190,6 +190,41 @@ pub fn trace_page_stats(
             Measure::PickMerge(column(TraceStatsCol::UserIdPick)),
             Measure::PickMerge(column(TraceStatsCol::SessionIdPick)),
         ],
+    )?;
+    clamp.plan(
+        scope,
+        window,
+        caller.class(QueryClass::List),
+        Node::Aggregate(aggregate),
+    )
+}
+
+/// The trace list, step 2 for root heads: the start of the earliest root head in `window` of each of a page's
+/// traces, among the heads that arrived by `as_of`, one row per trace that has one. The outputs are `trace_id`
+/// and `min(start_time)`. A trace whose spans include several without a parent has a root head for each; the
+/// list shows the earliest, the span the trace page heads the trace with.
+pub fn trace_root_starts(
+    scope: ProjectScope,
+    window: TimeWindow,
+    clamp: &RetentionClamp,
+    caller: Caller,
+    trace_ids: &[TraceId],
+    as_of: Timestamp,
+) -> Result<Option<QueryPlan>, PlanError> {
+    let ids = trace_ids.iter().copied().map(Literal::from).collect();
+    let aggregate = Aggregate::new(
+        TableId::TraceHeads,
+        Pred::And(vec![
+            Pred::eq(
+                TraceHeadsCol::HeadKind,
+                Literal::Enum(HeadKind::Root.value()),
+            ),
+            Pred::is_in(TraceHeadsCol::TraceId, ids),
+            // An aggregate has no arrival bounds: the bound of the page's `as_of` is a comparison.
+            Pred::cmp(TraceHeadsCol::ReceivedAt, CmpOp::Le, as_of),
+        ]),
+        [TraceHeadsCol::TraceId],
+        vec![Measure::Min(TraceHeadsCol::StartTime.column_ref())],
     )?;
     clamp.plan(
         scope,

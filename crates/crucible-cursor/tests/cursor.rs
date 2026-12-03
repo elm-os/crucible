@@ -6,7 +6,7 @@
 use crucible_cursor::{
     Binding, CURSOR_TTL_MICROS, Cursor, CursorError, CursorId, DecodeError, FilterHash, IdList,
     InvalidKid, KeyRing, KeyRingError, KeyState, Kid, Kind, MAX_ID_LEN, MAX_PAYLOAD_LEN,
-    MAX_TEXT_LEN, Position, Route, SigningKey, Sort,
+    MAX_TEXT_LEN, Position, Route, SigningKey, Sort, SpanListOrder,
 };
 use crucible_records::{Lsn, ProjectId, SpanId, TimeWindow, Timestamp, TraceId, WalEpoch};
 use proptest::collection::vec;
@@ -88,6 +88,29 @@ fn position() -> impl Strategy<Value = Position> {
                 last: (start, SpanId::from_bytes(span)),
             }
         ),
+        (
+            window(),
+            any_time(),
+            prop_oneof![
+                Just(SpanListOrder::StartDesc),
+                Just(SpanListOrder::DurationDesc)
+            ],
+            any::<u64>(),
+            any::<u64>(),
+            any_time(),
+            any::<[u8; 8]>(),
+        )
+            .prop_map(
+                |(window, as_of, order, min_duration_us, duration, start, span)| {
+                    Position::RankedSpanPage {
+                        window,
+                        as_of,
+                        order,
+                        min_duration_us,
+                        last: (duration, start, SpanId::from_bytes(span)),
+                    }
+                }
+            ),
         (window(), any_time(), any_time(), any::<[u8; 8]>()).prop_map(
             |(window, as_of, start, span)| Position::McpOperationPage {
                 window,
@@ -325,7 +348,7 @@ fn golden_ring() -> KeyRing {
 const ISSUED: Timestamp = Timestamp::from_micros(1_794_907_800_000_000);
 const MINUTE: i64 = 60_000_000;
 
-fn golden_cursors() -> [Cursor; 6] {
+fn golden_cursors() -> [Cursor; 7] {
     let window = TimeWindow::new(
         ISSUED.saturating_add_micros(-24 * 60 * MINUTE),
         ISSUED.saturating_add_micros(60 * MINUTE),
@@ -406,11 +429,27 @@ fn golden_cursors() -> [Cursor; 6] {
                 ),
             },
         ),
+        // The span list the slowest first, of the spans that lasted at least 250 ms, after a span of 1.5 s.
+        issue(
+            Sort::NewestFirst,
+            Position::RankedSpanPage {
+                window,
+                as_of: ISSUED,
+                order: SpanListOrder::DurationDesc,
+                min_duration_us: 250_000,
+                last: (
+                    1_500_000,
+                    ISSUED.saturating_add_micros(-MINUTE),
+                    SpanId::from_bytes(12u64.to_be_bytes()),
+                ),
+            },
+        ),
     ]
 }
 
 /// The expected texts come from a separate encoder of the layout in the payload module's documentation
-/// (Python's `struct`, `hmac` and `base64`), so the layout, the MAC and the encoding are each pinned.
+/// (Python's `struct`, `hmac` and `base64`, and for the span list in another order Node's `crypto` and `Buffer`,
+/// which also reproduce the span page's text), so the layout, the MAC and the encoding are each pinned.
 #[test]
 fn the_text_form_matches_a_separate_encoder_of_the_layout() {
     let ring = golden_ring();
@@ -421,6 +460,7 @@ fn the_text_form_matches_a_separate_encoder_of_the_layout() {
         "v1.k1.AQEDAQEBAQEBAQEBAQEBAQEBAQHjsMRCmPwcFJr79MiZb7kkAAZgdYnS1gAABmCJp6o2AAAGYGFr-3YAAAZgdmBmegAABmB1idLWAAAGYHWGP08A3q2-7wAAAAAAAAAM.O-1AhOlK8y1UTtCXRFcUlA",
         "v1.k1.AQEEAQEBAQEBAQEBAQEBAQEBAQHjsMRCmPwcFJr79MiZb7kkAAZgdYnS1gAABmCJp6o2AAAGYGFr-3YAAAZgdmBmegAABmB1idLWAAAGYHWGP08AAAAAAAAAAAw.T8VL5iOpZ_DFL7zjqHEMqA",
         "v1.k1.AQEFAQEBAQEBAQEBAQEBAQEBAQHjsMRCmPwcFJr79MiZb7kkAAZgdYnS1gAABmCJp6o2AAAGYGFr-3YAAAZgdmBmegAABmB1hj9PAAAKc2Vzc2lvbi3DpA.tDP91Un0C9wt5e6M-QE0OQ",
+        "v1.k1.AQEEAQEBAQEBAQEBAQEBAQEBAQHjsMRCmPwcFJr79MiZb7kkAAZgdYnS1gAABmCJp6o2AAAGYGFr-3YAAAZgdmBmegAABmB1idLWAAIAAAAAAAPQkAAAAAAAFuNgAAZgdYY_TwAAAAAAAAAADA.jr8-o3G-PH1jxvEm9gGu4w",
     ];
     for (cursor, expected) in golden_cursors().iter().zip(expected) {
         assert_eq!(ring.seal(cursor), expected);
@@ -527,7 +567,7 @@ fn text_that_is_not_a_v1_cursor_is_malformed() {
 
 #[test]
 fn decoding_refuses_what_encoding_cannot_produce() {
-    let [page, head, child, search, spans, ids] =
+    let [page, head, child, search, spans, ids, ranked] =
         golden_cursors().map(|c| c.encode().as_bytes().to_vec());
     assert_eq!(
         (
@@ -536,9 +576,10 @@ fn decoding_refuses_what_encoding_cannot_produce() {
             child.len(),
             search.len(),
             spans.len(),
-            ids.len()
+            ids.len(),
+            ranked.len()
         ),
-        (104, 100, 92, 96, 92, 88)
+        (104, 100, 92, 96, 92, 88, 109)
     );
     let with = |bytes: &[u8], at: usize, value: u8| {
         let mut bytes = bytes.to_vec();
@@ -564,6 +605,10 @@ fn decoding_refuses_what_encoding_cannot_produce() {
     assert_eq!(with(&page, 2, 2), Err(DecodeError::Length));
     assert_eq!(with(&search, 2, 1), Err(DecodeError::Length));
     assert_eq!(with(&page, 2, 3), Err(DecodeError::Length));
+    // A span-list page in another order has the orders 1 and 2 only.
+    for code in [0, 3, 255] {
+        assert_eq!(with(&ranked, 76, code), Err(DecodeError::Value), "{code}");
+    }
     // The window must be `from < to`: write `to = from`.
     let mut empty = page.clone();
     let from: [u8; 8] = page[52..60].try_into().unwrap();
@@ -585,7 +630,7 @@ fn decoding_refuses_what_encoding_cannot_produce() {
     let decoded = Cursor::decode(&longest).unwrap();
     assert_eq!(decoded.encode().as_bytes(), &longest[..]);
     assert_eq!(CursorId::new(&[b'x'; MAX_ID_LEN + 1]), None);
-    for bytes in [&page, &head, &child, &search, &spans, &ids] {
+    for bytes in [&page, &head, &child, &search, &spans, &ids, &ranked] {
         assert_eq!(
             Cursor::decode(&bytes[..bytes.len() - 1]),
             Err(DecodeError::Length)
