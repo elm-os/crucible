@@ -10,6 +10,7 @@ import {
   DialogBackdrop,
   DialogClose,
   DialogContent,
+  type DialogController,
   DialogDescription,
   DialogTitle,
   DialogTrigger,
@@ -191,6 +192,7 @@ function KeysTable({
 }) {
   const queryClient = useQueryClient();
   const [revoke] = useState(() => createAlertDialogController<ApiKey>());
+  const [edit] = useState(() => createDialogController<ApiKey>());
   const refresh = () => queryClient.invalidateQueries({ queryKey: keysKey(project.id) });
 
   // A key that is already gone needs nothing more; one that changed needs the fresh version first.
@@ -250,7 +252,9 @@ function KeysTable({
                   <td className="text-end">
                     {status === "Active" ? (
                       <div className="flex justify-end gap-3">
-                        <EditScopesDialog apiKey={key} project={project.id} />
+                        <DialogTrigger controller={edit} payload={key} className="text-data">
+                          Edit scopes <span className="sr-only">{key.public_key}</span>
+                        </DialogTrigger>
                         <AlertDialogTrigger controller={revoke} payload={key} className="text-data">
                           Revoke <span className="sr-only">{key.public_key}</span>
                         </AlertDialogTrigger>
@@ -263,6 +267,7 @@ function KeysTable({
           </tbody>
         </table>
       </div>
+      <EditScopesDialog controller={edit} keys={keys} project={project.id} />
       <ConfirmDialog
         controller={revoke}
         question={(key) => (key?.note ? `Revoke the key "${key.note}"?` : "Revoke this key?")}
@@ -285,13 +290,21 @@ const EDIT_COPY: CopyByCode = {
   },
 };
 
-function EditScopesDialog({ apiKey, project }: { apiKey: ApiKey; project: string }) {
+// One dialog for the table: each row's Edit scopes opens it with that key.
+function EditScopesDialog({
+  controller,
+  keys,
+  project,
+}: {
+  controller: DialogController<ApiKey>;
+  keys: ApiKey[];
+  project: string;
+}) {
   const queryClient = useQueryClient();
-  const [controller] = useState(() => createDialogController());
   const refresh = () => queryClient.invalidateQueries({ queryKey: keysKey(project) });
-  // The row is read again after a failed save, so the next attempt sends the key's new version.
   const save = useMutation({
-    mutationFn: (scopes: KeyScope[]) => patchApiKey(project, apiKey, { scopes }),
+    mutationFn: ({ key, scopes }: { key: ApiKey; scopes: KeyScope[] }) =>
+      patchApiKey(project, key, { scopes }),
     onSuccess: async () => {
       await refresh();
       controller.close();
@@ -302,11 +315,6 @@ function EditScopesDialog({ apiKey, project }: { apiKey: ApiKey; project: string
   });
   const failure = save.isError ? asUiError(save.error) : null;
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!save.isPending) save.mutate(chosenScopes(new FormData(event.currentTarget)));
-  };
-
   return (
     <Dialog
       controller={controller}
@@ -314,44 +322,57 @@ function EditScopesDialog({ apiKey, project }: { apiKey: ApiKey; project: string
         if (!open) save.reset();
       }}
     >
-      <DialogTrigger controller={controller} className="text-data">
-        Edit scopes <span className="sr-only">{apiKey.public_key}</span>
-      </DialogTrigger>
       <DialogBackdrop />
-      <DialogContent>
-        <div className="flex flex-col gap-2">
-          <DialogTitle>Edit the scopes of {apiKey.note || apiKey.public_key}</DialogTitle>
-          <DialogDescription>
-            Apps that use this key gain or lose these permissions within seconds.
-          </DialogDescription>
-        </div>
-        <form
-          className="flex min-h-0 flex-col gap-4"
-          onSubmit={submit}
-          onInput={() => {
-            if (failure) save.reset();
-          }}
-        >
-          <DialogBody>
-            {/* A new version means the key changed: the boxes start again from its stored scopes. */}
-            <ScopesField key={apiKey.version} defaultValue={apiKey.scopes} />
-          </DialogBody>
-          {failure ? (
-            <FormAlert copy={failureCopy(failure, "Couldn't save the scopes.", EDIT_COPY)} />
-          ) : null}
-          <div className="flex justify-end gap-2">
-            <DialogClose>Cancel</DialogClose>
-            <Button
-              type="submit"
-              data-variant="solid"
-              disabled={save.isPending}
-              focusableWhenDisabled
-              aria-busy={save.isPending}
-            >
-              {save.isPending ? "Saving the scopes" : "Save scopes"}
-            </Button>
-          </div>
-        </form>
+      <DialogContent<ApiKey>>
+        {(state) => {
+          if (state.payload === undefined) return null;
+          // The list's copy of the key: after a refresh it carries the version the next save sends.
+          const opened = state.payload;
+          const key = keys.find((row) => row.id === opened.id) ?? opened;
+          return (
+            <>
+              <div className="flex flex-col gap-2">
+                <DialogTitle className="wrap-anywhere">
+                  Edit the scopes of {key.note || key.public_key}
+                </DialogTitle>
+                <DialogDescription>
+                  Apps that use this key gain or lose these permissions within seconds.
+                </DialogDescription>
+              </div>
+              <form
+                className="flex min-h-0 flex-col gap-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const scopes = chosenScopes(new FormData(event.currentTarget));
+                  if (!save.isPending) save.mutate({ key, scopes });
+                }}
+                onInput={() => {
+                  if (failure) save.reset();
+                }}
+              >
+                <DialogBody>
+                  {/* A new version means the key changed: the boxes start again from its stored scopes. */}
+                  <ScopesField key={`${key.id}-${key.version}`} defaultValue={key.scopes} />
+                </DialogBody>
+                {failure ? (
+                  <FormAlert copy={failureCopy(failure, "Couldn't save the scopes.", EDIT_COPY)} />
+                ) : null}
+                <div className="flex justify-end gap-2">
+                  <DialogClose>Cancel</DialogClose>
+                  <Button
+                    type="submit"
+                    data-variant="solid"
+                    disabled={save.isPending}
+                    focusableWhenDisabled
+                    aria-busy={save.isPending}
+                  >
+                    {save.isPending ? "Saving the scopes" : "Save scopes"}
+                  </Button>
+                </div>
+              </form>
+            </>
+          );
+        }}
       </DialogContent>
     </Dialog>
   );
