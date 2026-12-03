@@ -7,7 +7,7 @@ use crucible_plan::Value;
 use crucible_query::{Consistency, FactTarget, PartialReason, QueryServiceError};
 use crucible_records::{
     FactTargetKind, Lsn, ScoreDataType, SpanId, TableId, TagOp, TimeWindow, Timestamp, TraceId,
-    Uuid,
+    TracePublic, Uuid,
 };
 
 use crate::list::window;
@@ -254,6 +254,49 @@ fn trace_detail_and_the_list_carry_the_latest_facts() {
     // Another project sees none of them.
     let other = run(world.service.trace_by_id(&ctx(2), trace(1)));
     assert!(matches!(other, Err(QueryServiceError::NotFound)));
+}
+
+/// Until someone sets the `public` flag, a trace's Public flag is the one its head span was sent with
+/// (`trace_public`): public gives true, private false, and unset none, whatever the other spans were sent with.
+/// A head span only the recent index holds gives none, since the index does not keep the flag. List items carry
+/// flag facts only.
+#[test]
+fn the_public_flag_a_trace_was_sent_with_is_its_public_flag() {
+    let mut world = World::new(100);
+    for (n, sent) in [
+        (1, TracePublic::Public),
+        (2, TracePublic::Private),
+        (3, TracePublic::Unset),
+    ] {
+        let (root, child) = (
+            span(n, n * 10, 0, at(-60)),
+            span(n, n * 10 + 1, n * 10, at(-59)),
+        );
+        world.set_stored_columns(&root, vec![("trace_public", Value::Enum(sent.value()))]);
+        let public = Value::Enum(TracePublic::Public.value());
+        world.set_stored_columns(&child, vec![("trace_public", public)]);
+        world.ack(vec![root, child]);
+    }
+    let public = |world: &World| -> Vec<Option<bool>> {
+        (1..=3)
+            .map(|n| {
+                let detail = run(world.service.trace_by_id(&ctx(1), trace(n))).unwrap();
+                detail.facts.public()
+            })
+            .collect()
+    };
+    assert_eq!(public(&world), [None, None, None]);
+    world.settle();
+    assert_eq!(public(&world), [Some(true), Some(false), None]);
+    let query = crucible_query::TraceListQuery {
+        window: window(),
+        filter: crucible_plan::Filter::all(),
+        limit: Some(10),
+        cursor: None,
+    };
+    let page = run(world.service.trace_list(&ctx(1), query)).unwrap();
+    assert_eq!(page.data.len(), 3);
+    assert!(page.data.iter().all(|item| item.facts.public().is_none()));
 }
 
 #[test]

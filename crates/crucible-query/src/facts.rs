@@ -172,6 +172,13 @@ pub struct TraceFacts {
     pub tags: Vec<Arc<str>>,
 }
 
+impl TraceFacts {
+    /// The trace's `public` flag: the latest flag fact's value.
+    pub fn public(&self) -> Option<bool> {
+        self.facts.public.map(|flag| flag.value)
+    }
+}
+
 /// The facts of one target.
 #[derive(Clone, PartialEq, Debug)]
 pub struct TargetFacts {
