@@ -164,6 +164,9 @@ impl Read<'_> {
     /// and appends the rest. Among the root heads of a trace only its earliest is shown, the span the trace page
     /// heads the trace with, so a trace whose spans include several without a parent is one row; a provisional
     /// head is shown only while the trace has no root and the head is its earliest (contract 3.9).
+    ///
+    /// A root that starts with its trace's earliest head (`min_head_start`, over every root and provisional
+    /// head) is its trace's earliest root. The earliest root of the other traces with a root candidate is read.
     pub(crate) async fn visible(
         &mut self,
         chunk: Vec<Candidate>,
@@ -175,31 +178,37 @@ impl Read<'_> {
         if chunk.is_empty() {
             return Ok(());
         }
-        let traces = |roots_only: bool| {
-            let mut ids: Vec<TraceId> = chunk
-                .iter()
-                .filter(|c| !roots_only || c.head.head_kind == HeadKind::Root)
-                .map(|c| c.head.trace_id)
-                .collect();
+        let distinct = |mut ids: Vec<TraceId>| {
             ids.sort_unstable();
             ids.dedup();
             ids
         };
-        let (ids, rooted) = (traces(false), traces(true));
+        let ids = distinct(chunk.iter().map(|c| c.head.trace_id).collect());
         let stats = self.stats(&ids).await?;
+        let later_roots = chunk.iter().filter(|c| {
+            c.head.head_kind == HeadKind::Root
+                && stats
+                    .get(&c.head.trace_id)
+                    .is_none_or(|s| s.min_head_start != c.head.start_time)
+        });
+        let rooted = distinct(later_roots.map(|c| c.head.trace_id).collect());
         let earliest = self.earliest_roots(&rooted, window, as_of, merged).await?;
         for Candidate { head, recent } in chunk {
+            let known = stats.get(&head.trace_id);
+            let first_head = known.is_some_and(|s| s.min_head_start == head.start_time);
             // A head whose stats have not landed is shown: nothing says it has a root.
-            let stats = stats
-                .get(&head.trace_id)
+            let stats = known
                 .cloned()
                 .unwrap_or_else(|| Stats::of_head(head.start_time, head.end_time));
             let shown = match head.head_kind {
-                // A root is shown when it is its trace's earliest, or when no read gave the earliest (the store
-                // did not answer).
-                HeadKind::Root => earliest
-                    .get(&head.trace_id)
-                    .is_none_or(|start| head.start_time == *start),
+                // A root is its trace's earliest when it starts with the trace's earliest head or with the
+                // earliest root read; it is shown too when the store did not give the earliest.
+                HeadKind::Root => {
+                    first_head
+                        || earliest
+                            .get(&head.trace_id)
+                            .is_none_or(|start| head.start_time == *start)
+                }
                 HeadKind::Provisional => !stats.has_root && head.start_time == stats.min_head_start,
             };
             if shown {

@@ -35,9 +35,8 @@ fn the_trace_list_sends_its_fact_lookups_together() {
     };
     let page = run(world.service.trace_list(&ctx(1), query)).unwrap();
     assert_eq!(page.data.len(), 1);
-    // The heads, then their stats, then the earliest root head of each, then the scores, tags and flags of the
-    // page at once.
-    assert_eq!(world.store.executed().len(), 6);
+    // The heads, then their stats, then the scores, tags and flags of the page at once.
+    assert_eq!(world.store.executed().len(), 5);
     assert_eq!(world.store.most_in_flight(), 3);
 }
 

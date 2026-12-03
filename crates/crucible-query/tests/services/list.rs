@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crucible_plan::{Filter, TextField, Value};
+use crucible_plan::{Filter, Node, QueryPlan, TextField, Value};
 use crucible_query::{
     Consistency, HeadCursor, Hidden, HiddenSelector, HiddenSource, MinuteRange, PageCursor,
     PartialReason, QueryServiceError, TraceListItem, TraceListPage, TraceListQuery, TraceTail,
@@ -467,6 +467,35 @@ fn live_tail_does_not_count_a_later_parentless_span_as_a_new_trace() {
     world.settle();
     let settled = tail(&world, cursor);
     assert!(settled.data.is_empty() && settled.new_count == 0);
+}
+
+/// The reads of the earliest root heads of a page: one aggregate over `trace_heads` per read.
+fn root_reads(world: &World) -> usize {
+    let of_heads = |plan: &QueryPlan| matches!(plan.root(), Node::Aggregate(a) if a.table() == TableId::TraceHeads);
+    world
+        .store
+        .executed()
+        .iter()
+        .filter(|plan| of_heads(plan))
+        .count()
+}
+
+/// A root that starts with its trace's earliest head is the trace's earliest root, so a page of such traces reads
+/// no earliest roots; a trace whose spans include several without a parent costs one read.
+#[test]
+fn the_earliest_roots_are_read_only_for_a_trace_with_an_earlier_head() {
+    let mut world = World::new(100);
+    world.ack(vec![span(U, 81, 0, at(-20)), provisional(9, 91, at(-25))]);
+    world.settle();
+    assert_eq!(traces(&page(&world, 50, None).data), [trace(U), trace(9)]);
+    assert_eq!(root_reads(&world), 0);
+    let [a, b, c, _] = parentless();
+    world.ack(vec![a, b, c]);
+    world.settle();
+    let listed = page(&world, 50, None);
+    assert_eq!(traces(&listed.data), [trace(U), trace(9), trace(T)]);
+    assert_eq!(listed.data[2].head.span_id, span_id(71));
+    assert_eq!(root_reads(&world), 1);
 }
 
 #[test]
