@@ -28,6 +28,12 @@ afterEach(() => {
 
 const search = () => new URLSearchParams(window.location.search);
 
+// The status cell of the row whose link has this name: its state, its words and its tooltip.
+function statusOf(name: string) {
+  const cell = screen.getByRole("link", { name }).closest("tr")?.querySelector("[data-status]");
+  return [cell?.getAttribute("data-status"), cell?.textContent, cell?.getAttribute("title")];
+}
+
 describe("spans", () => {
   test("success: rows link to the span in its trace; the URL's filters reach the request", async () => {
     window.history.replaceState(
@@ -84,10 +90,6 @@ describe("spans", () => {
     fetchMock.mockResolvedValue(json(page(rows)));
     renderWithClient(<SpansSection />);
     await screen.findByRole("link", { name: "unset" });
-    const statusOf = (name: string) => {
-      const cell = screen.getByRole("link", { name }).closest("tr")?.querySelector("[data-status]");
-      return [cell?.getAttribute("data-status"), cell?.textContent, cell?.getAttribute("title")];
-    };
     expect(statusOf("unset")).toEqual(["unset", "No error", "The span reported no status"]);
     expect(statusOf("warned unset")).toEqual(["warning", "Warning", null]);
     expect(statusOf("warned ok")).toEqual(["warning", "Warning", null]);

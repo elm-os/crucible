@@ -84,6 +84,12 @@ function page(data: TraceListItem[], fields: Partial<TraceListPage> = {}): Trace
   };
 }
 
+// The status cell of the row whose link has this name: its state, its words and its tooltip.
+function statusOf(name: string) {
+  const cell = screen.getByRole("link", { name }).closest("tr")?.querySelector("[data-status]");
+  return [cell?.getAttribute("data-status"), cell?.textContent, cell?.getAttribute("title")];
+}
+
 describe("with no backend, the section shows a designed error, never a blank or empty list", () => {
   test("a browser that reports offline still fetches and shows the error", async () => {
     onlineManager.setOnline(false);
@@ -208,10 +214,6 @@ describe("with the API answering", () => {
     );
     renderSection();
     await screen.findByRole("link", { name: "succeeded" });
-    const statusOf = (name: string) => {
-      const cell = screen.getByRole("link", { name }).closest("tr")?.querySelector("[data-status]");
-      return [cell?.getAttribute("data-status"), cell?.textContent, cell?.getAttribute("title")];
-    };
     expect(statusOf("succeeded")).toEqual(["ok", "OK", null]);
     expect(statusOf("warned")).toEqual(["warning", "Warning", null]);
     expect(statusOf("warned and failed")).toEqual(["error", "1 error", null]);
