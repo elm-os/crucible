@@ -1,19 +1,28 @@
-import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
-import type { ReactNode } from "react";
+import { Button } from "@ui-sdk/react/button";
+import { createTabsController, Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
+import { type ReactNode, useState } from "react";
+import { flushSync } from "react-dom";
 import type { Level } from "@/api/generated/Level";
 import type { PayloadField } from "@/api/generated/PayloadField";
 import type { Span } from "@/api/generated/Span";
 import { EmptyState } from "@/components/empty-state";
 import { useLoadingPhase } from "@/components/section";
-import { StatusLabel } from "@/components/status";
+import { SpanStatusLabel } from "@/components/status";
+import { Timestamp } from "@/components/timestamp";
 import { PayloadViewer } from "@/features/payload/payload-viewer";
 import { SpanMedia } from "@/features/payload/span-media";
-import { formatCost, formatCount, formatDuration, formatOffset, formatTime } from "@/lib/format";
+import {
+  formatCost,
+  formatCount,
+  formatDuration,
+  formatModel,
+  formatOffset,
+  formatService,
+  parseMicros,
+} from "@/lib/format";
 import { useUrlParam } from "@/lib/url-state";
 import { TYPE_LABEL } from "./span-waterfall";
 import type { TraceNode, TraceTree } from "./trace-tree";
-
-const STATUS_LABEL = { error: "Error", ok: "OK", unset: "Unset" } as const;
 
 const LEVEL_LABEL: Record<Level, string> = {
   debug: "Debug",
@@ -24,6 +33,7 @@ const LEVEL_LABEL: Record<Level, string> = {
 
 // The payload tabs: the field each reads, and the noun its copy uses and whether that noun is plural.
 const PAYLOAD_TABS: { field: PayloadField; label: string; noun: string; plural: boolean }[] = [
+  { field: "system_instructions", label: "System", noun: "system instructions", plural: true },
   { field: "input", label: "Input", noun: "input", plural: false },
   { field: "output", label: "Output", noun: "output", plural: false },
   { field: "attributes", label: "Attributes", noun: "attributes", plural: true },
@@ -95,9 +105,16 @@ function SpanDetails({
 }) {
   const { span } = node;
   const [tabParam, setTab] = useUrlParam("tab");
+  const [tabs] = useState(() => createTabsController());
   const tab =
     tabParam === "media" || PAYLOAD_TABS.some((t) => t.field === tabParam) ? tabParam : "overview";
   const payloadSpan = { traceId: trace, spanId: span.span_id, startTime: span.start_time };
+  // The button that opens the tab leaves with the overview, so focus moves to the tab it opened, once
+  // the selection has rendered.
+  const openEvents = () => {
+    flushSync(() => tabs.select("events"));
+    tabs.focus();
+  };
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-0.5">
@@ -107,6 +124,7 @@ function SpanDetails({
       <Tabs
         value={tab}
         onValueChange={(next) => setTab(next === "overview" || next === null ? null : next)}
+        controller={tabs}
         className="flex flex-col gap-3"
       >
         <TabsList aria-label="Span details" className="flex flex-wrap gap-1 text-data">
@@ -119,7 +137,7 @@ function SpanDetails({
           <TabsTab value="media">Media</TabsTab>
         </TabsList>
         <TabsPanel value="overview">
-          <SpanOverview node={node} tree={tree} />
+          <SpanOverview node={node} tree={tree} onOpenEvents={openEvents} />
         </TabsPanel>
         {PAYLOAD_TABS.map((t) => (
           <TabsPanel key={t.field} value={t.field} className="flex flex-col gap-4">
@@ -143,30 +161,79 @@ function SpanDetails({
   );
 }
 
-function SpanOverview({ node, tree }: { node: TraceNode; tree: TraceTree }) {
+function SpanOverview({
+  node,
+  tree,
+  onOpenEvents,
+}: {
+  node: TraceNode;
+  tree: TraceTree;
+  onOpenEvents: () => void;
+}) {
   const { span } = node;
   const childCount = Math.max(span.child_count ?? 0, node.children.length);
+  const failed = span.status_code === "error";
+  const message = span.status_message;
+  const cost = costOf(span);
+  const model = formatModel(span.model, span.model_requested);
+  const requested =
+    span.model && span.model_requested && span.model_requested !== span.model
+      ? span.model_requested
+      : "";
+  const firstToken = firstTokenUs(span);
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-data">
       <Field label="Status">
-        <StatusLabel status={span.status_code} label={STATUS_LABEL[span.status_code]} />
+        <SpanStatusLabel status={span.status_code} />
       </Field>
+      {message || (message === "" && failed) ? (
+        <Field label="Message">
+          <div className="flex flex-col items-start gap-1.5">
+            <p className={message ? "w-full break-words whitespace-pre-wrap" : "text-ink-soft"}>
+              {message || "The span set no status message."}
+            </p>
+            {failed ? (
+              <>
+                <p className="text-ink-soft">
+                  Any exception the span recorded is in the Events tab.
+                </p>
+                <Button onClick={onOpenEvents}>Open the Events tab</Button>
+              </>
+            ) : null}
+          </div>
+        </Field>
+      ) : null}
       <Field label="Level">{LEVEL_LABEL[span.level]}</Field>
       <Field label="Started">
-        {formatTime(span.start_time)}{" "}
+        <Timestamp iso={span.start_time} />{" "}
         <span className="text-ink-soft">({formatOffset(node.startUs - tree.startUs)})</span>
       </Field>
       <Field label="Duration">{formatDuration(span.duration_us)}</Field>
-      {span.model ? <Field label="Model">{span.model}</Field> : null}
+      {span.service_name ? (
+        <Field label="Service">{formatService(span.service_name, span.service_version)}</Field>
+      ) : null}
+      {model ? <Field label="Model">{model}</Field> : null}
+      {requested ? <Field label="Requested model">{requested}</Field> : null}
+      {span.provider ? <Field label="Provider">{span.provider}</Field> : null}
+      {span.finish_reasons?.length ? (
+        <Field label="Finish reasons">{span.finish_reasons.join(", ")}</Field>
+      ) : null}
+      {span.prompt_name ? (
+        <Field label="Prompt">
+          {span.prompt_version ? `${span.prompt_name}@${span.prompt_version}` : span.prompt_name}
+        </Field>
+      ) : null}
+      {span.version ? <Field label="Version">{span.version}</Field> : null}
+      {firstToken === null ? null : (
+        <Field label="Time to first token">{formatDuration(firstToken)}</Field>
+      )}
       {span.total_tokens > 0 ? (
         <Field label="Tokens">
           {formatCount(span.input_tokens)} in, {formatCount(span.output_tokens)} out,{" "}
           {formatCount(span.total_tokens)} total
         </Field>
       ) : null}
-      {span.total_cost_usd > 0 ? (
-        <Field label="Cost">{formatCost(span.total_cost_usd)}</Field>
-      ) : null}
+      {cost === null ? null : <Field label="Cost">{cost}</Field>}
       <Field label="Child spans">{formatCount(childCount)}</Field>
       <Field label="Span id">
         <span className="font-mono break-all">{span.span_id}</span>
@@ -182,11 +249,34 @@ function SpanOverview({ node, tree }: { node: TraceNode; tree: TraceTree }) {
   );
 }
 
+// The cost and where it came from. A span only the recent index holds has no source, and one without
+// usage has nothing to price: those show a cost only when there is one.
+function costOf(span: Span): string | null {
+  const amount = formatCost(span.total_cost_usd);
+  if (span.cost_source === "calculated") return `${amount} (from the price table)`;
+  if (span.cost_source === "provided") return `${amount} (sent with the span)`;
+  if (span.cost_source === "none" && span.total_tokens > 0) {
+    return span.model || span.model_requested
+      ? "Not priced (model not in the price table)"
+      : "Not priced (no model named)";
+  }
+  return span.total_cost_usd > 0 ? amount : null;
+}
+
+// From the span's start to its first output token; none when the span did not say, or said a time
+// before its start.
+function firstTokenUs(span: Span): number | null {
+  if (span.completion_start_time === null) return null;
+  const first = parseMicros(span.completion_start_time);
+  const start = parseMicros(span.start_time);
+  return first === null || start === null || first < start ? null : first - start;
+}
+
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <>
       <dt className="text-ink-soft">{label}</dt>
-      <dd className="min-w-0">{children}</dd>
+      <dd className="min-w-0 break-words">{children}</dd>
     </>
   );
 }

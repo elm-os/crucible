@@ -4,11 +4,19 @@ const timeFormat = new Intl.DateTimeFormat(undefined, {
   hour: "2-digit",
   minute: "2-digit",
   second: "2-digit",
+  timeZoneName: "short",
 });
 
 export function formatTime(iso: string): string {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? iso : timeFormat.format(date);
+}
+
+export function formatUtc(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const text = date.toISOString();
+  return `${text.slice(0, 10)} ${text.slice(11, 19)} UTC`;
 }
 
 export function formatDuration(us: number): string {
@@ -34,6 +42,18 @@ export function formatCost(usd: number): string {
   if (usd === 0) return "$0";
   if (usd < 0.0001) return "<$0.0001";
   return usd < 1 ? smallCost.format(usd) : cost.format(usd);
+}
+
+// The service that sent a span, with its version when it named one.
+export function formatService(name: string | null, version: string | null): string {
+  if (!name) return "";
+  return version ? `${name} ${version}` : name;
+}
+
+// The model the provider reported, else the model the request named, marked as requested.
+export function formatModel(model: string, requested: string | null): string {
+  if (model) return model;
+  return requested ? `${requested} (requested)` : "";
 }
 
 const count = new Intl.NumberFormat("en-US");

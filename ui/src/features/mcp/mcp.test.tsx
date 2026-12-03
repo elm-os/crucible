@@ -240,6 +240,21 @@ describe("tools", () => {
     await act(async () => screen.getByRole("tab", { name: "Unused (1)" }).click());
     expect(await screen.findByText("fedcba9876543210")).toBeTruthy();
   });
+
+  test("a called tool whose response size was not recorded reads Not recorded, never 0", async () => {
+    // Both tools called: delete_file is the fixture whose calls recorded no sizes.
+    const called = toolList().data.map((tool) => ({ ...tool, stats: stats(), unused: false }));
+    fetchMock.mockImplementation(async () => json({ ...toolList(), data: called }));
+    renderWith(<ToolsSection />);
+    await screen.findByRole("link", { name: "delete_file" });
+    const columns = screen.getAllByRole("columnheader").map((header) => header.textContent);
+    const responseBytes = (name: string) =>
+      screen.getByRole("link", { name }).closest("tr")?.querySelectorAll("td")[
+        columns.indexOf("Response bytes")
+      ]?.textContent;
+    expect(responseBytes("read_file")).toBe("2,048");
+    expect(responseBytes("delete_file")).toBe("Not recorded");
+  });
 });
 
 const bucket = (minute: number) => `2026-11-17T13:${String(minute).padStart(2, "0")}:00.000000Z`;

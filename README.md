@@ -15,7 +15,7 @@ is MIT licensed and runs on infrastructure you control.
 - Traces, spans, sessions and users, with cost, tokens and latency. Cost is the one a span reports, or else the
   token usage priced with a bundled, versioned model price table.
 - A trace page with the span tree, a timeline and an agent graph, and a payload viewer for inputs, outputs,
-  system instructions, tool definitions and attributes.
+  system instructions, attributes and events.
 - Full-text search over inputs, outputs and metadata.
 - Tags, flags, feedback scores and corrections on traces, spans and sessions.
 - A live tail of new traces, and a home page with the project's activity over time.
