@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { TraceListItem } from "@/api/generated/TraceListItem";
 import type { TraceListPage } from "@/api/generated/TraceListPage";
 import { createQueryClient } from "@/components/providers";
+import { ENDS_WITH_ZONE } from "@/test/render";
 import { TracesSection } from "./traces-section";
 
 vi.mock("next/navigation", () => import("@/test/navigation"));
@@ -81,6 +82,12 @@ function page(data: TraceListItem[], fields: Partial<TraceListPage> = {}): Trace
     meta: { as_of: "2026-11-17T14:00:05.000000Z", partial: false, consistency: "strong" },
     ...fields,
   };
+}
+
+// The status cell of the row whose link has this name: its state, its words and its tooltip.
+function statusOf(name: string) {
+  const cell = screen.getByRole("link", { name }).closest("tr")?.querySelector("[data-status]");
+  return [cell?.getAttribute("data-status"), cell?.textContent, cell?.getAttribute("title")];
 }
 
 describe("with no backend, the section shows a designed error, never a blank or empty list", () => {
@@ -160,6 +167,11 @@ describe("with the API answering", () => {
     expect(screen.getByText("12")).toBeTruthy();
     expect(screen.getByText("$0.0042")).toBeTruthy();
     expect(screen.queryByText(/may be missing/)).toBeNull();
+    // Started names its zone, and hovering it shows the time in UTC.
+    const started = document.querySelector("tbody time");
+    expect(started?.getAttribute("datetime")).toBe("2026-11-17T14:00:00.000Z");
+    expect(started?.getAttribute("title")).toBe("2026-11-17 14:00:00 UTC");
+    expect(started?.textContent).toMatch(ENDS_WITH_ZONE);
 
     const url = new URL(String(fetchMock.mock.calls[0]?.[0]), "http://localhost");
     expect(url.pathname).toBe("/api/v1/projects/p-1/traces");
@@ -170,15 +182,41 @@ describe("with the API answering", () => {
     expect(to - from).toBe(7 * 24 * 60 * 60 * 1000);
   });
 
-  test("a trace without errors is OK, and an unnamed trace falls back to its head span", async () => {
+  test("a trace without errors whose head set no status reads No error, and an unnamed trace falls back to its head span", async () => {
     fetchMock.mockResolvedValue(
       json(page([item({ trace_name: "", total_cost_usd: 0, duration_us: 400 })])),
     );
     renderSection();
     expect(await screen.findByRole("link", { name: "POST /checkout" })).toBeTruthy();
-    expect(screen.getByText("OK").getAttribute("data-status")).toBe("ok");
+    const status = screen.getByText("No error");
+    expect(status.getAttribute("data-status")).toBe("unset");
+    expect(status.getAttribute("title")).toBe("The span reported no status");
+    expect(status.querySelector("svg")).toBeTruthy();
+    expect(screen.queryByText("OK")).toBeNull();
     expect(screen.getByText("$0")).toBeTruthy();
     expect(screen.getByText("<1 ms")).toBeTruthy();
+  });
+
+  test("a head that reported success reads OK, and a warning-level head without errors reads Warning", async () => {
+    fetchMock.mockResolvedValue(
+      json(
+        page([
+          item({ trace_id: "a".repeat(32), trace_name: "succeeded", status_code: "ok" }),
+          item({ trace_id: "b".repeat(32), trace_name: "warned", level: "warning" }),
+          item({
+            trace_id: "c".repeat(32),
+            trace_name: "warned and failed",
+            level: "warning",
+            error_count: 1,
+          }),
+        ]),
+      ),
+    );
+    renderSection();
+    await screen.findByRole("link", { name: "succeeded" });
+    expect(statusOf("succeeded")).toEqual(["ok", "OK", null]);
+    expect(statusOf("warned")).toEqual(["warning", "Warning", null]);
+    expect(statusOf("warned and failed")).toEqual(["error", "1 error", null]);
   });
 
   test("a head span that failed without error-level spans still shows the error", async () => {

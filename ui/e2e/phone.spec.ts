@@ -111,6 +111,25 @@ test.describe("phone at 390 px", () => {
     await expectAccessible(page, "traces on a phone");
   });
 
+  test("the spans table, its Service column included, scrolls inside its frame, never the page", async ({
+    page,
+    api,
+  }) => {
+    api.on(
+      SPANS_PATH,
+      json(
+        listPage([spanListItem({ service_name: "go-orders-service", service_version: "1.4.2" })]),
+      ),
+    );
+    await page.goto(`/spans/?project=${PROJECT}`);
+    const table = page.getByRole("region", { name: "Spans" }).getByRole("table");
+    await expect(table.getByRole("cell", { name: "go-orders-service 1.4.2" })).toBeVisible();
+    const frame = table.locator("xpath=..");
+    expect(await frame.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+    await expectNoPageScrollX(page);
+    await expectAccessible(page, "spans on a phone");
+  });
+
   test("the Feedback menu opens within the page, its links sized for a finger", async ({
     page,
     api,

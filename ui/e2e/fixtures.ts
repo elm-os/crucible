@@ -155,8 +155,8 @@ function traceSummary(spans: Span[], spanCount = spans.length): TraceSummary | n
     session_id: "",
     environment: "production",
     release: "",
-    service_name: "",
-    service_version: "",
+    service_name: head.service_name ?? "",
+    service_version: head.service_version ?? "",
     saturated: false,
   };
 }
