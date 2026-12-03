@@ -101,7 +101,8 @@ later_steps() {
   client "$container" "$ADMIN" "$@" -q "ALTER TABLE crucible.trace_heads$on_cluster DROP INDEX idx_service_name"
   client "$container" "$ADMIN" "$@" -q "ALTER TABLE crucible.trace_heads$on_cluster DROP COLUMN service_name"
   client "$container" "$ADMIN" "$@" -q "ALTER TABLE crucible.span_core$on_cluster DROP INDEX idx_status_message"
-  client "$container" "$ADMIN" -q "INSERT INTO crucible.span_core (project_id, start_time, status_message) VALUES ('$PROJECT', '2026-11-17 09:30:00', 'Disk Quota Exceeded')"
+  echo "INSERT INTO crucible.span_core (project_id, start_time, status_message) VALUES ('$PROJECT', '2026-11-17 09:30:00', 'Disk Quota Exceeded')" |
+    client "$container" "$ADMIN"
   if [ -n "$on_cluster" ]; then
     for replica in $replicas; do
       client "$replica" "$ADMIN" -q "SYSTEM SYNC REPLICA crucible.span_core"
