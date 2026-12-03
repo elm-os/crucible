@@ -8,7 +8,7 @@ use crucible_api_types as wire;
 use crucible_api_types::{Problem, Saturation, SpanListPage, SpanListParams, usd_from_nanos};
 use crucible_plan::{Filter, SPAN_LIST_MAX_LIMIT};
 use crucible_query as query;
-use crucible_query::SpanListQuery;
+use crucible_query::{SpanListQuery, SpanOrder};
 use crucible_records::SpanId;
 use utoipa::OpenApi;
 
@@ -76,6 +76,8 @@ pub(crate) async fn list_spans(
         filter: filter.clone(),
         limit,
         cursor,
+        order: SpanOrder::StartDesc,
+        min_duration_us: None,
     };
     let page = service.span_list(&project.ctx, query).await;
     let page = page.map_err(|e| ApiError::query(rid, &e))?;

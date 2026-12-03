@@ -51,11 +51,13 @@ mod turns;
 mod users;
 
 pub use context::{Meta, PartialReason, QueryServiceError, ReadContext};
+/// The order of the span list, which [`SpanListQuery`] takes.
+pub use crucible_plan::SpanOrder;
 /// Re-exported for callers that build a [`ReadContext`] without depending on `crucible-schema`.
 pub use crucible_plan::{Hidden, HiddenSelector, RetentionFloors};
 pub use crucible_recent::Consistency;
 pub use crucible_schema::RetentionSettings;
-pub use cursor::{ChildCursor, HeadCursor, HeadKey, IdCursor, PageCursor, SpanListCursor};
+pub use cursor::{ChildCursor, HeadCursor, HeadKey, IdCursor, PageCursor, SpanKey, SpanListCursor};
 pub use data_bounds::{DataBounds, MinuteRange};
 pub use decode::TraceHeadView;
 pub use export::{
@@ -94,7 +96,7 @@ pub use search::{
 pub use service::{HiddenSource, QueryService, TraceSummary};
 pub use sessions::{SessionDetail, SessionListPage, SessionListQuery, SessionSummary};
 pub use span_children::{SpanChildrenPage, SpanChildrenQuery};
-pub use span_list::{SpanListPage, SpanListQuery};
+pub use span_list::{SpanListPage, SpanListQuery, span_key};
 pub use spans::{SpanSource, TraceSpan};
 pub use trace_detail::TraceDetail;
 pub use trace_list::{TraceListPage, TraceListQuery};

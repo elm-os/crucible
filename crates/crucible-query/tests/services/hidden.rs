@@ -9,7 +9,7 @@ use std::time::Duration;
 use crucible_plan::{Filter, PayloadField};
 use crucible_query::{
     ExportLimits, ExportQuery, Hidden, HiddenSelector, HiddenSource, PayloadQuery,
-    QueryServiceError, SessionListQuery, SpanListQuery, TraceListQuery, UserListQuery,
+    QueryServiceError, SessionListQuery, SpanListQuery, SpanOrder, TraceListQuery, UserListQuery,
 };
 use crucible_records::{ProjectId, SpanId, TableId, TraceId};
 
@@ -177,6 +177,8 @@ fn span_list(world: &World) -> Vec<SpanId> {
         filter: Filter::all(),
         limit: Some(10),
         cursor: None,
+        order: SpanOrder::StartDesc,
+        min_duration_us: None,
     };
     let page = run(world.service.span_list(&ctx(1), query)).unwrap();
     let mut ids: Vec<SpanId> = page.data.iter().map(|span| span.summary.span_id).collect();

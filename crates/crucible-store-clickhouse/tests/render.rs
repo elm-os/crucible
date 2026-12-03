@@ -12,14 +12,15 @@ use crucible_plan::test_support::{batch_probe, query_plan};
 use crucible_plan::{
     AggOutput, Aggregate, Aggregation, ArrivalBounds, Caller, CmpOp, DeletePlan, DimensionId,
     Direction, FieldRange, Fill, Filter, Granularity, Having, Literal, Measure, MeasureId,
-    MetricsQuery, Node, Order, PayloadField, PayloadRangeRequest, PlanError, PointLookup, Pred,
-    QueryClass, QueryPlan, RetentionClamp, Scan, SearchField, SearchRequest, SemiJoin,
-    SessionListRequest, Snippet, Source, SpanListRequest, Step, TextField, TextSearch, TimeSeries,
-    TokenMode, TraceBounds, TraceListRequest, UserListRequest, UserSessionsRequest, child_counts,
-    data_bounds, filtered_trace_list, metrics_other, metrics_ranking, metrics_series,
-    payload_range, search, search_spans, session_detail, session_list, span_children, span_list,
-    spans_of_parents, trace_list, trace_page_stats, trace_roots, trace_spans, trace_time_bounds,
-    user_detail, user_list, user_session_counts, user_sessions,
+    MetricsQuery, Node, Order, OrderedSpanListRequest, PayloadField, PayloadRangeRequest,
+    PlanError, PointLookup, Pred, QueryClass, QueryPlan, RetentionClamp, Scan, SearchField,
+    SearchRequest, SemiJoin, SessionListRequest, Snippet, Source, SpanListRequest, SpanOrder, Step,
+    TextField, TextSearch, TimeSeries, TokenMode, TraceBounds, TraceListRequest, UserListRequest,
+    UserSessionsRequest, child_counts, data_bounds, filtered_trace_list, metrics_other,
+    metrics_ranking, metrics_series, ordered_span_list, payload_range, search, search_spans,
+    session_detail, session_list, span_children, span_list, spans_of_parents, trace_list,
+    trace_page_stats, trace_root_starts, trace_roots, trace_spans, trace_time_bounds, user_detail,
+    user_list, user_session_counts, user_sessions,
 };
 use crucible_records::{
     CivilDate, Lsn, PartitionId, ProjectId, ProjectScope, SpanId, TableId, TimeWindow, Timestamp,
@@ -178,6 +179,23 @@ fn m1_trace_page_stats() {
         &clamp(),
         Caller::Session,
         &traces,
+    ));
+    insta::assert_snapshot!(rendered(&plan));
+}
+
+/// The earliest root head of each of a page's traces: the root heads of the window that arrived by the page's
+/// `as_of`, the ids bound as one array.
+#[test]
+fn list_reads_trace_root_starts() {
+    let traces = [trace(), TraceId::from_bytes([0xa2; 16])];
+    let as_of = T0.saturating_add_micros(60_000_000);
+    let plan = live(trace_root_starts(
+        project(),
+        window(),
+        &clamp(),
+        Caller::Session,
+        &traces,
+        as_of,
     ));
     insta::assert_snapshot!(rendered(&plan));
 }
@@ -972,6 +990,28 @@ fn m2_span_list() {
         "m2_span_list_with_metadata",
         rendered(&list(request(with_metadata, None)))
     );
+}
+
+/// The slowest spans first, of those that lasted at least 250 ms under the filter, after the duration, start and
+/// span id of the last row.
+#[test]
+fn list_reads_span_list_by_duration() {
+    let request = OrderedSpanListRequest {
+        filter: core_filter(),
+        limit: 50,
+        order: SpanOrder::DurationDesc,
+        min_duration_us: Some(250_000),
+        cursor: Some((900_000, T0.saturating_add_micros(5_000_001), span(7))),
+        as_of: T0.saturating_add_micros(60_000_000),
+    };
+    let plan = live(ordered_span_list(
+        project(),
+        window(),
+        &clamp(),
+        Caller::Agent,
+        request,
+    ));
+    insta::assert_snapshot!(rendered(&plan));
 }
 
 #[test]

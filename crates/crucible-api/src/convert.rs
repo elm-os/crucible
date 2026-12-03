@@ -144,7 +144,7 @@ pub(crate) fn trace_facts(trace: &query::TraceFacts) -> wire::TraceFacts {
     wire::TraceFacts {
         tags: trace.tags.iter().map(ToString::to_string).collect(),
         bookmarked: facts.bookmarked.is_some_and(|flag| flag.value),
-        public: facts.public.map(|flag| flag.value),
+        public: trace.public(),
         scores: facts.scores.iter().map(score).collect(),
         correction: facts.correction.as_ref().map(correction),
     }

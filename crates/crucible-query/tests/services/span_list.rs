@@ -7,7 +7,7 @@ use std::time::Duration;
 use crucible_plan::{Caller, Filter, TextField, Value};
 use crucible_query::{
     Consistency, PartialReason, QueryServiceError, ReadContext, RetentionSettings, SpanListCursor,
-    SpanListPage, SpanListQuery, TraceListQuery,
+    SpanListPage, SpanListQuery, SpanOrder, TraceListQuery,
 };
 use crucible_recent::{Frame, QuarantineReach, QuarantinedPair, SpanEntry};
 use crucible_records::{
@@ -45,6 +45,8 @@ fn spans(
         filter,
         limit: Some(limit),
         cursor,
+        order: SpanOrder::StartDesc,
+        min_duration_us: None,
     };
     run(world.service.span_list(&ctx(1), query)).unwrap()
 }
@@ -197,6 +199,8 @@ fn an_outage_leaves_the_index_answer_partial_and_fails_filtered_lists() {
         filter: Filter::Level(vec![Level::Error]),
         limit: None,
         cursor: None,
+        order: SpanOrder::StartDesc,
+        min_duration_us: None,
     };
     let failed = run(world.service.span_list(&ctx(1), query));
     assert!(
@@ -345,10 +349,142 @@ fn retention_hides_expired_spans_from_the_store_and_the_index() {
             filter: Filter::all(),
             limit: None,
             cursor: None,
+            order: SpanOrder::StartDesc,
+            min_duration_us: None,
         };
         let all = run(world.service.span_list(&ctx(1), query())).unwrap();
         assert_eq!(ids(&all), [span_id(20), span_id(10)], "settled: {settled}");
         let kept = run(world.service.span_list(&keep_one_day, query())).unwrap();
         assert_eq!(ids(&kept), [span_id(20)], "settled: {settled}");
+    }
+}
+
+/// A span of its own trace, `id`, that started at `start` and lasted `duration_us`: the store keeps the duration
+/// as `duration_us`, and the recent index has the span's end.
+fn lasting(world: &mut World, id: u64, start: Timestamp, duration_us: u64) -> SpanEntry {
+    let mut entry = span(id, id, 0, start);
+    entry.summary.end_time = start.saturating_add_micros(duration_us as i64);
+    world.set_stored_columns(&entry, vec![("duration_us", Value::UInt(duration_us))]);
+    entry
+}
+
+/// One page of the span list in `order`, of the spans that lasted at least `min_duration_us`.
+fn ranked(
+    world: &World,
+    order: SpanOrder,
+    min_duration_us: Option<u64>,
+    limit: u32,
+    cursor: Option<SpanListCursor>,
+) -> Result<SpanListPage, QueryServiceError> {
+    let query = SpanListQuery {
+        window: window(),
+        filter: Filter::all(),
+        limit: Some(limit),
+        cursor,
+        order,
+        min_duration_us,
+    };
+    run(world.service.span_list(&ctx(1), query))
+}
+
+/// Every page of the span list in `order`, `limit` spans at a time.
+fn every_page(
+    world: &World,
+    order: SpanOrder,
+    min_duration_us: Option<u64>,
+    limit: u32,
+) -> Vec<SpanId> {
+    let (mut seen, mut cursor) = (Vec::new(), None);
+    for _ in 0..20 {
+        let page = ranked(world, order, min_duration_us, limit, cursor).unwrap();
+        assert!(page.data.len() <= limit as usize);
+        seen.extend(ids(&page));
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            assert!(!page.has_more);
+            break;
+        }
+    }
+    seen
+}
+
+/// `duration_desc` lists the slowest spans first, ties by start time and then by span id, both descending, across
+/// pages with no repeat or gap, wherever each span is: in the store, in the recent index (where a span's
+/// duration is its end minus its start) or in both. `min_duration_us` keeps the spans that lasted at least that
+/// long, in either order.
+#[test]
+fn spans_rank_slowest_first_across_pages_wherever_they_are() {
+    let mut world = World::new(100);
+    let stored = vec![
+        lasting(&mut world, 1, at(-60), 5_000),
+        lasting(&mut world, 2, at(-50), 9_000),
+        lasting(&mut world, 3, at(-40), 9_000),
+        lasting(&mut world, 4, at(-30), 1_000),
+        lasting(&mut world, 9, at(-35), 2_000),
+    ];
+    world.ack(stored);
+    world.settle();
+    // Shipped and checkpointed, still inside the visibility grace: in both.
+    let both = lasting(&mut world, 5, at(-20), 9_000);
+    let lsn = world.ack(vec![both]);
+    world.ship(lsn);
+    world.checkpoint(lsn);
+    let recent = vec![
+        lasting(&mut world, 6, at(-10), 7_000),
+        lasting(&mut world, 7, at(-5), 9_000),
+        lasting(&mut world, 8, at(-1), 300),
+        lasting(&mut world, 10, at(-35), 2_000),
+    ];
+    world.ack(recent);
+
+    let slowest = [7, 5, 3, 2, 6, 1, 10, 9, 4, 8].map(span_id);
+    for limit in 1..=4 {
+        let listed = every_page(&world, SpanOrder::DurationDesc, None, limit);
+        assert_eq!(listed, slowest, "limit {limit}");
+    }
+    let at_least = |order| every_page(&world, order, Some(5_000), 2);
+    assert_eq!(
+        at_least(SpanOrder::DurationDesc),
+        [7, 5, 3, 2, 6, 1].map(span_id)
+    );
+    assert_eq!(
+        at_least(SpanOrder::StartDesc),
+        [7, 6, 5, 3, 2, 1].map(span_id)
+    );
+    assert_eq!(
+        every_page(&world, SpanOrder::StartDesc, None, 3),
+        [8, 7, 6, 5, 4, 10, 9, 3, 2, 1].map(span_id)
+    );
+}
+
+/// A cursor continues only the list it came from: one issued newest first, the slowest first, or under another
+/// least duration is refused as `cursor_invalid` by a request in another order or with another bound.
+#[test]
+fn a_span_list_cursor_opens_only_for_its_own_order_and_least_duration() {
+    let mut world = World::new(100);
+    let entries = (1..=4)
+        .map(|n| lasting(&mut world, n, at(-10 * n as i64), 1_000 * n))
+        .collect();
+    world.ack(entries);
+    world.settle();
+    let lists = [
+        (SpanOrder::StartDesc, None),
+        (SpanOrder::DurationDesc, None),
+        (SpanOrder::DurationDesc, Some(2_000)),
+        (SpanOrder::StartDesc, Some(2_000)),
+    ];
+    for (order, min) in lists {
+        let first = ranked(&world, order, min, 1, None).unwrap();
+        let cursor = first.next_cursor.unwrap();
+        assert!(ranked(&world, order, min, 1, Some(cursor)).is_ok());
+        for (other, other_min) in lists {
+            if (other, other_min) != (order, min) {
+                let refused = ranked(&world, other, other_min, 1, Some(cursor));
+                assert!(
+                    matches!(refused, Err(QueryServiceError::CursorInvalid)),
+                    "{order:?} {min:?} as {other:?} {other_min:?}: {refused:?}"
+                );
+            }
+        }
     }
 }
