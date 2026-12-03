@@ -573,6 +573,11 @@ const GENERATION_ROWS = [
   "Time to first token",
 ];
 
+// The generation rows the overview shows, label and value, in order.
+function generationRows(panel: HTMLElement): [string, string][] {
+  return [...overview(panel)].filter(([label]) => GENERATION_ROWS.includes(label));
+}
+
 // SPANS' failed tool span and its generation span.
 const FAILED = "00f067aa0ba902b8";
 const GENERATION = "00f067aa0ba902b9";
@@ -737,8 +742,7 @@ describe("the span overview", () => {
         completion_start_time: "2026-11-17T14:00:01.150000Z",
       }),
     );
-    const rows = overview(panel);
-    expect([...rows].filter(([label]) => GENERATION_ROWS.includes(label))).toEqual([
+    expect(generationRows(panel)).toEqual([
       ["Model", "gpt-4o-2024-08-06"],
       ["Requested model", "gpt-4o"],
       ["Provider", "openai"],
@@ -750,8 +754,6 @@ describe("the span overview", () => {
   });
 
   test("each generation field shows only when the span set it", async () => {
-    const shown = (panel: HTMLElement) =>
-      [...overview(panel)].filter(([label]) => GENERATION_ROWS.includes(label));
     const unset: Partial<Span> = {
       provider: "",
       finish_reasons: [],
@@ -766,7 +768,7 @@ describe("the span overview", () => {
       GENERATION,
       withSpan(GENERATION, { ...unset, model: "", model_requested: "gpt-4o" }),
     );
-    expect(shown(panel)).toEqual([["Model", "gpt-4o (requested)"]]);
+    expect(generationRows(panel)).toEqual([["Model", "gpt-4o (requested)"]]);
     cleanup();
 
     // The same model requested and reported, a prompt without a version, a first token at the start.
@@ -780,7 +782,7 @@ describe("the span overview", () => {
         completion_start_time: "2026-11-17T14:00:00.900000Z",
       }),
     );
-    expect(shown(panel)).toEqual([
+    expect(generationRows(panel)).toEqual([
       ["Model", "gpt-x"],
       ["Prompt", "support-reply"],
       ["Time to first token", "<1 ms"],
@@ -798,11 +800,11 @@ describe("the span overview", () => {
         completion_start_time: "2026-11-17T14:00:00.800000Z",
       }),
     );
-    expect(shown(panel)).toEqual([]);
+    expect(generationRows(panel)).toEqual([]);
     cleanup();
 
     // A span only the recent index holds.
     panel = await openSpan(GENERATION);
-    expect(shown(panel)).toEqual([["Model", "gpt-x"]]);
+    expect(generationRows(panel)).toEqual([["Model", "gpt-x"]]);
   });
 });
