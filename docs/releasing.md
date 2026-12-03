@@ -40,6 +40,14 @@ On a branch from `main`:
    checks that the two agree. Update the example `"server": {"version": ...}` in `docs/api/README.md`.
 3. **Write the release notes.** Move the entries under `## [Unreleased]` in `CHANGELOG.md` into a new
    `## [X.Y.Z] - YYYY-MM-DD` section. cargo-dist uses that section as the body of the GitHub release.
+
+   The notes never hold "Bearer" followed by a word, in any case. GitHub Actions masks that as a credential, and
+   `release.yml` passes cargo-dist's manifest, which holds the notes, from job to job as an output: the runner drops
+   an output that holds a masked value, so every build is skipped and the release fails, as the first Release run of
+   v0.1.4 did (run 47019872601). Reword such a line so that no word follows "Bearer", as #234 did ("however the key
+   is sent"). The `release-notes` workflow checks this on every pull request that changes `CHANGELOG.md`: it runs
+   `node tools/release/release-notes.mjs check`, which reads the `## [Unreleased]` section and the first version
+   section below it and names the line of each such phrase.
 4. **Update the supported versions** in `SECURITY.md` for a new minor version; it lists the supported release line.
 
 Open the pull request; it merges like any other once every required check passes. The `sdk-release` workflow runs on
