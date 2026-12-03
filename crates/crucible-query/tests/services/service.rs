@@ -3,7 +3,7 @@
 //! on the span list it tests each span's own.
 
 use crucible_plan::{Filter, TextField};
-use crucible_query::{SpanListQuery, TraceListQuery};
+use crucible_query::{SpanListQuery, SpanOrder, TraceListQuery};
 use crucible_recent::SpanEntry;
 use crucible_records::{HeadKind, Lsn, SpanId, TableId, TimeWindow, Timestamp, TraceId};
 
@@ -93,6 +93,8 @@ fn span_list(world: &World, filter: Filter) -> Vec<SpanId> {
         filter,
         limit: None,
         cursor: None,
+        order: SpanOrder::StartDesc,
+        min_duration_us: None,
     };
     let page = run(world.service.span_list(&ctx(1), query)).unwrap();
     page.data.iter().map(|span| span.summary.span_id).collect()
