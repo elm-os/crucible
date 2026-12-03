@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createAgent } from "@ui-sdk/react/agent";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Span } from "@/api/generated/Span";
@@ -553,6 +553,28 @@ function overview(panel: HTMLElement): Map<string, string> {
   );
 }
 
+// The value of one overview row.
+function field(panel: HTMLElement, label: string): HTMLElement {
+  const term = within(panel)
+    .getAllByRole("term")
+    .find((candidate) => candidate.textContent === label);
+  if (!term?.nextElementSibling) throw new Error(`the overview has no ${label} row`);
+  return term.nextElementSibling as HTMLElement;
+}
+
+// SPANS' failed tool span and its generation span.
+const FAILED = "00f067aa0ba902b8";
+const GENERATION = "00f067aa0ba902b9";
+
+// The trace with one of SPANS changed.
+function withSpan(spanId: string, fields: Partial<Span>): TraceDetailBody {
+  return detail({
+    spans: SPANS.map((candidate) =>
+      candidate.span_id === spanId ? { ...candidate, ...fields } : candidate,
+    ),
+  });
+}
+
 describe("the span panel", () => {
   test("a span that set no status reads No error, and says why on hover", async () => {
     const panel = await openSpan("00f067aa0ba902b9");
@@ -593,5 +615,59 @@ describe("the span overview", () => {
     expect(started?.getAttribute("title")).toBe("2026-11-17 14:00:00 UTC");
     expect(started?.textContent).toMatch(ENDS_WITH_ZONE);
     expect(overview(panel).get("Started")).toMatch(/\(\+900 ms\)$/);
+  });
+
+  test("a failed span's status message follows Status whole, and points to the Events tab", async () => {
+    const panel = await openSpan(
+      FAILED,
+      withSpan(FAILED, { status_message: "disk quota exceeded\n  at write()" }),
+    );
+    expect([...overview(panel).keys()].slice(0, 3)).toEqual(["Status", "Message", "Level"]);
+    const message = field(panel, "Message");
+    // The message keeps its line breaks and indentation, and wraps instead of being cut.
+    const text = message.querySelector("p") as HTMLElement;
+    expect(text.textContent).toBe("disk quota exceeded\n  at write()");
+    expect(text.className).toContain("whitespace-pre-wrap");
+    expect(text.className).toContain("break-words");
+    expect(message.querySelector(".truncate")).toBeNull();
+    expect(message.textContent).toContain("Any exception the span recorded is in the Events tab.");
+
+    fetchMock.mockImplementation(async (input) =>
+      String(input).includes("/payload") ? new Response("", { status: 200 }) : json(detail()),
+    );
+    await act(async () =>
+      within(message).getByRole("button", { name: "Open the Events tab" }).click(),
+    );
+    const events = within(panel).getByRole("tab", { name: "Events" });
+    expect(events.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(events);
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("events");
+    expect(await within(panel).findByText("No events were recorded.")).toBeTruthy();
+  });
+
+  test("a failed span without a status message says so, and still points to the Events tab", async () => {
+    const panel = await openSpan(FAILED, withSpan(FAILED, { status_message: "" }));
+    const message = field(panel, "Message");
+    expect(message.querySelector("p")?.textContent).toBe("The span set no status message.");
+    expect(message.textContent).toContain("Any exception the span recorded is in the Events tab.");
+    expect(within(message).getByRole("button", { name: "Open the Events tab" })).toBeTruthy();
+  });
+
+  test("a message on a span that did not fail shows alone; no message, or one not read yet, shows no row", async () => {
+    let panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, { status_message: "retried once" }),
+    );
+    expect(field(panel, "Message").textContent).toBe("retried once");
+    expect(within(panel).queryByRole("button", { name: "Open the Events tab" })).toBeNull();
+    cleanup();
+
+    panel = await openSpan(GENERATION, withSpan(GENERATION, { status_message: "" }));
+    expect(overview(panel).has("Message")).toBe(false);
+    cleanup();
+
+    // Null while only the recent index holds the span, even when it failed.
+    panel = await openSpan(FAILED, withSpan(FAILED, { status_message: null }));
+    expect(overview(panel).has("Message")).toBe(false);
   });
 });

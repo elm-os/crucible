@@ -1,5 +1,7 @@
-import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
-import type { ReactNode } from "react";
+import { Button } from "@ui-sdk/react/button";
+import { createTabsController, Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
+import { type ReactNode, useState } from "react";
+import { flushSync } from "react-dom";
 import type { Level } from "@/api/generated/Level";
 import type { PayloadField } from "@/api/generated/PayloadField";
 import type { Span } from "@/api/generated/Span";
@@ -95,9 +97,16 @@ function SpanDetails({
 }) {
   const { span } = node;
   const [tabParam, setTab] = useUrlParam("tab");
+  const [tabs] = useState(() => createTabsController());
   const tab =
     tabParam === "media" || PAYLOAD_TABS.some((t) => t.field === tabParam) ? tabParam : "overview";
   const payloadSpan = { traceId: trace, spanId: span.span_id, startTime: span.start_time };
+  // The button that opens the tab leaves with the overview, so focus moves to the tab it opened, once
+  // the selection has rendered.
+  const openEvents = () => {
+    flushSync(() => tabs.select("events"));
+    tabs.focus();
+  };
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-0.5">
@@ -107,6 +116,7 @@ function SpanDetails({
       <Tabs
         value={tab}
         onValueChange={(next) => setTab(next === "overview" || next === null ? null : next)}
+        controller={tabs}
         className="flex flex-col gap-3"
       >
         <TabsList aria-label="Span details" className="flex flex-wrap gap-1 text-data">
@@ -119,7 +129,7 @@ function SpanDetails({
           <TabsTab value="media">Media</TabsTab>
         </TabsList>
         <TabsPanel value="overview">
-          <SpanOverview node={node} tree={tree} />
+          <SpanOverview node={node} tree={tree} onOpenEvents={openEvents} />
         </TabsPanel>
         {PAYLOAD_TABS.map((t) => (
           <TabsPanel key={t.field} value={t.field} className="flex flex-col gap-4">
@@ -143,14 +153,41 @@ function SpanDetails({
   );
 }
 
-function SpanOverview({ node, tree }: { node: TraceNode; tree: TraceTree }) {
+function SpanOverview({
+  node,
+  tree,
+  onOpenEvents,
+}: {
+  node: TraceNode;
+  tree: TraceTree;
+  onOpenEvents: () => void;
+}) {
   const { span } = node;
   const childCount = Math.max(span.child_count ?? 0, node.children.length);
+  const failed = span.status_code === "error";
+  const message = span.status_message;
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-data">
       <Field label="Status">
         <SpanStatusLabel status={span.status_code} />
       </Field>
+      {message || (message === "" && failed) ? (
+        <Field label="Message">
+          <div className="flex flex-col items-start gap-1.5">
+            <p className={message ? "break-words whitespace-pre-wrap" : "text-ink-soft"}>
+              {message || "The span set no status message."}
+            </p>
+            {failed ? (
+              <>
+                <p className="text-ink-soft">
+                  Any exception the span recorded is in the Events tab.
+                </p>
+                <Button onClick={onOpenEvents}>Open the Events tab</Button>
+              </>
+            ) : null}
+          </div>
+        </Field>
+      ) : null}
       <Field label="Level">{LEVEL_LABEL[span.level]}</Field>
       <Field label="Started">
         <Timestamp iso={span.start_time} />{" "}
