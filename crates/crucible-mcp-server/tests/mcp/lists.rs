@@ -158,6 +158,32 @@ fn the_list_tools_answer_with_their_shapes() {
     });
 }
 
+/// A trace whose spans include several without a parent is one row of list_traces, headed by the earliest of
+/// them.
+#[test]
+fn list_traces_shows_a_trace_with_several_parentless_spans_once() {
+    run(|env| async move {
+        let mut world = World::new(100);
+        world.ack(vec![
+            span(7, 71, 0, at(-40)),
+            span(7, 72, 0, at(-30)),
+            span(7, 73, 0, at(-10)),
+            span(8, 81, 0, at(-20)),
+        ]);
+        world.settle();
+        let mcp = mcp(&env, &world);
+        let mut client = Client::modern(&mcp, &key(1));
+        let traces = client.output("list_traces", days()).await;
+        let data = traces["data"].as_array().unwrap();
+        assert_eq!(
+            ids(data, "trace_id"),
+            [trace(8).to_string(), trace(7).to_string()]
+        );
+        assert_eq!(data[1]["name"], "span-71");
+        assert_eq!(data[1]["start_time"], at(-40).to_string());
+    });
+}
+
 #[test]
 fn list_cursors_page_through_every_row_and_open_only_for_their_own_call() {
     run(|env| async move {
