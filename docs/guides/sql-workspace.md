@@ -79,9 +79,9 @@ shared ones.
 
 ## Through the API
 
-A key made in **Settings**, **API keys** has the scopes `ingest`, `read` and `write`, not `sql`. Make a key with
-`sql` on the command line, from the folder that holds the Compose file; with `read` as well, it also reads the schema
-and its own runs:
+A key needs the `sql` scope, which a new key does not have unless you choose it: in **Settings**, **API keys**, check
+**SQL** under **Scopes** when you create the key, or add it to a key with **Edit scopes**. With `read` as well, the
+key also reads the schema and its own runs. From the command line, in the folder that holds the Compose file:
 
 ```sh
 docker compose exec crucible crucible admin create-key --project default --scopes read,sql --note "sql reports"

@@ -59,9 +59,8 @@ API, which needs a session or an API key.
 
 - A key has scopes: `ingest` (send telemetry), `read` (every read, exports and the MCP server), `write` (tags,
   flags, feedback and corrections), `delete` (deletion requests) and `sql` (SQL workspace runs). A new key has
-  `ingest`, `read` and `write`, and a key made in **Settings**, **API keys** always has those three, so it can also
-  send traces and write. Give each key only what it needs: an exporter needs `ingest` alone, and an agent that only
-  reads, `read` ([below](#making-a-key-with-fewer-scopes)).
+  `ingest`, `read` and `write` unless you choose others. Give each key only what it needs: an exporter needs
+  `ingest` alone, and an agent that only reads, `read` ([below](#making-a-key-with-fewer-scopes)).
 - A key belongs to one project and never manages keys, members, channels, alert rules or settings.
 - With Postgres reachable, a revoked or changed key stops working on every server within 5 seconds, and on the
   server that revoked it at once.
@@ -72,6 +71,8 @@ API, which needs a session or an API key.
   that every route needs, and which role and key scope grant it.
 
 ### Making a key with fewer scopes
+
+In **Settings**, **API keys**, **Create key** has a **Scopes** box for each scope; `ingest`, `read` and `write` start checked. **Edit scopes**, beside **Revoke**, changes an active key's scopes, and apps that use the key gain or lose them within seconds.
 
 From the command line, `--scopes` takes a comma-separated list. An ingest-only key and a read-only key:
 
