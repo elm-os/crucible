@@ -3,11 +3,12 @@
 //! capture source of each server, keep caller faults apart, and refuse bad arguments by name.
 
 use crucible_plan::Value as Cell;
-use crucible_records::{CaptureSource, ErrorClass, McpSide, TableId, Timestamp};
+use crucible_recent::{Frame, QuarantineReach, QuarantinedPair};
+use crucible_records::{CaptureSource, ErrorClass, Lsn, McpSide, PartitionId, TableId, Timestamp};
 use serde_json::{Value, json};
 
 use crate::store::stored_row;
-use crate::world::{NOW, World, project, span};
+use crate::world::{NOW, World, project};
 use crate::{Client, key, mcp, run};
 
 const MINUTE: i64 = 60_000_000;
@@ -406,17 +407,26 @@ fn compare_mcp_deploys_answers_for_a_known_deploy_without_calls() {
 }
 
 #[test]
-fn compare_mcp_deploys_refuses_no_deploy_while_its_reads_lag() {
+fn compare_mcp_deploys_refuses_no_deploy_while_the_deploys_read_is_partial() {
     run(|env| async move {
-        // A frame acknowledged and not yet applied: the deploys read may trail, so a deploy it lacks may exist.
+        // A quarantined batch of deploy rows: a deploy that the read lacks may exist.
         let mut world = releases();
-        world.ack_only(vec![span(1, 1, 0, ago(1))]);
+        world.writer.apply(Frame::Quarantine {
+            lsn: Lsn::new(100),
+            pairs: vec![QuarantinedPair {
+                batch_seq: Lsn::new(50),
+                table: TableId::McpDeploys,
+                partition: PartitionId::date(NOW.date()),
+                reach: QuarantineReach::Projects(vec![project(1)]),
+            }],
+        });
+        world.wal.set_durable(world.index.applied());
         let mcp = mcp(&env, &world);
         let mut client = Client::modern(&mcp, &key(1));
         let found = client
             .output("compare_mcp_deploys", compare("api", "1.4.2", "9.9.9"))
             .await;
-        assert_eq!(found["meta"]["consistency"], "lagging");
+        assert_eq!(found["meta"]["partial_reason"], "quarantined");
         assert_eq!(found["tools"][0]["candidate"]["calls"], 0);
     });
 }

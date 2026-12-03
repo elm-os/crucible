@@ -4,7 +4,7 @@
 
 use crucible_api_types::Saturation;
 use crucible_plan::SourceChoice;
-use crucible_query::{CompareSide, Consistency, McpCompareQuery, McpQuery, McpTotals};
+use crucible_query::{CompareSide, McpCompareQuery, McpQuery, McpTotals};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -160,7 +160,8 @@ impl Tool for CompareMcpDeploys {
 
 /// Refuses each side of `sides` (the argument and its deploy) that names a deploy the server did not run in the
 /// window. The deploys are those the request's `source` recorded, or the server's best source's when that one
-/// recorded none of them. Only a whole read of them (neither partial nor lagging) shows that a deploy is absent.
+/// recorded none of them. A partial read of them (the store down, an open gap or quarantined deploy rows) can lack
+/// a deploy that exists, so it refuses nothing.
 async fn check_deploys(
     call: &Call<'_>,
     query: &McpQuery,
@@ -177,7 +178,7 @@ async fn check_deploys(
         let read = call.service.mcp_deploys(&call.ctx, &best).await;
         found = read.map_err(|e| ToolError::query(&e, call.request_id))?;
     }
-    if found.meta.partial || found.meta.consistency != Consistency::Strong {
+    if found.meta.partial {
         return Ok(());
     }
     // Newest first, each id once: one deploy id can come with several versions or capture sources.

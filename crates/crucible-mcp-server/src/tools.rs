@@ -305,6 +305,8 @@ pub(crate) fn check_window(window: TimeWindow, max_window_days: u32) -> Result<(
 mod tests {
     use std::collections::BTreeSet;
 
+    use serde_json::json;
+
     use super::*;
 
     /// Every value of a `format` keyword in the schema.
@@ -352,7 +354,18 @@ mod tests {
             unsigned.is_empty(),
             "formats standard validators do not know: {unsigned:?}; every format: {formats:?}"
         );
-        // An argument named `format` is a property, not the keyword, and stays.
+        // An unsigned integer keeps its type and minimum; an argument named `format` is a property and stays.
+        let bounds = find("get_data_bounds")
+            .unwrap()
+            .definition()
+            .output_schema
+            .unwrap();
+        let days = &bounds["properties"]["max_window_days"];
+        assert_eq!(
+            (&days["type"], &days["minimum"]),
+            (&json!("integer"), &json!(0))
+        );
+        assert!(days.get("format").is_none(), "{days}");
         let export = find("create_export").unwrap().definition();
         assert!(export.input_schema["properties"]["format"].is_object());
     }
