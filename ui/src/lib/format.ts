@@ -44,6 +44,12 @@ export function formatCost(usd: number): string {
   return usd < 1 ? smallCost.format(usd) : cost.format(usd);
 }
 
+// The service that sent a span, with its version when it named one.
+export function formatService(name: string | null, version: string | null): string {
+  if (!name) return "";
+  return version ? `${name} ${version}` : name;
+}
+
 // The model the provider reported, else the model the request named, marked as requested.
 export function formatModel(model: string, requested: string | null): string {
   if (model) return model;

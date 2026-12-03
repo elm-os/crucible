@@ -17,6 +17,7 @@ import {
   formatDuration,
   formatModel,
   formatOffset,
+  formatService,
   parseMicros,
 } from "@/lib/format";
 import { useUrlParam } from "@/lib/url-state";
@@ -208,6 +209,9 @@ function SpanOverview({
         <span className="text-ink-soft">({formatOffset(node.startUs - tree.startUs)})</span>
       </Field>
       <Field label="Duration">{formatDuration(span.duration_us)}</Field>
+      {span.service_name ? (
+        <Field label="Service">{formatService(span.service_name, span.service_version)}</Field>
+      ) : null}
       {model ? <Field label="Model">{model}</Field> : null}
       {requested ? <Field label="Requested model">{requested}</Field> : null}
       {span.provider ? <Field label="Provider">{span.provider}</Field> : null}

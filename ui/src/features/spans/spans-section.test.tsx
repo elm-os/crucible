@@ -164,6 +164,43 @@ describe("spans", () => {
     expect(screen.queryByText("None")).toBeNull();
   });
 
+  test("service: a column right after Name names the service that sent the span, with its version", async () => {
+    window.history.replaceState(null, "", "/spans/?project=p-1");
+    const rows = [
+      spanItem({
+        span_id: "a000000000000001",
+        name: "versioned",
+        service_name: "go-orders-service",
+        service_version: "1.4.2",
+      }),
+      spanItem({ span_id: "a000000000000002", name: "unversioned", service_name: "orders" }),
+      spanItem({ span_id: "a000000000000003", name: "unnamed", service_version: "1.4.2" }),
+      spanItem({
+        span_id: "a000000000000004",
+        name: "recent",
+        service_name: null,
+        service_version: null,
+      }),
+    ];
+    fetchMock.mockResolvedValue(json(page(rows)));
+    renderWithClient(<SpansSection />);
+    await screen.findByRole("link", { name: "versioned" });
+    expect(screen.getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
+      "Started",
+      "Name",
+      "Service",
+      "Type",
+      "Duration",
+      "Model",
+      "Cost",
+      "Status",
+    ]);
+    expect(cellOf("versioned", "Service")).toBe("go-orders-service 1.4.2");
+    expect(cellOf("unversioned", "Service")).toBe("orders");
+    expect(cellOf("unnamed", "Service")).toBe("");
+    expect(cellOf("recent", "Service")).toBe("");
+  });
+
   test("filters: adding and removing conditions rewrites the URL and refetches", async () => {
     window.history.replaceState(null, "", "/spans/?project=p-1");
     fetchMock.mockImplementation(async () => json(page([spanItem()])));

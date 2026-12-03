@@ -29,7 +29,7 @@ import { MetaNotice, TraceStatusLabel } from "@/components/status";
 import { Timestamp } from "@/components/timestamp";
 import { userHref } from "@/features/sessions/session-detail";
 import { sessionHref } from "@/features/sessions/sessions-section";
-import { formatCost, formatCount, formatDuration } from "@/lib/format";
+import { formatCost, formatCount, formatDuration, formatService } from "@/lib/format";
 import { parseSpanId, parseTraceId } from "@/lib/ids";
 import { useProject } from "@/lib/project";
 import { useUrlParam } from "@/lib/url-state";
@@ -358,6 +358,11 @@ function TraceSummary({
         ) : null}
         {summary.environment ? <Fact label="Environment">{summary.environment}</Fact> : null}
         {summary.release ? <Fact label="Release">{summary.release}</Fact> : null}
+        {summary.service_name ? (
+          <Fact label="Service">
+            {formatService(summary.service_name, summary.service_version)}
+          </Fact>
+        ) : null}
       </dl>
       {detail.paged ? (
         <p className="text-label text-ink-soft">

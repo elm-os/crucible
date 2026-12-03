@@ -282,6 +282,32 @@ describe("the trace page", () => {
     expect(facts.getByText("2.7.0")).toBeTruthy();
   });
 
+  test("the header names the service that sent the head span, with its version when it named one", async () => {
+    fetchMock.mockResolvedValue(
+      json(
+        detail({
+          summary: summary({ service_name: "go-orders-service", service_version: "1.4.2" }),
+        }),
+      ),
+    );
+    const { unmount } = renderPage();
+    await screen.findByText("1 error");
+    const facts = () => within(screen.getAllByRole("definition")[0]?.closest("dl") as HTMLElement);
+    expect(facts().getByText("Service").nextElementSibling?.textContent).toBe(
+      "go-orders-service 1.4.2",
+    );
+    unmount();
+
+    fetchMock.mockResolvedValue(
+      json(
+        detail({ summary: summary({ service_name: "go-orders-service", service_version: "" }) }),
+      ),
+    );
+    renderPage();
+    await screen.findByText("1 error");
+    expect(facts().getByText("Service").nextElementSibling?.textContent).toBe("go-orders-service");
+  });
+
   test("without a trace name the header is titled with the root span's name alone", async () => {
     fetchMock.mockResolvedValue(json(detail()));
     renderPage();
@@ -291,6 +317,7 @@ describe("the trace page", () => {
     expect(document.querySelector("[data-head-span]")).toBeNull();
     expect(screen.queryByText("User")).toBeNull();
     expect(screen.queryByText("Release")).toBeNull();
+    expect(screen.queryByText("Service")).toBeNull();
   });
 
   test("the header reads a head that set no status as No error, and a warning-level head as Warning", async () => {
@@ -685,6 +712,32 @@ describe("the span overview", () => {
     // Null while only the recent index holds the span, even when it failed.
     panel = await openSpan(FAILED, withSpan(FAILED, { status_message: null }));
     expect(overview(panel).has("Message")).toBe(false);
+  });
+
+  test("the service that sent the span, with its version when it named one", async () => {
+    let panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, { service_name: "go-orders-service", service_version: "1.4.2" }),
+    );
+    expect(overview(panel).get("Service")).toBe("go-orders-service 1.4.2");
+    cleanup();
+
+    panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, { service_name: "go-orders-service", service_version: "" }),
+    );
+    expect(overview(panel).get("Service")).toBe("go-orders-service");
+    cleanup();
+
+    // A resource that named no service, and a span only the recent index holds.
+    panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, { service_name: "", service_version: "1.4.2" }),
+    );
+    expect(overview(panel).has("Service")).toBe(false);
+    cleanup();
+    panel = await openSpan(GENERATION);
+    expect(overview(panel).has("Service")).toBe(false);
   });
 
   test("cost says where it came from, and usage the price table could not price reads Not priced", async () => {
