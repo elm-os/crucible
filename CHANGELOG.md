@@ -60,7 +60,8 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 - The trace and span views label a status that was never set "No error", with the tooltip "The span reported no
   status", and a warning-level span "Warning"; "OK" means the span reported success.
 - The span panel has a System tab with the span's system instructions.
-- Times in the UI name their time zone, and hovering a time in the trace views shows it in UTC.
+- Every date and time the UI shows to the second names its time zone, and hovering one in the trace views shows it
+  in UTC.
 - The span Overview shows the span's status message, and on a failed span points to the Events tab for any exception
   it recorded.
 - A span with token usage that the price table could not price, because it named no model or one the table lacks,
