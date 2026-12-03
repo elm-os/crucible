@@ -14992,7 +14992,7 @@
           },
           "granularity": {
             "$ref": "#/components/schemas/Granularity",
-            "description": "The bucket width of `series`: the finest that keeps the window under 500 buckets."
+            "description": "The bucket width of `series`: the finest that splits the window into at most 200 buckets."
           },
           "meta": {
             "$ref": "#/components/schemas/Meta",
@@ -15542,7 +15542,7 @@
                     "items": {
                       "type": "string"
                     },
-                    "description": "The values."
+                    "description": "The values: 1 to 512 distinct."
                   }
                 }
               }

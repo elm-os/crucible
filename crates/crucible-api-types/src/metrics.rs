@@ -55,7 +55,7 @@ pub enum MetricsFilter {
     In {
         /// The field.
         field: String,
-        /// The values.
+        /// The values: 1 to 512 distinct.
         values: Vec<String>,
     },
 }
