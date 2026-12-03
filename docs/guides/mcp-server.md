@@ -10,9 +10,10 @@ the session-based revisions and the stateless 2026-07-28 revision.
 Every request carries a project's secret key, with the `read` scope, as `Authorization: Bearer <secret key>`. The
 key decides the project; no tool takes a project argument.
 
-A key made in **Settings**, **API keys** has the scopes `ingest`, `read` and `write`, so it can also send traces and
-write tags, flags, scores and corrections. A key that can read and nothing else comes from the command line: from
-the folder that holds the Compose file, this prints the new key's `project_id`, `public_key` and `secret_key`:
+Give an agent a key that can read and nothing else: in **Settings**, **API keys**, choose **Create key** and leave
+only **Read** checked under **Scopes**. A key with the default scopes, `ingest`, `read` and `write`, can also send
+traces and write tags, flags, scores and corrections. From the command line, in the folder that holds the Compose
+file, this prints the new key's `project_id`, `public_key` and `secret_key`:
 
 ```sh
 docker compose exec crucible crucible admin create-key --project default --scopes read --note "coding agent"

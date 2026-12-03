@@ -29,6 +29,10 @@ admins create API keys, and organization owners and admins invite people. On a s
 key step says the keys come from the keys file, and the invite step says how to turn on sign-in and members. When a
 step's read fails, or the data comes back incomplete, the step says **Couldn't check**, with **Check again**.
 
+Someone in no project sees a **Projects** card in place of the tiles and charts. In an organization with no projects,
+owners and admins create one there with **New project**; anyone else is told to ask an organization owner or admin to
+add them to one.
+
 ## Traces
 
 **Traces** lists the traces whose head span (the root, or the earliest span while the root has not arrived)
