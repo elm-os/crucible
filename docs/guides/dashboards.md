@@ -69,7 +69,11 @@ whole on every save:
 
 - at most 50 widgets;
 - a widget at most 12 columns wide and 12 rows tall, no smaller than its kind allows, and never overlapping another;
-- a name and widget titles of 1 to 120 characters, and a description of at most 1,000.
+- a name and widget titles of 1 to 120 characters, and a description of at most 1,000;
+- each `in` condition of a widget's filter holds at most 512 values.
+
+A widget saved on Crucible 0.1.3 with a longer list still loads, but its query is refused when the dashboard runs
+it, and editing the widget is refused until its list is split into several conditions.
 
 A refused save names the widget and the member to fix.
 

@@ -798,7 +798,10 @@ of the true value, and can exceed the largest value observed. Exact values are i
 [SQL workspace](../guides/sql-workspace.md).
 
 A `filter` is a tree of conditions. `{"in": {"field": ..., "values": [...]}}` holds when the field has one of the
-values; `and` and `or` take a list of conditions, and `not` takes one. `GET metrics/schema` lists each source's
+values; `and` and `or` take a list of conditions, and `not` takes one. An `in` condition takes 1 to 512 distinct
+values, a value repeated in one list counting once. A longer list answers 422 `validation_failed` with
+`too_many_values` at `/filter`: split the values into several `in` conditions of at most 512 values each, joined
+by `or`. An empty list answers `invalid_value`. `GET metrics/schema` lists each source's
 filter fields: `environment`, `release`, `level` and `observation_type` for `spans`, and none for `traces` and
 `mcp_ops`. This filter keeps the spans of production and the error spans of any environment, and leaves events out:
 
