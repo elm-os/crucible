@@ -28,6 +28,16 @@ export function AlertIcon(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+export function WarningIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Icon {...props}>
+      <path d="M12 3.5 21.5 20h-19Z" />
+      <path d="M12 9.5V14" />
+      <path d="M12 17h.01" />
+    </Icon>
+  );
+}
+
 export function CheckIcon(props: SVGProps<SVGSVGElement>) {
   return (
     <Icon {...props}>

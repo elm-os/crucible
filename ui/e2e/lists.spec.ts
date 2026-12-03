@@ -225,6 +225,66 @@ test.describe("spans: list and filters", () => {
     await expect(page).not.toHaveURL(/level=error/);
   });
 
+  test("columns: the service after the name, Not priced for usage without a price, the requested model when none was reported", async ({
+    page,
+    api,
+  }) => {
+    api.on(
+      SPANS_PATH,
+      json(
+        listPage([
+          spanListItem({
+            span_id: "a000000000000002",
+            name: "plan reply",
+            service_name: "go-orders-service",
+            service_version: "1.4.2",
+            observation_type: "generation",
+            status_code: "ok",
+            level: "default",
+            model: "",
+            model_requested: "gpt-4o",
+            cost_source: "none",
+            total_tokens: 1_380,
+          }),
+          spanListItem(),
+        ]),
+      ),
+    );
+    await page.goto(`/spans/?project=${PROJECT}`);
+    const table = page.getByRole("region", { name: "Spans" }).getByRole("table");
+    await expect(table.getByRole("columnheader")).toHaveText([
+      "Started",
+      "Name",
+      "Service",
+      "Type",
+      "Duration",
+      "Model",
+      "Cost",
+      "Status",
+    ]);
+    await expect(table.getByRole("row", { name: /plan reply/ }).getByRole("cell")).toHaveText([
+      /\S/,
+      "plan reply",
+      "go-orders-service 1.4.2",
+      "generation",
+      "600 ms",
+      "gpt-4o (requested)",
+      "Not priced",
+      "OK",
+    ]);
+    await expect(table.getByRole("row", { name: /send_reply/ }).getByRole("cell")).toHaveText([
+      /\S/,
+      "send_reply",
+      "",
+      "tool",
+      "600 ms",
+      "",
+      "$0",
+      "Error",
+    ]);
+    await expectAccessible(page, "spans columns");
+  });
+
   test("error and empty: a refused filter is mapped; no match offers to clear the filters", async ({
     page,
     api,

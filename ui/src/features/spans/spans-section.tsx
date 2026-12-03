@@ -11,14 +11,24 @@ import { FilterBar } from "@/components/filter-bar";
 import { ListSkeleton } from "@/components/list-skeleton";
 import { LoadMore } from "@/components/load-more";
 import { Section } from "@/components/section";
-import { isWhole, MetaNotice, StatusLabel } from "@/components/status";
+import { isWhole, MetaNotice, SpanStatusLabel } from "@/components/status";
+import { Timestamp } from "@/components/timestamp";
 import { FILTER_FIELDS, filterKey, hasFilters, useListFilters } from "@/lib/filters";
-import { formatCost, formatDuration, formatTime } from "@/lib/format";
+import { formatCost, formatDuration, formatModel, formatService } from "@/lib/format";
 import { metaOf, rowsOf, usePagedList } from "@/lib/paged-list";
 import { useProject } from "@/lib/project";
 import { RANGE_PHRASE, useTimeRange } from "@/lib/time-range";
 
-const COLUMNS = ["Started", "Name", "Type", "Duration", "Model", "Cost", "Status"] as const;
+const COLUMNS = [
+  "Started",
+  "Name",
+  "Service",
+  "Type",
+  "Duration",
+  "Model",
+  "Cost",
+  "Status",
+] as const;
 
 function spanHref(project: string, row: SpanListItem): Route {
   const params = new URLSearchParams({ project, trace: row.trace_id, span: row.span_id });
@@ -88,7 +98,7 @@ export function SpansSection() {
             <>
               {meta ? <MetaNotice meta={meta} noun="spans" /> : null}
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[48rem] text-start text-data">
+                <table className="w-full min-w-[56rem] text-start text-data">
                   <thead>
                     <tr className="text-label text-ink-soft">
                       {COLUMNS.map((column) => (
@@ -104,24 +114,29 @@ export function SpansSection() {
                         key={`${row.trace_id}/${row.span_id}`}
                         className="h-8 border-t border-ash-border"
                       >
-                        <td className="pe-4 whitespace-nowrap">{formatTime(row.start_time)}</td>
+                        <td className="pe-4 whitespace-nowrap">
+                          <Timestamp iso={row.start_time} />
+                        </td>
                         <td className="max-w-72 truncate pe-4">
                           <Link href={spanHref(project, row)}>{row.name || "Unnamed span"}</Link>
+                        </td>
+                        <td className="max-w-40 truncate pe-4">
+                          {formatService(row.service_name, row.service_version)}
                         </td>
                         <td className="pe-4">{row.observation_type}</td>
                         <td className="pe-4 whitespace-nowrap tabular-nums">
                           {formatDuration(row.duration_us)}
                         </td>
-                        <td className="max-w-40 truncate pe-4">{row.model || "None"}</td>
+                        <td className="max-w-40 truncate pe-4">
+                          {formatModel(row.model, row.model_requested)}
+                        </td>
                         <td className="pe-4 whitespace-nowrap tabular-nums">
-                          {formatCost(row.total_cost_usd)}
+                          {row.cost_source === "none" && row.total_tokens > 0
+                            ? "Not priced"
+                            : formatCost(row.total_cost_usd)}
                         </td>
                         <td className="whitespace-nowrap">
-                          {row.status_code === "error" || row.level === "error" ? (
-                            <StatusLabel status="error" label="Error" />
-                          ) : (
-                            <StatusLabel status="ok" label="OK" />
-                          )}
+                          <SpanStatusLabel status={row.status_code} level={row.level} />
                         </td>
                       </tr>
                     ))}

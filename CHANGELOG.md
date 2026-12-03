@@ -117,6 +117,20 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   admin user, anything of such a project you still need before the first start of this version.
 - From the moment a project is deleted, the notification outbox sends nothing to its channels.
 - `POST deletion-requests` refuses the kind `project` with 422 and says to delete the project instead.
+- The trace and span views label a status that was never set "No error", with the tooltip "The span reported no
+  status", and a warning-level span "Warning"; "OK" means the span reported success.
+- The span panel has a System tab with the span's system instructions.
+- Every date and time the UI shows to the second names its time zone, and hovering one in the trace views shows it
+  in UTC.
+- The span Overview shows the span's status message, and on a failed span points to the Events tab for any exception
+  it recorded.
+- A span with token usage that the price table could not price, because it named no model or one the table lacks,
+  reads "Not priced" instead of $0, and the span Overview says whether a priced span's cost came from the price table
+  or was sent with the span.
+- The Spans list shows the requested model when the provider reported none, and the span Overview shows the requested
+  model, provider, finish reasons, prompt, version and time to first token.
+- The span Overview, the trace header and a Service column on the Spans list show the service that sent the span.
+- The MCP Tools page reads "Not recorded" where a tool's response size is unknown, instead of 0.
 
 ## [0.1.4] - 2026-12-03
 
