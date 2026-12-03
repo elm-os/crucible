@@ -36,6 +36,27 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 - The descriptions of `list_mcp_servers`, `list_mcp_tools`, `get_mcp_tool` and `compare_mcp_deploys` say that
   their latency percentiles are estimates within 3.125% of the true value, and the latency in their output schemas
   adds that one can exceed the slowest call and that exact values are in the SQL workspace.
+- Settings > Project has a Members section for project admins. It lists the people added to the project with their
+  name, email and role, changes a member's role, removes a member after asking, and its Add member dialog gives
+  someone in the organization a role on the project (Admin, Member or Viewer; Member by default). The picker leaves
+  out people already listed and the organization's owners and admins, who are admins of every project. With
+  "Only projects they're added to" chosen, the Organization page points there. In 0.1.4 people were added to a
+  project only through `POST /api/v1/projects/{project_id}/members`.
+- The Invite member dialog on Settings > Members takes an optional project and a project role (Admin, Member or
+  Viewer; Member by default), which the person gets on that project when they accept. With Admin as the
+  organization role the project picker is turned off and says that admins are admins of every project.
+- Home tells someone in no project what to do and requests nothing: an organization owner or admin reads "This
+  organization has no projects." with New project, and anyone else reads "You aren't in any project." with "Ask an
+  organization owner or admin to add you to one." In 0.1.4 Home asked for a placeholder project's numbers and every
+  card said the data was not in the project. Settings > Project and Settings > API keys use the same two titles.
+- Create key on Settings > API keys has a checkbox for each of the five scopes (Ingest, Read, Write, Delete and SQL),
+  each with a line on what it allows. Ingest, Read and Write start checked, a key needs at least one ("Choose at
+  least one scope."), and the dialog sends the chosen `scopes` with every new key. In 0.1.4 every key made in the web
+  UI had ingest, read and write, and a narrower key took `crucible admin create-key --scopes` or the API.
+- Each active key on Settings > API keys has Edit scopes, which changes its scopes with
+  `PATCH /api/v1/projects/{project_id}/api-keys/{key_id}` and the key's version in `If-Match`. Apps that use the key
+  gain or lose those permissions within seconds. A key that changed since the list loaded refreshes the list, and
+  the dialog shows the key's stored scopes and says to check them and save again.
 
 ## [0.1.4] - 2026-12-03
 

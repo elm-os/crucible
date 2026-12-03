@@ -19,6 +19,7 @@ import {
 
 const NEW_ID = "0193a1b2-7c3d-7e4f-8a5b-6c7d8e9f0a3d";
 const START = `/settings/project/?project=${PROJECT}`;
+const MEMBERS_PATH = new RegExp(`/api/v1/projects/${PROJECT}/members$`);
 
 // New project posts to the path the project page reads its list from, so `reply` answers POST only.
 function onCreate(api: Api, reply: Reply): Request[] {
@@ -37,6 +38,9 @@ async function openDialog(page: Page) {
 }
 
 test.describe("settings: new project", () => {
+  // The project page lists the project's members for its admins.
+  test.beforeEach(async ({ api }) => api.on(MEMBERS_PATH, json({ data: [] })));
+
   test("create: the slug follows the name, and the new project opens on its API keys page", async ({
     page,
     api,

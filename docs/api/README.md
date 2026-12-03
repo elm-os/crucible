@@ -585,6 +585,23 @@ Span objects, here, in the children route and in search hits, carry `input_trunc
 when the input or output was cut at the size limit, and is then stored as opaque text, false when it was not, and
 null for a span that has not reached ClickHouse.
 
+Span objects, and the rows of the span list, also carry what the server mapped into columns. Each field is null
+while only the recent-span index holds the span:
+
+- `status_message`: the span's status message, cut to its first 1,024 bytes at a character boundary, `""` when it
+  set none. The SQL workspace's `crucible_sql.spans` holds the whole message, up to 8 KiB.
+- `cost_source`: where `total_cost_usd` came from, `calculated` from the price table, `provided` with the span, or
+  `none` when it was not priced (no model named, a model the price table lacks, or no usage).
+- `model_requested`: the model the request named, which prices a span whose provider reported no model; `model`
+  is `""` for such a span.
+- `service_name` and `service_version`: the service that sent the span, from the resource's `service.name` and
+  `service.version`.
+- On span objects only: `provider`, `finish_reasons` (an array), `prompt_name`, `prompt_version`, `version` and
+  `completion_start_time` (null also when the span did not say).
+
+The trace's `summary` also carries `service_name` and `service_version`, the head span's, empty until the store
+serves the head span.
+
 ## Lists and filters
 
 | List | Rows | Takes |
