@@ -276,16 +276,9 @@ function OrganizationForm({
         </RadioGroup>
         <FieldDescription>
           Owners and admins are admins of every project either way.
-          {access === "explicit" ? (
-            <>
-              {" "}
-              Add people to a project with{" "}
-              <code className="font-mono wrap-anywhere">
-                {"POST /api/v1/projects/{project_id}/members"}
-              </code>
-              .
-            </>
-          ) : null}
+          {access === "explicit"
+            ? " Add people to a project on its Settings > Project page, under Members."
+            : null}
         </FieldDescription>
       </Field>
 
