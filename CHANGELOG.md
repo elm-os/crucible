@@ -17,6 +17,14 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   organization has no projects." with New project, and anyone else reads "You aren't in any project." with "Ask an
   organization owner or admin to add you to one." In 0.1.4 Home asked for a placeholder project's numbers and every
   card said the data was not in the project. Settings > Project and Settings > API keys use the same two titles.
+- Create key on Settings > API keys has a checkbox for each of the five scopes (Ingest, Read, Write, Delete and SQL),
+  each with a line on what it allows. Ingest, Read and Write start checked, a key needs at least one ("Choose at
+  least one scope."), and the dialog sends the chosen `scopes` with every new key. In 0.1.4 every key made in the web
+  UI had ingest, read and write, and a narrower key took `crucible admin create-key --scopes` or the API.
+- Each active key on Settings > API keys has Edit scopes, which changes its scopes with
+  `PATCH /api/v1/projects/{project_id}/api-keys/{key_id}` and the key's version in `If-Match`. Apps that use the key
+  gain or lose those permissions within seconds. A key that changed since the list loaded refreshes the list, and
+  the dialog shows the key's stored scopes and says to check them and save again.
 
 ## [0.1.4] - 2026-12-03
 

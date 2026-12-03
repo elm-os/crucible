@@ -13,6 +13,7 @@ import type { ApiKey } from "./generated/ApiKey";
 import type { ApiKeyCreate } from "./generated/ApiKeyCreate";
 import type { ApiKeyCreated } from "./generated/ApiKeyCreated";
 import type { ApiKeyList } from "./generated/ApiKeyList";
+import type { ApiKeyPatch } from "./generated/ApiKeyPatch";
 import type { AuthProvider } from "./generated/AuthProvider";
 import type { AuthProviderCreate } from "./generated/AuthProviderCreate";
 import type { AuthProviderList } from "./generated/AuthProviderList";
@@ -816,6 +817,16 @@ export async function revokeApiKey(
 ): Promise<void> {
   const path = projectPath(project, `/api-keys/${encodeURIComponent(key.id)}`);
   await call(path, "session", { method: "DELETE", version: key.version });
+}
+
+export async function patchApiKey(
+  project: string,
+  key: Pick<ApiKey, "id" | "version">,
+  body: ApiKeyPatch,
+): Promise<ApiKey> {
+  const path = projectPath(project, `/api-keys/${encodeURIComponent(key.id)}`);
+  const init: Init = { method: "PATCH", body, version: key.version };
+  return read<ApiKey>(await call(path, "session", init));
 }
 
 // Alert rules and channels (contract 12.6). Reads go as telemetry reads do; writes need a session.

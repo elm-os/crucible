@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { createAgent } from "@ui-sdk/react/agent";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -372,6 +372,14 @@ const KEY: ApiKey = {
 
 const KEYS_PATH = `/api/v1/projects/${PROJECT_A}/api-keys`;
 
+const SCOPE_LINES = [
+  ["Ingest", "Send traces and upload media."],
+  ["Read", "Read traces, analytics and exports, and use Crucible's MCP server."],
+  ["Write", "Add feedback, tags, flags, corrections and comments."],
+  ["Delete", "Ask for traces, users and sessions to be deleted."],
+  ["SQL", "Run queries in the SQL workspace and its API."],
+] as const;
+
 function renderKeys(routes: Record<string, Handler>) {
   window.history.replaceState(null, "", `/settings/api-keys/?project=${PROJECT_A}`);
   signIn("owner");
@@ -405,7 +413,10 @@ describe("API keys", () => {
     expect(await screen.findByText(secret)).toBeTruthy();
     expect(screen.getByText(`${KEY.public_key}`, { selector: "code" })).toBeTruthy();
     expect(screen.getByText("Copy your secret key")).toBeTruthy();
-    expect(JSON.parse(String(requests(`POST ${KEYS_PATH}`)[0]?.body))).toEqual({ note: "batch" });
+    expect(JSON.parse(String(requests(`POST ${KEYS_PATH}`)[0]?.body))).toEqual({
+      scopes: ["ingest", "read", "write"],
+      note: "batch",
+    });
     await act(async () => screen.getByRole("button", { name: "Done" }).click());
     await waitFor(() => expect(screen.queryByText(secret)).toBeNull());
     await act(async () => screen.getByRole("button", { name: "Create key" }).click());
@@ -413,6 +424,157 @@ describe("API keys", () => {
       await screen.findByRole("dialog", { name: "Create an API key for Checkout" }),
     ).toBeTruthy();
     expect(screen.queryByText(secret)).toBeNull();
+  });
+
+  test("Create key offers the five scopes, Ingest, Read and Write checked, and sends the ones chosen", async () => {
+    renderKeys({
+      [`POST ${KEYS_PATH}`]: json(
+        { key: { ...KEY, id: "k-2", scopes: ["read"] }, secret_key: `csk_${"s".repeat(43)}` },
+        201,
+      ),
+    });
+    expect(await screen.findByText("checkout-service")).toBeTruthy();
+    await run([{ ref: "Create key", action: "press" }]);
+    const dialog = await screen.findByRole("dialog", { name: "Create an API key for Checkout" });
+    expect(
+      within(dialog).getByText(
+        "Choose what the key may do. You can change it later with Edit scopes.",
+      ),
+    ).toBeTruthy();
+    for (const [scope, line] of SCOPE_LINES) {
+      expect(snapshotOf(scope)?.component, scope).toBe("checkbox");
+      expect(within(dialog).getByText(line)).toBeTruthy();
+    }
+    expect(SCOPE_LINES.map(([scope]) => snapshotOf(scope)?.checked)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+    ]);
+    expect(snapshotOf("Scopes")?.value).toEqual(["ingest", "read", "write"]);
+
+    await run([
+      { ref: refOf("Ingest"), action: "setChecked", args: [false] },
+      { ref: refOf("Write"), action: "setChecked", args: [false] },
+      { ref: "Create key", action: "press" },
+    ]);
+    expect(await screen.findByText("Copy your secret key")).toBeTruthy();
+    expect(JSON.parse(String(requests(`POST ${KEYS_PATH}`)[0]?.body))).toEqual({
+      scopes: ["read"],
+    });
+  });
+
+  test("a key with no scope is refused before sending, and the group says to choose one", async () => {
+    renderKeys({});
+    expect(await screen.findByText("checkout-service")).toBeTruthy();
+    await run([{ ref: "Create key", action: "press" }]);
+    await screen.findByRole("dialog", { name: "Create an API key for Checkout" });
+    await run([
+      { ref: refOf("Ingest"), action: "setChecked", args: [false] },
+      { ref: refOf("Read"), action: "setChecked", args: [false] },
+      { ref: refOf("Write"), action: "setChecked", args: [false] },
+      { ref: "Create key", action: "press" },
+    ]);
+    expect(await screen.findByText("Choose at least one scope.")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Scopes" }).getAttribute("aria-invalid")).toBe("true");
+    expect(requests(`POST ${KEYS_PATH}`)).toHaveLength(0);
+
+    await run([{ ref: refOf("SQL"), action: "setChecked", args: [true] }]);
+    await waitFor(() => expect(screen.queryByText("Choose at least one scope.")).toBeNull());
+  });
+
+  test("Edit scopes sends the chosen scopes with the key's version, and the list shows them", async () => {
+    let stored: ApiKey[] = [KEY];
+    renderKeys({
+      [`GET ${KEYS_PATH}`]: () => json({ data: stored })(),
+      [`PATCH ${KEYS_PATH}/k-1`]: (init) => {
+        const { scopes } = JSON.parse(String(init?.body)) as Pick<ApiKey, "scopes">;
+        stored = [{ ...KEY, scopes, version: 4 }];
+        return json(stored[0])();
+      },
+    });
+    expect(await screen.findByText("checkout-service")).toBeTruthy();
+    expect(labels()).toContain(`Edit scopes ${KEY.public_key}`);
+    await run([{ ref: `Edit scopes ${KEY.public_key}`, action: "press" }]);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Edit the scopes of checkout-service",
+    });
+    expect(
+      within(dialog).getByText(
+        "Apps that use this key gain or lose these permissions within seconds.",
+      ),
+    ).toBeTruthy();
+    expect(snapshotOf("Scopes")?.value).toEqual(["ingest", "read", "write"]);
+    await run([
+      { ref: refOf("Ingest"), action: "setChecked", args: [false] },
+      { ref: refOf("SQL"), action: "setChecked", args: [true] },
+      { ref: "Save scopes", action: "press" },
+    ]);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Edit the scopes of checkout-service" }),
+      ).toBeNull(),
+    );
+    const [patch] = requests(`PATCH ${KEYS_PATH}/k-1`);
+    expect(JSON.parse(String(patch?.body))).toEqual({ scopes: ["read", "write", "sql"] });
+    expect(new Headers(patch?.headers).get("if-match")).toBe('"3"');
+    expect(new Headers(patch?.headers).get("x-crucible-csrf")).toBe("csrf-5");
+    expect(requests(`GET ${KEYS_PATH}`)).toHaveLength(2);
+    expect(await screen.findByRole("cell", { name: "read, write, sql" })).toBeTruthy();
+  });
+
+  test("Edit scopes on a key that changed since the list loaded refreshes the list, says so, and the next save sends the new version", async () => {
+    let stored: ApiKey = KEY;
+    renderKeys({
+      [`GET ${KEYS_PATH}`]: () => json({ data: [stored] })(),
+      [`PATCH ${KEYS_PATH}/k-1`]: (init) => {
+        if (new Headers(init?.headers).get("if-match") === '"3"') {
+          stored = { ...KEY, scopes: ["ingest"], version: 4 };
+          return problem(412, "precondition_failed")();
+        }
+        stored = { ...KEY, scopes: ["ingest", "read"], version: 5 };
+        return json(stored)();
+      },
+    });
+    expect(await screen.findByText("checkout-service")).toBeTruthy();
+    await run([{ ref: `Edit scopes ${KEY.public_key}`, action: "press" }]);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Edit the scopes of checkout-service",
+    });
+    await run([
+      { ref: refOf("Write"), action: "setChecked", args: [false] },
+      { ref: "Save scopes", action: "press" },
+    ]);
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain("This key changed since the list loaded.");
+    expect(alert.textContent).toContain(
+      "The list is up to date now. Check the key's scopes, then save again.",
+    );
+    expect(alert.textContent).not.toContain("req-9");
+    expect(requests(`GET ${KEYS_PATH}`)).toHaveLength(2);
+    // The boxes show the scopes the key has now.
+    await waitFor(() => expect(snapshotOf("Scopes")?.value).toEqual(["ingest"]));
+
+    await run([
+      { ref: refOf("Read"), action: "setChecked", args: [true] },
+      { ref: "Save scopes", action: "press" },
+    ]);
+    await waitFor(() => expect(requests(`PATCH ${KEYS_PATH}/k-1`)).toHaveLength(2));
+    const second = requests(`PATCH ${KEYS_PATH}/k-1`)[1];
+    expect(new Headers(second?.headers).get("if-match")).toBe('"4"');
+    expect(JSON.parse(String(second?.body))).toEqual({ scopes: ["ingest", "read"] });
+    expect(await screen.findByRole("cell", { name: "ingest, read" })).toBeTruthy();
+  });
+
+  test("only active keys offer Edit scopes", async () => {
+    renderKeys({
+      [`GET ${KEYS_PATH}`]: json({
+        data: [KEY, { ...KEY, id: "k-8", note: "old", revoked_at: "2026-11-01T00:00:00.000000Z" }],
+      }),
+    });
+    expect(await screen.findByText("old")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /^Edit scopes/ })).toHaveLength(1);
   });
 
   test("revoking sends the key's version and needs a person", async () => {

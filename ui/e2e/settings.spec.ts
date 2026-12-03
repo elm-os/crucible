@@ -388,7 +388,10 @@ test.describe("settings: API keys", () => {
     await expect(shown.getByText(created.public_key)).toBeVisible();
     await expect(shown).toContainText("You won't see this secret key again");
     await expectAccessible(page, "new key");
-    expect(JSON.parse(posts[0] ?? "{}")).toEqual({ note: "batch" });
+    expect(JSON.parse(posts[0] ?? "{}")).toEqual({
+      note: "batch",
+      scopes: ["ingest", "read", "write"],
+    });
 
     await shown.getByRole("button", { name: "Done" }).click();
     await expect(page.getByText(secret)).toHaveCount(0);
@@ -397,6 +400,93 @@ test.describe("settings: API keys", () => {
       page.getByRole("dialog", { name: "Create an API key for Checkout" }),
     ).toBeVisible();
     await expect(page.getByText(secret)).toHaveCount(0);
+  });
+
+  test("create a read-only key: Ingest, Read and Write start checked, a key needs one scope, and the chosen ones go with it", async ({
+    page,
+    api,
+  }) => {
+    signedIn(api);
+    const posts: Request[] = [];
+    api.on(KEYS_PATH, (route) => {
+      if (route.request().method() !== "POST") return route.fulfill(json({ data: [] }));
+      posts.push(route.request());
+      return route.fulfill(
+        json(
+          {
+            key: apiKey({ id: "k-2", scopes: ["read"], note: "agent" }),
+            secret_key: `csk_${"s".repeat(43)}`,
+          },
+          201,
+        ),
+      );
+    });
+    await page.goto(KEYS_URL);
+    await page.getByRole("button", { name: "Create key" }).click();
+    const dialog = page.getByRole("dialog", { name: "Create an API key for Checkout" });
+    await expect(dialog).toContainText(
+      "Choose what the key may do. You can change it later with Edit scopes.",
+    );
+    const scope = (name: string) =>
+      dialog.getByRole("group", { name: "Scopes" }).getByRole("checkbox", { name, exact: true });
+    for (const name of ["Ingest", "Read", "Write"]) await expect(scope(name)).toBeChecked();
+    for (const name of ["Delete", "SQL"]) await expect(scope(name)).not.toBeChecked();
+    await expect(dialog).toContainText(
+      "Read traces, analytics and exports, and use Crucible's MCP server.",
+    );
+    await expectAccessible(page, "create key with scopes");
+
+    for (const name of ["Ingest", "Read", "Write"]) await scope(name).click();
+    await dialog.getByRole("button", { name: "Create key" }).click();
+    await expect(dialog.getByText("Choose at least one scope.")).toBeVisible();
+    expect(posts).toHaveLength(0);
+    await expectAccessible(page, "create key with no scope");
+
+    await scope("Read").click();
+    await expect(dialog.getByText("Choose at least one scope.")).toBeHidden();
+    await dialog.getByLabel("Note").fill("agent");
+    await dialog.getByRole("button", { name: "Create key" }).click();
+    await expect(page.getByRole("dialog", { name: "Copy your secret key" })).toBeVisible();
+    expect(posts[0]?.postDataJSON()).toEqual({ scopes: ["read"], note: "agent" });
+  });
+
+  test("edit a key's scopes: the change goes with the key's version, and the list shows it", async ({
+    page,
+    api,
+  }) => {
+    signedIn(api);
+    let stored = apiKey({});
+    api.on(KEYS_PATH, (route) => route.fulfill(json({ data: [stored] })));
+    const patches: Request[] = [];
+    api.on(new RegExp(`/projects/${PROJECT}/api-keys/k-1$`), (route) => {
+      patches.push(route.request());
+      const { scopes } = route.request().postDataJSON() as Pick<ApiKey, "scopes">;
+      stored = apiKey({ scopes, version: 4 });
+      return route.fulfill(json(stored));
+    });
+    await page.goto(KEYS_URL);
+    const keys = keysRegion(page);
+    await keys.getByRole("button", { name: `Edit scopes ${apiKey({}).public_key}` }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit the scopes of checkout-service" });
+    await expect(dialog).toContainText(
+      "Apps that use this key gain or lose these permissions within seconds.",
+    );
+    const scope = (name: string) => dialog.getByRole("checkbox", { name, exact: true });
+    await expect(scope("Write")).toBeChecked();
+    await expect(scope("SQL")).not.toBeChecked();
+    await expectAccessible(page, "edit key scopes");
+    await scope("Write").click();
+    await scope("SQL").click();
+    await dialog.getByRole("button", { name: "Save scopes" }).click();
+
+    await expect(dialog).toBeHidden();
+    await expect(keys.getByRole("row", { name: /checkout-service/ })).toContainText(
+      "ingest, read, sql",
+    );
+    expect(patches[0]?.method()).toBe("PATCH");
+    expect(patches[0]?.headers()["if-match"]).toBe('"3"');
+    expect(patches[0]?.headers()["x-crucible-csrf"]).toBe(CSRF);
+    expect(patches[0]?.postDataJSON()).toEqual({ scopes: ["ingest", "read", "sql"] });
   });
 
   test("revoke sends the key's version as If-Match", async ({ page, api }) => {
