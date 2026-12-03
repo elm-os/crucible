@@ -35,10 +35,10 @@ add them to one.
 
 ## Traces
 
-**Traces** lists the traces whose head span (the root, or the earliest span while the root has not arrived)
-started in the time range, newest first: name, status, start, duration, span count and cost. While you watch, a
-banner says when new traces arrived, with a button such as **Show 3 new traces** that loads them, and
-**Load more traces** reads the next page.
+**Traces** lists the traces whose head span (the root, the earliest one when several spans have no parent, or the
+earliest span while no root has arrived) started in the time range, one row per trace, newest first: name, status,
+start, duration, span count and cost. While you watch, a banner says when new traces arrived, with a button such as
+**Show 3 new traces** that loads them, and **Load more traces** reads the next page.
 
 **Filter by** adds filters: environment, level, type, user, session, tag, metadata (`key=value`, for example
 `team=search`), release and version, and **Name contains** matches part of a name. Each value of one filter
@@ -89,7 +89,8 @@ the **Events** tab. They are the span's `events` payload field, which the REST A
 [`get_span_payload`](mcp-server.md#tools) return.
 
 The **Tags, flags and feedback** section of the trace page adds tags, the bookmark and public flags, and scores
-([facts](facts.md)).
+([facts](facts.md)). **Public** is on when the trace's head span was sent with its public flag set, until someone
+switches it.
 
 ## Spans
 

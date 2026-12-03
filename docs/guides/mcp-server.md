@@ -117,8 +117,8 @@ session the server does not hold, such as one from before it restarted; the clie
 | Tool | What it returns |
 |---|---|
 | `get_data_bounds` | Where the project's data begins and ends: the first and last minute with spans and with MCP operations, the retention horizon, the widest window the list tools accept, and the server's time. Agents call it first to choose a window |
-| `list_traces` | Traces whose head span started in `[from, to)`, newest first, with name, status, duration, span and error counts, cost, tokens, user, session, environment, release and tags. `filter` narrows them as the REST trace list's filter parameters do. Up to 50 per call |
-| `list_spans` | Spans that started in `[from, to)` across traces, newest first, with trace and span ids, name, observation type, status, level, duration, model, environment, user, session, cost and tokens, plus the first 1,024 bytes of the status message, the requested model, where the cost came from (`cost_source`) and the service and its version. `filter` takes the REST span list's filter parameters. Up to 50 per call |
+| `list_traces` | Traces whose head span started in `[from, to)`, one row per trace, newest first, with name, status, duration, span and error counts, cost, tokens, user, session, environment, release and tags. `filter` narrows them as the REST trace list's filter parameters do. Up to 50 per call |
+| `list_spans` | Spans that started in `[from, to)` across traces, newest first or, with `order: "duration_desc"`, slowest first, at least `min_duration_us` long when given, with trace and span ids, name, observation type, status, level, duration, model, environment, user, session, cost and tokens, plus the first 1,024 bytes of the status message, the requested model, where the cost came from (`cost_source`) and the service and its version. `filter` takes the REST span list's filter parameters. Up to 50 per call |
 | `list_sessions` | Sessions whose spans fall on the window's UTC days, last seen first, with trace, span and error counts, cost, tokens and up to 8 user ids. Up to 50 per call |
 | `list_users` | Users whose spans fall on the window's UTC days, last seen first, with trace, session, span and error counts, cost and tokens. Up to 50 per call |
 | `list_user_sessions` | The sessions one user's traces in the window name, latest trace first, with the first and last trace start and the user's trace count. Up to 50 per call |
@@ -141,10 +141,12 @@ session the server does not hold, such as one from before it restarted; the clie
 - On `list_traces`, `level` tests the trace's head span, as on the REST trace list. To find the traces with an error
   in any span, call `list_spans` with `"filter": {"level": ["error"]}`: each row carries its span's `trace_id`. Each
   `list_traces` row also counts the trace's error spans in `error_count`.
-- `list_spans` returns at most 50 spans per call, newest first, and takes no sort or duration condition. For MCP tool
-  calls, `list_mcp_tools` gives each tool's calls, errors and latency percentiles in one call; ranking other spans,
-  such as the slowest tool spans of a day, takes the [SQL workspace](sql-workspace.md), which the MCP server does not
-  serve.
+- `list_spans` returns at most 50 spans per call, newest first by default. `order: "duration_desc"` lists the
+  slowest first, and `min_duration_us` keeps spans that lasted at least that long, in either order: with
+  `filter: {"observation_type": ["tool"]}` that ranks tool spans by latency. A `next_cursor` continues only a call
+  with the same window, filter, order and `min_duration_us`. A slowest-first call over a window too large answers
+  `query_too_broad`: narrow the window or raise `min_duration_us`. For MCP tool calls, `list_mcp_tools` gives each
+  tool's calls, errors and latency percentiles in one call.
 - `list_sessions` and `list_users` read whole UTC days, because sessions and users are summed per day: a window of one
   hour returns every session or user with spans on that day, with the day's totals.
 - Latency percentiles (`p50_us`, `p90_us`, `p99_us`) are estimates within 3.125% and can exceed the slowest call;
