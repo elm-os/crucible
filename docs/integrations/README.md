@@ -65,7 +65,7 @@ trace metadata and model parameters merge every source instead, and token counts
 | Where | Fields |
 |---|---|
 | Trace list, `GET traces` | Trace name, user, session, environment, release, trace tags, tokens and cost |
-| Trace detail, `GET traces/{trace_id}` | For each span: observation type, level, status, model, tokens, cost and the shape of its input |
+| Trace detail, `GET traces/{trace_id}` | For each span: observation type, level, status and status message, model and requested model, provider, finish reasons, tokens, cost and its source, prompt name and version, version, completion start, service and the shape of its input |
 | Payloads, `GET spans/{trace_id}/{span_id}/payload` | `input`, `output`, `system_instructions`, `tool_definitions`, `tool_calls`, `attributes` (the keys no rule mapped), `resource_attributes`, `events` and `links` |
 | `crucible_sql.spans` | All of the above, plus `compat_dialect`, `source_format`, `model_requested`, `provider`, `prompt_name`, `prompt_version`, span `tags`, `tool_names`, `finish_reasons`, `completion_start_time`, `status_message`, `version`, `sdk_name`, `sdk_version`, `usage_keys` and `usage_values`, and `cost_source` |
 | `crucible_sql.span_payloads` | Span metadata (`metadata_kv`), `trace_metadata` and `model_parameters` |

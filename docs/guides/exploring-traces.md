@@ -63,10 +63,10 @@ a trace with more than 5,000 spans they still cover the whole trace. Below the h
   images, audio, video and files the span references, when the server has object storage
   ([media](media.md#in-the-span-panel)).
 
-The overview of a failed span shows its status and level. The trace views and the span rows of the REST API and the
-MCP server don't show a span's status message or the `service.name` of the service that sent it; the SQL workspace
-has both, as the `status_message` and `service_name` columns of `crucible_sql.spans`
-([SQL workspace](sql-workspace.md)):
+The overview of a failed span shows its status and level. The trace views don't show a span's status message or the
+`service.name` of the service that sent it. The span rows of the REST API and the MCP server carry both:
+`status_message`, its first 1,024 bytes, and `service_name` with `service_version`. The SQL workspace has the whole
+message, up to 8 KiB, in the `status_message` column of `crucible_sql.spans` ([SQL workspace](sql-workspace.md)):
 
 ```sql
 SELECT start_time, service_name, name, status_message
