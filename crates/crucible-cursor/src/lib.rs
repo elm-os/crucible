@@ -22,7 +22,7 @@ mod ring;
 
 pub use payload::{
     Cursor, CursorId, DecodeError, FilterHash, IdList, Kind, MAX_ID_LEN, MAX_PAYLOAD_LEN,
-    PAYLOAD_VERSION, Payload, Position, Route, Sort,
+    PAYLOAD_VERSION, Payload, Position, Route, Sort, SpanListOrder,
 };
 pub use ring::{
     Binding, CursorError, InvalidKid, KeyRing, KeyRingError, KeyState, Kid, MAX_KID_LEN,

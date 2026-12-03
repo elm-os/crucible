@@ -8,7 +8,7 @@ use crucible_plan::{
     trace_page_stats, trace_roots, trace_spans,
 };
 use crucible_recent::RecentSpan;
-use crucible_records::{SpanId, TableId, TraceId};
+use crucible_records::{SpanId, TableId, TraceId, TracePublic};
 
 use crate::context::{Meta, QueryServiceError, ReadContext};
 use crate::facts::{FactTarget, TraceFacts, ingest_tags, resolve_rows, trace_extent, trace_window};
@@ -170,6 +170,7 @@ impl QueryService {
         let facts = facts.map_or_else(TraceFacts::default, |facts| TraceFacts {
             tags: facts.effective_tags(&ingest_tags(&spans)),
             facts,
+            sent_public: None,
         });
         let meta = read.finish(
             read.now,
@@ -185,7 +186,7 @@ impl QueryService {
             span_count,
             ..stats.resolve()
         });
-        Ok(TraceDetail {
+        let mut detail = TraceDetail {
             trace_id,
             span_count,
             paged,
@@ -193,7 +194,15 @@ impl QueryService {
             summary,
             facts,
             meta,
-        })
+        };
+        // The `public` flag the trace was sent with is its head span's.
+        let sent = detail.head().and_then(TraceSpan::trace_public);
+        detail.facts.sent_public = match sent {
+            Some(TracePublic::Public) => Some(true),
+            Some(TracePublic::Private) => Some(false),
+            Some(TracePublic::Unset) | None => None,
+        };
+        Ok(detail)
     }
 }
 

@@ -6,14 +6,17 @@
 
 use crucible_auth::test_support;
 use crucible_plan::{
-    Caller, Filter, Measure, Node, OutputSchema, PlanError, Pred, QueryClass, QueryPlan,
-    RetentionClamp, TRACE_LIST_MAX_LIMIT, TextField, TraceListRequest, USER_SESSIONS_MAX_LIMIT,
-    UserSessionsRequest, effective_window, filtered_trace_list, trace_list, user_sessions,
+    Caller, CmpOp, Direction, Filter, Literal, Measure, Node, OrderedSpanListRequest, OutputSchema,
+    PlanError, Pred, QueryClass, QueryPlan, RetentionClamp, SpanListRequest, SpanOrder,
+    TRACE_LIST_MAX_LIMIT, TextField, TraceListRequest, USER_SESSIONS_MAX_LIMIT,
+    UserSessionsRequest, effective_window, filtered_trace_list, ordered_span_list, span_list,
+    trace_list, user_sessions,
 };
 use crucible_records::{
-    Level, ObservationType, ProjectId, ProjectScope, TableId, TimeWindow, Timestamp, TraceId,
+    Level, ObservationType, ProjectId, ProjectScope, SpanId, TableId, TimeWindow, Timestamp,
+    TraceId,
 };
-use crucible_schema::{RetentionSettings, TraceHeadsCol};
+use crucible_schema::{Column, RetentionSettings, SpanCoreCol, TraceHeadsCol};
 use proptest::prelude::*;
 
 fn scope(n: u8) -> ProjectScope {
@@ -251,6 +254,108 @@ fn the_sessions_of_a_user_come_from_its_trace_heads() {
         );
         assert_eq!(refused, Err(PlanError::Limit));
     }
+}
+
+/// The slowest spans first: a scan of `span_core` ordered by `(duration_us, start_time, span_id)` descending, of
+/// the spans that lasted at least `min_duration_us`, resuming after the duration, start and span id of the last
+/// row. Newest first, the bound narrows the span list and leaves its order and cursor as they are.
+#[test]
+fn the_span_list_ranks_spans_by_duration_under_a_least_duration() {
+    let at = window().to().saturating_add_micros(-60_000_000);
+    let last = (900_000, at, SpanId::from_bytes([7; 8]));
+    let request = |order| OrderedSpanListRequest {
+        filter: Filter::Level(vec![Level::Error]),
+        limit: 50,
+        order,
+        min_duration_us: Some(250_000),
+        cursor: Some(last),
+        as_of: window().to(),
+    };
+    let scan_of = |plan: &QueryPlan| {
+        let Node::Scan(scan) = plan.root() else {
+            panic!("a scan")
+        };
+        scan.clone()
+    };
+    let lasted = Pred::cmp(SpanCoreCol::DurationUs, CmpOp::Ge, 250_000u64);
+    let ranked = ordered_span_list(
+        scope(1),
+        window(),
+        &keep(),
+        Caller::Agent,
+        request(SpanOrder::DurationDesc),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(ranked.class(), QueryClass::Agent);
+    let scan = scan_of(&ranked);
+    assert_eq!(scan.table(), TableId::SpanCore);
+    let order = scan.order().unwrap();
+    let by = [
+        SpanCoreCol::DurationUs,
+        SpanCoreCol::StartTime,
+        SpanCoreCol::SpanId,
+    ];
+    assert_eq!(order.columns(), by.map(Column::column_ref));
+    assert_eq!(order.direction(), Direction::Desc);
+    assert_eq!(
+        scan.cursor().unwrap(),
+        [
+            Literal::from(900_000u64),
+            Literal::from(at),
+            Literal::from(last.2)
+        ]
+    );
+    assert_eq!(scan.limit(), Some(51));
+    let Pred::And(parts) = scan.pred() else {
+        panic!("a conjunction")
+    };
+    assert!(parts.contains(&lasted), "{parts:?}");
+
+    let newest = ordered_span_list(
+        scope(1),
+        window(),
+        &keep(),
+        Caller::Agent,
+        request(SpanOrder::StartDesc),
+    )
+    .unwrap()
+    .unwrap();
+    let scan = scan_of(&newest);
+    let by = [
+        SpanCoreCol::StartMinute,
+        SpanCoreCol::StartTime,
+        SpanCoreCol::SpanId,
+    ];
+    assert_eq!(scan.order().unwrap().columns(), by.map(Column::column_ref));
+    assert_eq!(
+        scan.cursor().unwrap(),
+        [
+            Literal::from(at.floor_minute()),
+            Literal::from(at),
+            Literal::from(last.2)
+        ]
+    );
+    let Pred::And(parts) = scan.pred() else {
+        panic!("a conjunction")
+    };
+    assert!(parts.contains(&lasted), "{parts:?}");
+    // Without a bound, newest first is the span list.
+    let plain = span_list(
+        scope(1),
+        window(),
+        &keep(),
+        Caller::Agent,
+        SpanListRequest {
+            filter: Filter::Level(vec![Level::Error]),
+            limit: 50,
+            cursor: Some((at, last.2)),
+            as_of: window().to(),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!format!("{:?}", scan_of(&plain).pred()).contains("DurationUs"));
 }
 
 fn window_strategy() -> impl Strategy<Value = TimeWindow> {

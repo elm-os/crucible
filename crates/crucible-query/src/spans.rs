@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use crucible_plan::{Row, TraceBounds, Value, child_counts, trace_time_bounds};
 use crucible_recent::{ReadState, RecentSpan, SpanSummary, WalLocator};
-use crucible_records::{CostSource, SpanId, TableId, Timestamp, TraceId, Truncation, truncate_str};
+use crucible_records::{
+    CostSource, SpanId, TableId, Timestamp, TraceId, TracePublic, Truncation, truncate_str,
+};
 use crucible_schema::{Column, SpanCoreCol};
 
 use crate::context::QueryServiceError;
@@ -49,6 +51,16 @@ impl TraceSpan {
     /// The span's release. The recent index does not keep it, so a span that only the index holds has none.
     pub fn release(&self) -> Option<&str> {
         self.text(SpanCoreCol::Release)
+    }
+
+    /// The `public` flag the span was sent with (`crucible.trace.public` or a mapped library's public flag);
+    /// unset when it was sent without one. The recent index does not keep it, so a span that only the index holds
+    /// has none.
+    pub fn trace_public(&self) -> Option<TracePublic> {
+        match self.core_value(SpanCoreCol::TracePublic)? {
+            Value::Enum(value) => TracePublic::from_value(*value),
+            _ => None,
+        }
     }
 
     /// The span's status message, cut to its first 1,024 bytes at a character boundary; empty when the span set
@@ -143,6 +155,15 @@ impl TraceSpan {
         self.cut(SpanCoreCol::OutputTruncation)
     }
 
+    /// How long the span lasted, in microseconds: the stored `duration_us`, or for a span that only the recent
+    /// index holds, its end minus its start, which is how the store's value is computed.
+    pub(crate) fn duration_us(&self) -> u64 {
+        match self.core_value(SpanCoreCol::DurationUs) {
+            Some(Value::UInt(duration)) => *duration,
+            _ => lasted(&self.summary),
+        }
+    }
+
     fn cut(&self, column: SpanCoreCol) -> Option<bool> {
         match self.core_value(column)? {
             Value::Enum(value) => Some(*value == Truncation::CapExceeded.value()),
@@ -165,6 +186,12 @@ impl TraceSpan {
         let at = SpanCoreCol::ALL.iter().position(|c| *c == column)?;
         row.values().get(at)
     }
+}
+
+/// How long a span lasted, in microseconds: its end minus its start, and 0 for a span that ended before it
+/// started, as `duration_us` is stored.
+pub(crate) fn lasted(s: &SpanSummary) -> u64 {
+    u64::try_from(s.end_time.micros().saturating_sub(s.start_time.micros())).unwrap_or(0)
 }
 
 /// The store's merged `trace_stats` row of a trace.

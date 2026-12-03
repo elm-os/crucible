@@ -3,16 +3,18 @@
 //!
 //! Bounds: the decoding proofs cover every input of up to one byte more than the longest payload; the
 //! round-trip proof covers every valid cursor of every kind, ids of every length up to `MAX_ID_LEN` included.
-//! Under Kani `MAX_ID_LEN` is 26 bytes instead of 512, which keeps the longest payload at 104 bytes: with the
-//! real cap the solver needs more than 2 GiB. Every id length takes the same code path; ids up to the real cap
-//! are covered by the property tests and the fuzz target. Comparing slices of those lengths loops at most 105
-//! times, hence the unwind bound of 106; a longer loop fails the proof instead of being cut short. The MAC and
+//! Under Kani `MAX_ID_LEN` is 26 bytes instead of 512, which keeps the longest payload at 109 bytes, a span-list
+//! page in another order: with the real cap the solver needs more than 2 GiB. Every id length takes the same
+//! code path; ids up to the real cap are covered by the property tests and the fuzz target. Comparing slices of
+//! those lengths loops at most 110 times, hence the unwind bound of 111; a longer loop fails the proof instead of
+//! being cut short. The MAC and
 //! base64 layers are covered by property tests and the fuzz target, not here.
 
 use crucible_records::{Lsn, ProjectId, SpanId, TimeWindow, Timestamp, TraceId, WalEpoch};
 
 use crate::payload::{
     Cursor, CursorId, FilterHash, IdList, MAX_ID_LEN, MAX_PAYLOAD_LEN, Position, Sort,
+    SpanListOrder,
 };
 
 fn any_time() -> Timestamp {
@@ -33,7 +35,7 @@ fn any_id() -> CursorId {
 }
 
 fn any_position() -> Position {
-    match kani::any::<u8>() % 7 {
+    match kani::any::<u8>() % 8 {
         0 => Position::TracePage {
             window: any_window(),
             as_of: any_time(),
@@ -65,6 +67,17 @@ fn any_position() -> Position {
             as_of: any_time(),
             last: (any_time(), SpanId::from_bytes(kani::any())),
         },
+        6 => Position::RankedSpanPage {
+            window: any_window(),
+            as_of: any_time(),
+            order: if kani::any() {
+                SpanListOrder::StartDesc
+            } else {
+                SpanListOrder::DurationDesc
+            },
+            min_duration_us: kani::any(),
+            last: (kani::any(), any_time(), SpanId::from_bytes(kani::any())),
+        },
         _ => Position::IdPage {
             list: match kani::any::<u8>() % 3 {
                 0 => IdList::Sessions,
@@ -94,7 +107,7 @@ fn any_cursor() -> Cursor {
 
 /// Decoding any input of up to `MAX_PAYLOAD_LEN + 1` bytes never panics.
 #[kani::proof]
-#[kani::unwind(106)]
+#[kani::unwind(111)]
 fn decode_arbitrary_input_never_panics() {
     let bytes: [u8; MAX_PAYLOAD_LEN + 1] = kani::any();
     let len: usize = kani::any();
@@ -104,7 +117,7 @@ fn decode_arbitrary_input_never_panics() {
 
 /// Encode then decode is the identity for every valid cursor.
 #[kani::proof]
-#[kani::unwind(106)]
+#[kani::unwind(111)]
 fn encode_then_decode_is_identity() {
     let cursor = any_cursor();
     assert_eq!(Cursor::decode(cursor.encode().as_bytes()), Ok(cursor));
@@ -112,7 +125,7 @@ fn encode_then_decode_is_identity() {
 
 /// Whatever decodes re-encodes to the same bytes, so a payload has exactly one encoding.
 #[kani::proof]
-#[kani::unwind(106)]
+#[kani::unwind(111)]
 fn decode_then_encode_is_identity() {
     let bytes: [u8; MAX_PAYLOAD_LEN + 1] = kani::any();
     let len: usize = kani::any();

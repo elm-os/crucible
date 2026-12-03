@@ -3,6 +3,7 @@
 //! module is the seam: the services mint and accept these values and check what a value can check (project,
 //! trace and window), and the API produces them with `from_parts` only after the MAC verified.
 
+use crucible_plan::SpanOrder;
 use crucible_records::{
     Lsn, ProjectId, ProjectScope, SpanId, TimeWindow, Timestamp, TraceId, WalEpoch,
 };
@@ -111,14 +112,20 @@ impl HeadCursor {
     }
 }
 
-/// A cursor of kind `page` for the span list: the sort tuple `(start_time, span_id)` of the last row and the
-/// `as_of` the first page fixed.
+/// The sort tuple of the span list: `(duration_us, start_time, span_id)` of a span. Newest first orders by
+/// `(start_time, span_id)`, and its tuples carry a duration of 0.
+pub type SpanKey = (u64, Timestamp, SpanId);
+
+/// A cursor of kind `page` for the span list: the order and the least duration of the list, the sort tuple of
+/// the last row and the `as_of` the first page fixed.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SpanListCursor {
     project_id: ProjectId,
     window: TimeWindow,
     as_of: Timestamp,
-    last: (Timestamp, SpanId),
+    order: SpanOrder,
+    min_duration_us: Option<u64>,
+    last: SpanKey,
 }
 
 impl SpanListCursor {
@@ -127,27 +134,54 @@ impl SpanListCursor {
         project_id: ProjectId,
         window: TimeWindow,
         as_of: Timestamp,
-        last: (Timestamp, SpanId),
+        (order, min_duration_us): (SpanOrder, Option<u64>),
+        last: SpanKey,
     ) -> Self {
         Self {
             project_id,
             window,
             as_of,
+            order,
+            min_duration_us,
             last,
         }
     }
 
-    /// The parts, for the cursor codec: project, window, `as_of` and the last sort tuple.
-    pub const fn parts(&self) -> (ProjectId, TimeWindow, Timestamp, (Timestamp, SpanId)) {
-        (self.project_id, self.window, self.as_of, self.last)
+    /// The parts, for the cursor codec: project, window, `as_of`, the list's order and least duration, and the
+    /// last sort tuple.
+    pub const fn parts(
+        &self,
+    ) -> (
+        ProjectId,
+        TimeWindow,
+        Timestamp,
+        (SpanOrder, Option<u64>),
+        SpanKey,
+    ) {
+        (
+            self.project_id,
+            self.window,
+            self.as_of,
+            (self.order, self.min_duration_us),
+            self.last,
+        )
     }
 
+    /// The `as_of` and the last sort tuple, when the cursor belongs to a list of this project, window, order and
+    /// least duration.
     pub(crate) fn check(
         &self,
         scope: ProjectScope,
         window: TimeWindow,
-    ) -> Result<(Timestamp, (Timestamp, SpanId)), QueryServiceError> {
-        if (self.project_id, self.window) == (scope.project_id(), window) {
+        list: (SpanOrder, Option<u64>),
+    ) -> Result<(Timestamp, SpanKey), QueryServiceError> {
+        let own = (
+            self.project_id,
+            self.window,
+            self.order,
+            self.min_duration_us,
+        );
+        if own == (scope.project_id(), window, list.0, list.1) {
             Ok((self.as_of, self.last))
         } else {
             Err(QueryServiceError::CursorInvalid)
