@@ -72,7 +72,9 @@ API, which needs a session or an API key.
 
 ### Making a key with fewer scopes
 
-In **Settings**, **API keys**, **Create key** has a **Scopes** box for each scope; `ingest`, `read` and `write` start checked. **Edit scopes**, beside **Revoke**, changes an active key's scopes, and apps that use the key gain or lose them within seconds.
+In **Settings**, **API keys**, **Create key** has a **Scopes** box for each scope; `ingest`, `read` and `write` start
+checked. **Edit scopes**, beside **Revoke**, changes an active key's scopes, and apps that use the key gain or lose them
+within seconds.
 
 From the command line, `--scopes` takes a comma-separated list. An ingest-only key and a read-only key:
 
