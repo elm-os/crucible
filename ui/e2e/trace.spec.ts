@@ -739,7 +739,8 @@ test.describe("trace detail: span overview", () => {
     page,
     api,
   }) => {
-    const spans = changed({ [SEND]: { status_message: "disk quota exceeded\n  at write()" } });
+    const text = `disk quota exceeded writing /var/spool/replies/${TRACE}.json\n  at write()`;
+    const spans = changed({ [SEND]: { status_message: text } });
     api.on(TRACE_PATH, json(traceDetail({ spans })));
     api.on(PAYLOAD_PATH, payload(""));
     await page.goto(traceUrl({ span: SEND }));
@@ -751,10 +752,14 @@ test.describe("trace detail: span overview", () => {
       "Message",
       "Level",
     ]);
-    // The browser keeps the message's line break and indentation.
-    expect(await message.locator("p").first().innerText()).toBe(
-      "disk quota exceeded\n  at write()",
-    );
+    // The browser keeps the message's line break and indentation, and breaks the long path inside the row.
+    expect(await message.locator("p").first().innerText()).toBe(text);
+    expect(
+      await message.evaluate((row) => {
+        const shown = row.querySelector("p")?.getBoundingClientRect();
+        return shown !== undefined && shown.right <= row.getBoundingClientRect().right;
+      }),
+    ).toBe(true);
     await expectAccessible(page, "span overview with a status message");
 
     await message.getByRole("button", { name: "Open the Events tab" }).click();

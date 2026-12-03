@@ -189,7 +189,7 @@ function SpanOverview({
       {message || (message === "" && failed) ? (
         <Field label="Message">
           <div className="flex flex-col items-start gap-1.5">
-            <p className={message ? "break-words whitespace-pre-wrap" : "text-ink-soft"}>
+            <p className={message ? "w-full break-words whitespace-pre-wrap" : "text-ink-soft"}>
               {message || "The span set no status message."}
             </p>
             {failed ? (
