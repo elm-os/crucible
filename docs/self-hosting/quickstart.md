@@ -86,15 +86,14 @@ Open **Settings** and then **API keys** (<http://127.0.0.1:8080/settings/api-key
 project chosen in the header, `Default` at first. To use another project, choose **New project** beside the Settings
 tabs (owners and admins have it), give it a name, and the page moves to that project's API keys.
 
-Choose **Create key** and copy the secret key, `csk_...`, from the dialog. It is shown once: Crucible keeps only a
-hash of it. A key made there has the scopes `ingest`, `read` and `write`, so it can send traces, read the project's
-data and write feedback, tags and comments.
-
-A key that may do less, such as one for an exporter that only sends traces (`ingest`) or for an agent that only
-reads (`read`), is made through the API or from the command line. Through the API, a project admin who is signed in
-sends `POST /api/v1/projects/{project_id}/api-keys` with a body such as `{"note": "exporter", "scopes": ["ingest"]}`
-([API](../api/README.md#authentication) shows how to sign in and send the CSRF token).
-[Security](security.md#api-keys-and-roles) lists what each scope allows.
+Choose **Create key**, choose its scopes, and copy the secret key, `csk_...`, from the dialog. It is shown once:
+Crucible keeps only a hash of it. `ingest`, `read` and `write` start checked, so the key can send traces, read the
+project's data and write feedback, tags and comments. Leave only **Ingest** checked for an exporter that only sends
+traces, or only **Read** for an agent that only reads; **Edit scopes** changes an active key's scopes later.
+[Security](security.md#api-keys-and-roles) lists what each scope allows. Through the API, a project admin who is
+signed in sends `POST /api/v1/projects/{project_id}/api-keys` with a body such as
+`{"note": "exporter", "scopes": ["ingest"]}` ([API](../api/README.md#authentication) shows how to sign in and send
+the CSRF token).
 
 From the command line, `crucible admin create-key` makes a key and prints `project_id`, `public_key` and `secret_key`.
 `--scopes` takes a comma-separated list from `ingest`, `read`, `write`, `delete` and `sql`, by default
