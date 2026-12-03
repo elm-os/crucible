@@ -26,13 +26,19 @@ a wider screen than a phone's; on a narrow screen they are read-only.
 
 ## Project members
 
-A project admin adds someone in the organization to a project through the API, with a project role: `admin`,
-`member` or `viewer`. With **Only projects they're added to**, that is how members and viewers reach a project.
-With **Every project**, a membership can raise someone's role on one project, so that an organization member added
-as `admin` is a project admin there; it never lowers a role.
+A project admin adds someone in the organization to a project, with a project role: `admin`, `member` or `viewer`.
+With **Only projects they're added to**, that is how members and viewers reach a project. With **Every project**, a
+membership can raise someone's role on one project, so that an organization member added as `admin` is a project
+admin there; it never lowers a role.
 
-Sign in, with `CRUCIBLE_URL` set to the address you open the UI at (`server.public_url` when it is set), then list
-the organization's members to find the person's `user_id`:
+In the UI, **Settings**, **Project**, **Members** lists the project's members. **Add member** picks someone in the
+organization who is not on the project and is not an owner or admin, with a role (Member by default); each row's
+role menu changes it, and **Remove** takes someone off the project. **Invite member** in **Settings**, **Members**
+can name a **Project** and a **Project role**, which the person gets when they accept; an admin invitation names no
+project, because admins are admins of every project.
+
+Through the API, sign in, with `CRUCIBLE_URL` set to the address you open the UI at (`server.public_url` when it is
+set), then list the organization's members to find the person's `user_id`:
 
 ```sh
 CRUCIBLE_URL=http://127.0.0.1:8080

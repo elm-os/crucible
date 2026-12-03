@@ -29,6 +29,10 @@ admins create API keys, and organization owners and admins invite people. On a s
 key step says the keys come from the keys file, and the invite step says how to turn on sign-in and members. When a
 step's read fails, or the data comes back incomplete, the step says **Couldn't check**, with **Check again**.
 
+Someone in no project sees a **Projects** card in place of the tiles and charts. In an organization with no projects,
+owners and admins create one there with **New project**; anyone else is told to ask an organization owner or admin to
+add them to one.
+
 ## Traces
 
 **Traces** lists the traces whose head span (the root, or the earliest span while the root has not arrived)
@@ -63,10 +67,10 @@ a trace with more than 5,000 spans they still cover the whole trace. Below the h
   images, audio, video and files the span references, when the server has object storage
   ([media](media.md#in-the-span-panel)).
 
-The overview of a failed span shows its status and level. The trace views and the span rows of the REST API and the
-MCP server don't show a span's status message or the `service.name` of the service that sent it; the SQL workspace
-has both, as the `status_message` and `service_name` columns of `crucible_sql.spans`
-([SQL workspace](sql-workspace.md)):
+The overview of a failed span shows its status and level. The trace views don't show a span's status message or the
+`service.name` of the service that sent it. The span rows of the REST API and the MCP server carry both:
+`status_message`, its first 1,024 bytes, and `service_name` with `service_version`. The SQL workspace has the whole
+message, up to 8 KiB, in the `status_message` column of `crucible_sql.spans` ([SQL workspace](sql-workspace.md)):
 
 ```sql
 SELECT start_time, service_name, name, status_message
