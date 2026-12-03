@@ -2,7 +2,7 @@
 
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Button } from "@ui-sdk/react/button";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import type { MetricsResponse } from "@/api/generated/MetricsResponse";
 import type { OrgRole } from "@/api/generated/OrgRole";
 import { EmptyState } from "@/components/empty-state";
@@ -32,9 +32,10 @@ const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFracti
 // Home reads one project's data: a session in no project is told what to do instead, and asks for nothing.
 export function HomeOverview() {
   const auth = useAuth();
-  if (auth.mode === "session" && auth.session.projects.length === 0) {
-    return <NoProject role={auth.session.org.role} />;
-  }
+  // Read once: New project here gives the session a project and then opens its API keys page, so Home
+  // never swaps to that project's tiles, or asks for its numbers, on the way there.
+  const [noProject] = useState(() => auth.mode === "session" && auth.session.projects.length === 0);
+  if (noProject && auth.mode === "session") return <NoProject role={auth.session.org.role} />;
   return <ProjectOverview />;
 }
 

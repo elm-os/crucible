@@ -283,6 +283,21 @@ describe("members", () => {
     });
   });
 
+  test("with no projects in the session the invitation offers no project", async () => {
+    setAuth({ mode: "session", session: sessionInfo({ csrf_token: "csrf-5", projects: [] }) });
+    serve({
+      "GET /api/v1/org/members": json(MEMBERS),
+      "GET /api/v1/org/invitations": json({ data: [] }),
+    });
+    renderPage(<MembersSettings />);
+    expect(await screen.findByText("No invitations yet.")).toBeTruthy();
+    await run([{ ref: "Invite member", action: "press" }]);
+    expect(await screen.findByRole("dialog", { name: "Invite a member" })).toBeTruthy();
+    expect(snapshotOf("Email")).toBeTruthy();
+    expect(snapshotOf("Project")).toBeUndefined();
+    expect(snapshotOf("Project role")).toBeUndefined();
+  });
+
   test("an admin's invitation names no project: the picker turns off and says why", async () => {
     signIn("owner");
     serve({

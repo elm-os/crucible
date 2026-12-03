@@ -550,6 +550,19 @@ describe("project members", () => {
     );
   });
 
+  test("add: nobody chosen is refused before sending, and the picker says to choose someone", async () => {
+    signIn();
+    serveMembers([GRACE]);
+    renderPage();
+    await within(membersRegion()).findByRole("cell", { name: "Grace Hopper" });
+    await run([{ ref: "Add member", action: "press" }]);
+    const dialog = await screen.findByRole("dialog", { name: "Add a member to Checkout" });
+    await waitFor(() => expect(choices("Person")).toContain(BARBARA));
+    await run([{ ref: "Add member", action: "press" }]);
+    expect(await within(dialog).findByText("Choose who to add.")).toBeTruthy();
+    expect(requests(`POST ${MEMBERS}`)).toHaveLength(0);
+  });
+
   test("add: the chosen role is sent", async () => {
     signIn();
     serveMembers([GRACE]);

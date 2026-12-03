@@ -232,6 +232,18 @@ describe("home without a project", () => {
     },
   );
 
+  test("a project created from here leaves Home as it is on the way to its API keys page", async () => {
+    signIn({ projects: [] });
+    renderHome();
+    expect(screen.getByText("This organization has no projects.")).toBeTruthy();
+    // What New project does once the project exists: the session lists it, then the page moves on.
+    await act(async () => setAuth({ mode: "session", session: sessionInfo() }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.getByText("This organization has no projects.")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Traces" })).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   test("owners and admins get New project right there; members and viewers don't", () => {
     signIn({ projects: [] });
     const { unmount } = renderHome();
