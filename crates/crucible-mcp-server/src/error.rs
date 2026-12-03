@@ -64,6 +64,14 @@ impl ToolError {
         )])
     }
 
+    /// The same error with another detail, for a tool that can say better what to change.
+    pub(crate) fn with_detail(self, detail: &str) -> Self {
+        Self {
+            detail: detail.to_owned(),
+            ..self
+        }
+    }
+
     pub(crate) fn with_limit(self, name: &str, value: u32) -> Self {
         Self {
             limit: Some(ProblemLimit {

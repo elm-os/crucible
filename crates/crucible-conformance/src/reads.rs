@@ -8,15 +8,16 @@ use crucible_auth::test_support::scope;
 use crucible_env::QueryError;
 use crucible_plan::test_support::query_plan;
 use crucible_plan::{
-    AggOutput, Aggregate, Caller, CmpOp, Direction, FieldRange, Fill, Having, Literal, Measure,
-    Node, PointLookup, Pred, QueryClass, QueryPlan, RetentionClamp, Row, Scan, SemiJoin, Step,
-    TextSearch, TimeSeries, TokenMode, TraceBounds, TraceListRequest, Value, child_counts,
-    data_bounds, span_children, spans_of_parents, trace_list, trace_page_stats, trace_roots,
+    AggOutput, Aggregate, Caller, CmpOp, Direction, FieldRange, Fill, Filter, Having, Literal,
+    Measure, Node, OrderedSpanListRequest, PointLookup, Pred, QueryClass, QueryPlan,
+    RetentionClamp, Row, Scan, SemiJoin, SpanOrder, Step, TextSearch, TimeSeries, TokenMode,
+    TraceBounds, TraceListRequest, Value, child_counts, data_bounds, ordered_span_list,
+    span_children, spans_of_parents, trace_list, trace_page_stats, trace_root_starts, trace_roots,
     trace_spans, trace_time_bounds,
 };
 use crucible_records::{
-    CivilDate, McpSide, ProjectId, ProjectScope, SpanId, TableId, TimeWindow, Timestamp, TraceId,
-    Uuid, WalEpoch,
+    CivilDate, HeadKind, McpSide, ProjectId, ProjectScope, SpanId, TableId, TimeWindow, Timestamp,
+    TraceId, Uuid, WalEpoch,
 };
 use crucible_schema::{
     Column, ColumnRef, FactTagsCol, McpDeploysCol, McpToolInventoryCol, RetentionSettings,
@@ -33,6 +34,8 @@ const HOUR: i64 = 3_600_000_000;
 /// A string with every character the parameter text form escapes, and a few it must leave alone.
 const AWKWARD: &str =
     "tab\there, back\\slash, quote', line\nfeed, \r, nul\0, {p0:String}, ? and \u{e9}";
+/// How long each of the six spans of the fixture's trace lasted, in microseconds: three tie at the longest.
+const DURATIONS_US: [u64; 6] = [500, 900, 900, 100, 900, 300];
 
 fn at(micros: i64) -> Timestamp {
     T0.saturating_add_micros(micros)
@@ -120,6 +123,7 @@ async fn load(ctx: &Ctx) -> Result<Fixture> {
         .each("status_message", |row| {
             text(if row == 5 { AWKWARD } else { "" })
         })
+        .each("duration_us", |row| Value::UInt(DURATIONS_US[row]))
         .all("environment", text("prod"));
     insert(spans, T0).await?;
 
@@ -142,6 +146,26 @@ async fn load(ctx: &Ctx) -> Result<Fixture> {
         .each("name", |row| text(&format!("Trace {row}")))
         .all("wal_epoch", uuid(epoch.uuid()));
     insert(heads, T0).await?;
+
+    // Trace 3: a provisional head, then three spans without a parent, all received after the instant the trace
+    // list reads below are as of, and a fourth that started first and arrived last.
+    let parentless = [
+        (50_000, 20_000_000, HeadKind::Provisional),
+        (500_000, 20_000_000, HeadKind::Root),
+        (1_500_000, 20_000_000, HeadKind::Root),
+        (2_500_000, 21_000_000, HeadKind::Root),
+        (100_000, 30_000_000, HeadKind::Root),
+    ];
+    let roots = Rows::new(TableId::TraceHeads, parentless.len())
+        .all("project_id", uuid(project.uuid()))
+        .each("start_time", |row| Value::Time(at(parentless[row].0)))
+        .each("received_at", |row| Value::Time(at(parentless[row].1)))
+        .each("head_kind", |row| Value::Enum(parentless[row].2.value()))
+        .all("trace_id", trace_bytes(3))
+        .all("trace_hash", Value::UInt(u64::from(trace(3).trace_hash())))
+        .each("span_id", |row| id8(SALT, 10 + row))
+        .all("wal_epoch", uuid(epoch.uuid()));
+    insert(roots, T0).await?;
 
     // Two partial rows of one trace in two blocks, so the read merges them.
     let day = Value::Date(T0.date());
@@ -313,6 +337,45 @@ async fn endpoint_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
         &text(AWKWARD),
     )?;
 
+    // The span list the slowest first, ties newest first, of the spans that lasted at least 300 µs: a page of
+    // two (and the row that says another exists), then the page after the second, which falls inside the tie.
+    let slowest = |cursor| {
+        let request = OrderedSpanListRequest {
+            filter: Filter::all(),
+            limit: 2,
+            order: SpanOrder::DurationDesc,
+            min_duration_us: Some(300),
+            cursor,
+            as_of: at(10_000_000),
+        };
+        live(ordered_span_list(
+            scope,
+            window,
+            &clamp(),
+            session,
+            request,
+        )?)
+    };
+    let span_at = SpanCoreCol::ALL
+        .iter()
+        .position(|c| *c == SpanCoreCol::SpanId)
+        .context("span_id is a column")?;
+    let spans_of =
+        |rows: &[Row]| -> Vec<Value> { rows.iter().map(|r| r.values()[span_at].clone()).collect() };
+    let first = rows(ctx, slowest(None)?).await?;
+    same(
+        "the slowest spans first",
+        &spans_of(&first),
+        &vec![id8(SALT, 4), id8(SALT, 2), id8(SALT, 1)],
+    )?;
+    let after = Some((DURATIONS_US[2], at(2_000), span_id(2)));
+    let next = rows(ctx, slowest(after)?).await?;
+    same(
+        "the slowest spans after a page boundary inside a tie",
+        &spans_of(&next),
+        &vec![id8(SALT, 1), id8(SALT, 0), id8(SALT, 5)],
+    )?;
+
     let trace_of = |rows: &[Row]| -> Vec<Value> {
         let at = TraceHeadsCol::ALL
             .iter()
@@ -355,6 +418,33 @@ async fn endpoint_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
         &trace_of(&tail),
         &vec![trace_bytes(2)],
     )?;
+
+    // The earliest root head of each trace of a page, among the heads that arrived by the page's `as_of`: the
+    // root of trace 0, the earliest of trace 3's spans without a parent (its provisional head does not count),
+    // then the one that arrived last; an unknown trace has no row.
+    let root_starts = |as_of: Timestamp| {
+        let traces = [trace(0), trace(3), trace(9)];
+        live(trace_root_starts(
+            scope,
+            window,
+            &clamp(),
+            session,
+            &traces,
+            as_of,
+        )?)
+    };
+    for (as_of, trace_3) in [(at(25_000_000), at(500_000)), (at(40_000_000), at(100_000))] {
+        let mut starts = values(&rows(ctx, root_starts(as_of)?).await?);
+        starts.sort_by_key(|row| format!("{row:?}"));
+        same(
+            "the earliest root head of each trace",
+            &starts,
+            &vec![
+                vec![trace_bytes(0), Value::Time(T0)],
+                vec![trace_bytes(3), Value::Time(trace_3)],
+            ],
+        )?;
+    }
 
     let bounds = TraceBounds {
         trace_id: trace(0),
@@ -482,7 +572,7 @@ async fn endpoint_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
         &rows(ctx, live(empty.mcp)?).await?.len(),
         &0,
     )?;
-    Ok(18)
+    Ok(22)
 }
 
 async fn node_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
@@ -1033,8 +1123,9 @@ pub(crate) async fn reads(ctx: &Ctx) -> Result<String> {
         .await
         .context("statement shapes over merged model parts")?;
     Ok(format!(
-        "{endpoints} reads of the endpoint builders (trace bounds, trace spans, trace list, span children, \
-         data bounds), {nodes} reads over every node kind and predicate form and {shapes} reads over every \
+        "{endpoints} reads of the endpoint builders (trace bounds, trace spans, the span list the slowest first, \
+         trace list, the earliest root heads of a page's traces, span children, data bounds), {nodes} reads over \
+         every node kind and predicate form and {shapes} reads over every \
          rollup table and time-series step and {m2} reads of the milestone 2 builders (session and user lists and \
          details, user session counts, the sessions of a user, the span list under every filter field, the trace \
          list under conditions on its spans, search with snippets, the \

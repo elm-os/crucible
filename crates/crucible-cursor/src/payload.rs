@@ -20,12 +20,15 @@
 //! | page, span children | `trace_id`, parent `span_id`, then the last child's `start_time` and `span_id` | 92 |
 //! | page, search | window `from` and `to`, `as_of`, then the last hit's `start_minute`, `trace_hash` (`u32`) and `span_id` | 96 |
 //! | page, span list or MCP operations | window `from` and `to`, `as_of`, then the last row's `start_time` and `span_id` | 92 |
+//! | page, span list in another order or with a least duration | window `from` and `to`, `as_of`, the order (1 newest first, 2 the slowest first), the least duration in microseconds (`u64`, 0 for none), then the last row's `duration_us` (`u64`), `start_time` and `span_id` | 109 |
 //! | page, session list, user list or a user's sessions | window `from` and `to`, the last row's `last_seen`, then its id: length (`u16`) and bytes | 78 to 590 |
 //!
-//! Decoding accepts exactly what encoding produces: another version, an unknown code, a head of any list but
-//! the trace list, a window that is not `from < to`, an id longer than [`MAX_ID_LEN`], or a length other than
-//! the layout's is an error. Values the layout cannot check (the hash, the times, the id's bytes) are carried
-//! as they are; the MAC is what vouches for them.
+//! A page of the span list newest first with no least duration keeps the 92-byte layout it had before the list
+//! took an order, so a cursor issued before then still opens; the two layouts of a span-list page differ in
+//! length. Decoding accepts exactly what encoding produces: another version, an unknown code, a head of any list
+//! but the trace list, a window that is not `from < to`, an id longer than [`MAX_ID_LEN`], or a length other than
+//! the layout's is an error. Values the layout cannot check (the hash, the times, the id's bytes) are carried as
+//! they are; the MAC is what vouches for them.
 
 use crucible_records::{Lsn, ProjectId, SpanId, TimeWindow, Timestamp, TraceId, WalEpoch};
 use sha2::{Digest as _, Sha256};
@@ -40,18 +43,21 @@ pub const PAYLOAD_VERSION: u8 = 1;
 /// (contract 3.1).
 #[cfg(not(kani))]
 pub const MAX_ID_LEN: usize = 512;
-/// Under Kani the cap is the one that makes the longest id page as long as a trace page, so the proofs keep the
-/// bounds they had before ids existed; every id length takes the same code path, and the property tests and
-/// the fuzz target cover ids up to the real cap.
+/// Under Kani the cap keeps the longest id page (104 bytes) within the longest layout of fixed length, so the
+/// proofs keep small bounds; every id length takes the same code path, and the property tests and the fuzz
+/// target cover ids up to the real cap.
 #[cfg(kani)]
 pub const MAX_ID_LEN: usize = 26;
 
-/// The longest payload: a page of a list keyed by a text id with an id of [`MAX_ID_LEN`] bytes, or a trace
-/// page (104 bytes) when that is longer.
-pub const MAX_PAYLOAD_LEN: usize = if 78 + MAX_ID_LEN > 104 {
+/// The longest layout of fixed length: a page of the span list in another order or with a least duration.
+const RANKED_SPAN_PAGE_LEN: usize = 109;
+
+/// The longest payload: a page of a list keyed by a text id with an id of [`MAX_ID_LEN`] bytes, or a span-list
+/// page in another order (109 bytes) when that is longer.
+pub const MAX_PAYLOAD_LEN: usize = if 78 + MAX_ID_LEN > RANKED_SPAN_PAGE_LEN {
     78 + MAX_ID_LEN
 } else {
-    104
+    RANKED_SPAN_PAGE_LEN
 };
 
 /// The kind of a cursor (contract 12.4).
@@ -218,6 +224,32 @@ impl Sort {
     }
 }
 
+/// The order of a page of the span list. Codes are stored in cursors, so new orders append.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SpanListOrder {
+    /// Newest first, by `(start_time, span_id)`.
+    StartDesc,
+    /// The slowest first, by `(duration_us, start_time, span_id)`.
+    DurationDesc,
+}
+
+impl SpanListOrder {
+    const fn code(self) -> u8 {
+        match self {
+            Self::StartDesc => 1,
+            Self::DurationDesc => 2,
+        }
+    }
+
+    const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::StartDesc),
+            2 => Some(Self::DurationDesc),
+            _ => None,
+        }
+    }
+}
+
 /// The filter hash of contract 12.4: the first 16 bytes of SHA-256 over the canonical form of a request's
 /// filters. Each route defines its canonical form.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -289,7 +321,7 @@ pub enum Position {
         /// The key `(start_minute, trace_hash, span_id)` of the last hit.
         last: (Timestamp, u32, SpanId),
     },
-    /// The next page of the span list.
+    /// The next page of the span list, newest first and with no least duration.
     SpanPage {
         /// The window of the list.
         window: TimeWindow,
@@ -297,6 +329,19 @@ pub enum Position {
         as_of: Timestamp,
         /// The sort tuple `(start_time, span_id)` of the last row.
         last: (Timestamp, SpanId),
+    },
+    /// The next page of the span list in another order, or with a least duration.
+    RankedSpanPage {
+        /// The window of the list.
+        window: TimeWindow,
+        /// Fixed by the first page; later pages read only rows that arrived by then.
+        as_of: Timestamp,
+        /// The order of the list.
+        order: SpanListOrder,
+        /// The least duration of the list's spans in microseconds; 0 keeps every span.
+        min_duration_us: u64,
+        /// The last row's `(duration_us, start_time, span_id)`, of which newest first reads the last two.
+        last: (u64, Timestamp, SpanId),
     },
     /// The next page of the MCP operation list.
     McpOperationPage {
@@ -326,6 +371,7 @@ impl Position {
             | Self::ChildPage { .. }
             | Self::SearchPage { .. }
             | Self::SpanPage { .. }
+            | Self::RankedSpanPage { .. }
             | Self::McpOperationPage { .. }
             | Self::IdPage { .. } => Kind::Page,
             Self::TraceHead { .. } => Kind::Head,
@@ -338,7 +384,7 @@ impl Position {
             Self::TracePage { .. } | Self::TraceHead { .. } => Route::TraceList,
             Self::ChildPage { .. } => Route::SpanChildren,
             Self::SearchPage { .. } => Route::Search,
-            Self::SpanPage { .. } => Route::SpanList,
+            Self::SpanPage { .. } | Self::RankedSpanPage { .. } => Route::SpanList,
             Self::McpOperationPage { .. } => Route::McpOperations,
             Self::IdPage { list, .. } => list.route(),
         }
@@ -351,6 +397,7 @@ impl Position {
             | Self::TraceHead { window, .. }
             | Self::SearchPage { window, .. }
             | Self::SpanPage { window, .. }
+            | Self::RankedSpanPage { window, .. }
             | Self::McpOperationPage { window, .. }
             | Self::IdPage { window, .. } => Some(*window),
             Self::ChildPage { .. } => None,
@@ -495,6 +542,21 @@ impl Cursor {
                 w.time(start);
                 w.put(span.as_bytes());
             }
+            Position::RankedSpanPage {
+                window,
+                as_of,
+                order,
+                min_duration_us,
+                last: (duration_us, start, span),
+            } => {
+                w.window(window);
+                w.time(as_of);
+                w.put(&[order.code()]);
+                w.put(&min_duration_us.to_be_bytes());
+                w.put(&duration_us.to_be_bytes());
+                w.time(start);
+                w.put(span.as_bytes());
+            }
             Position::IdPage {
                 window,
                 last: (last_seen, id),
@@ -556,11 +618,7 @@ impl Cursor {
                     SpanId::from_bytes(r.array()?),
                 ),
             },
-            (Kind::Page, Route::SpanList) => Position::SpanPage {
-                window: r.window()?,
-                as_of: r.time()?,
-                last: (r.time()?, SpanId::from_bytes(r.array()?)),
-            },
+            (Kind::Page, Route::SpanList) => r.span_page()?,
             (Kind::Page, Route::SessionList) => r.id_page(IdList::Sessions)?,
             (Kind::Page, Route::UserList) => r.id_page(IdList::Users)?,
             (Kind::Page, Route::UserSessions) => r.id_page(IdList::UserSessions)?,
@@ -651,6 +709,31 @@ impl Reader<'_> {
 
     fn window(&mut self) -> Result<TimeWindow, DecodeError> {
         TimeWindow::new(self.time()?, self.time()?).map_err(|_| DecodeError::Value)
+    }
+
+    /// A page of the span list, whose two layouts differ in length after `as_of`: 16 bytes newest first with no
+    /// least duration, 33 bytes for any other list.
+    fn span_page(&mut self) -> Result<Position, DecodeError> {
+        let (window, as_of) = (self.window()?, self.time()?);
+        match self.0.len() {
+            16 => Ok(Position::SpanPage {
+                window,
+                as_of,
+                last: (self.time()?, SpanId::from_bytes(self.array()?)),
+            }),
+            33 => Ok(Position::RankedSpanPage {
+                window,
+                as_of,
+                order: SpanListOrder::from_code(self.u8()?).ok_or(DecodeError::Value)?,
+                min_duration_us: u64::from_be_bytes(self.array()?),
+                last: (
+                    u64::from_be_bytes(self.array()?),
+                    self.time()?,
+                    SpanId::from_bytes(self.array()?),
+                ),
+            }),
+            _ => Err(DecodeError::Length),
+        }
     }
 
     fn id_page(&mut self, list: IdList) -> Result<Position, DecodeError> {

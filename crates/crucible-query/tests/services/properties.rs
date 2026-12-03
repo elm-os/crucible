@@ -62,18 +62,19 @@ fn at(ms: i64) -> Timestamp {
 struct TraceShape {
     /// A span that is not a root and arrives first, at this offset.
     provisional: Option<(i64, Place)>,
-    /// The root span, at this offset.
-    root: Option<(i64, Place)>,
+    /// The spans without a parent, each a root head, at these offsets.
+    roots: Vec<(i64, Place)>,
 }
 
 fn trace_shape() -> impl Strategy<Value = TraceShape> {
     // Few distinct start times, so that heads tie on `start_time`.
     let head = || (0i64..6, place());
+    let roots = || prop::collection::vec(head(), 1..=3);
     prop_oneof![
-        1 => head().prop_map(|root| TraceShape { provisional: None, root: Some(root) }),
-        1 => head().prop_map(|p| TraceShape { provisional: Some(p), root: None }),
+        1 => roots().prop_map(|roots| TraceShape { provisional: None, roots }),
+        1 => head().prop_map(|p| TraceShape { provisional: Some(p), roots: Vec::new() }),
         // Weighted up: a provisional head that a root hides is the row the list over-reads for.
-        4 => (head(), head()).prop_map(|(p, root)| TraceShape { provisional: Some(p), root: Some(root) }),
+        4 => (head(), roots()).prop_map(|(p, roots)| TraceShape { provisional: Some(p), roots }),
     ]
 }
 
@@ -82,7 +83,7 @@ proptest! {
 
     /// Paging the trace list with any page size returns exactly the visible heads, newest first, once each:
     /// the list of an oracle that sorts a vector. Heads come from the store, the index or both; hidden
-    /// provisional heads are dense; start times tie.
+    /// provisional heads are dense; a trace may have several roots; start times tie.
     #[test]
     fn trace_list_pages_equal_the_sorted_oracle(
         shapes in prop::collection::vec(trace_shape(), 0..40),
@@ -99,19 +100,20 @@ proptest! {
                 };
                 spans.push((place, entry));
             }
-            if let Some((offset, place)) = shape.root {
+            for (k, (offset, place)) in shape.roots.iter().copied().enumerate() {
                 // A root never arrives before the provisional head of its trace.
                 let place = match (shape.provisional, place) {
                     (Some((_, Place::Index)), _) => Place::Index,
                     (Some((_, Place::Both)), Place::Store) => Place::Both,
                     (_, place) => place,
                 };
-                spans.push((place, span(n, n * 10, 0, at(offset))));
+                spans.push((place, span(n, n * 10 + 2 + k as u64, 0, at(offset))));
             }
-            // The rule of contract 3.9, on the generated shape: a root head is shown; a provisional head only
-            // when the trace has no root.
-            let shown = match (shape.root, shape.provisional) {
-                (Some((offset, _)), _) => (offset, HeadKind::Root),
+            // The rule of contract 3.9, on the generated shape: a trace's earliest root head is shown; a
+            // provisional head only when the trace has no root.
+            let earliest = shape.roots.iter().map(|(offset, _)| *offset).min();
+            let shown = match (earliest, shape.provisional) {
+                (Some(offset), _) => (offset, HeadKind::Root),
                 (None, Some((offset, _))) => (offset, HeadKind::Provisional),
                 (None, None) => unreachable!("a trace has a head"),
             };

@@ -1,0 +1,11 @@
+---
+source: crates/crucible-store-clickhouse/tests/render.rs
+expression: rendered(&plan)
+---
+SELECT trace_id, min(start_time) AS m0 FROM crucible.trace_heads WHERE project_id = {p0:UUID} AND start_time >= {p1:DateTime64(6, 'UTC')} AND start_time < {p2:DateTime64(6, 'UTC')} AND (head_kind = {p3:String} AND trace_id IN {p4:Array(FixedString(16))} AND received_at <= {p5:DateTime64(6, 'UTC')}) GROUP BY trace_id
+p0: UUID = "0193a1b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b"
+p1: DateTime64(6, 'UTC') = "1794907800.000000"
+p2: DateTime64(6, 'UTC') = "1794911400.000001"
+p3: String = "root"
+p4: Array(FixedString(16)) = "['\\xa1\\xa1\\xa1\\xa1\\xa1\\xa1\\xa1\\xa1\\xa1\\xa1\\xa1\\xa1\\xa1\\xa1\\xa1\\xa1','\\xa2\\xa2\\xa2\\xa2\\xa2\\xa2\\xa2\\xa2\\xa2\\xa2\\xa2\\xa2\\xa2\\xa2\\xa2\\xa2']"
+p5: DateTime64(6, 'UTC') = "1794907860.000000"

@@ -84,7 +84,9 @@ impl QueryService {
         let truncated = chunk.len() >= (scan_limit * TRACE_LIST_OVER_READ) as usize;
         chunk.extend(recent.heads.drain(..));
         let mut data = Vec::new();
-        read.visible(newest_first(chunk), &mut data).await?;
+        let (as_of, merged) = (read.now, query.filter.is_all());
+        read.visible(newest_first(chunk), query.window, as_of, merged, &mut data)
+            .await?;
 
         let new_count = (data.len() as u64).min(u64::from(NEW_COUNT_MAX)) as u32;
         let has_more = truncated || data.len() > limit as usize;

@@ -3,18 +3,22 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crucible_plan::{Filter, TextField, Value};
+use crucible_plan::{Filter, Node, QueryPlan, TextField, Value};
 use crucible_query::{
-    Consistency, HeadCursor, MinuteRange, PageCursor, PartialReason, QueryServiceError,
-    TraceListItem, TraceListPage, TraceListQuery, TraceTail, TraceTailQuery,
+    Consistency, HeadCursor, Hidden, HiddenSelector, HiddenSource, MinuteRange, PageCursor,
+    PartialReason, QueryServiceError, TraceListItem, TraceListPage, TraceListQuery, TraceTail,
+    TraceTailQuery,
 };
 use crucible_recent::SpanEntry;
 use crucible_records::{
-    FactTargetKind, HeadKind, Lsn, TableId, TagOp, TimeWindow, Timestamp, TraceId, Uuid, WalEpoch,
+    FactTargetKind, HeadKind, Lsn, ProjectId, SpanId, TableId, TagOp, TimeWindow, Timestamp,
+    TraceId, Uuid, WalEpoch,
 };
 
 use crate::store::stored_row;
-use crate::world::{DAY, EPOCH, NOW, World, ctx, project, run, span, tagged_head_row, trace};
+use crate::world::{
+    DAY, EPOCH, NOW, World, ctx, project, run, span, span_id, tagged_head_row, trace,
+};
 
 const MS: i64 = 1_000;
 
@@ -269,6 +273,229 @@ fn a_provisional_head_is_shown_only_while_its_trace_has_no_root() {
     let listed = page(&world, 10, None);
     assert_eq!(traces(&listed.data), [trace(2), trace(1)]);
     assert!(listed.data.iter().all(|item| !item.recent));
+}
+
+/// Trace T: three spans without a parent, a, b and c.
+const T: u64 = 7;
+/// Trace U: one root.
+const U: u64 = 8;
+
+/// The parentless spans a, b and c of trace T, starting at t1 < t2 < t3, and the root of trace U, which starts
+/// between t2 and t3.
+fn parentless() -> [SpanEntry; 4] {
+    [
+        span(T, 71, 0, at(-40)),
+        span(T, 72, 0, at(-30)),
+        span(T, 73, 0, at(-10)),
+        span(U, 81, 0, at(-20)),
+    ]
+}
+
+/// The head of each listed trace: its trace, span and start.
+fn heads(items: &[TraceListItem]) -> Vec<(TraceId, SpanId, Timestamp)> {
+    items
+        .iter()
+        .map(|item| (item.head.trace_id, item.head.span_id, item.head.start_time))
+        .collect()
+}
+
+/// U, then T headed by a: what the list shows of [`parentless`].
+fn u_then_t_headed_by(id: u64, start: Timestamp) -> Vec<(TraceId, SpanId, Timestamp)> {
+    vec![
+        (trace(U), span_id(81), at(-20)),
+        (trace(T), span_id(id), start),
+    ]
+}
+
+/// Pages through the list `limit` traces at a time, at most `pages` pages, from `cursor`.
+fn paged(
+    world: &World,
+    limit: u32,
+    pages: usize,
+    mut cursor: Option<PageCursor>,
+) -> Vec<(TraceId, SpanId, Timestamp)> {
+    let mut seen = Vec::new();
+    for _ in 0..pages {
+        let one = page(world, limit, cursor);
+        seen.extend(heads(&one.data));
+        cursor = one.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    seen
+}
+
+/// A trace whose spans include several without a parent is one row, headed by the earliest of them as the trace
+/// page heads it: from the store, paged one trace at a time with no trace twice.
+#[test]
+fn a_trace_with_several_parentless_spans_is_one_row_headed_by_the_earliest() {
+    let mut world = World::new(100);
+    world.ack(parentless().to_vec());
+    world.settle();
+    let listed = page(&world, 50, None);
+    assert_eq!(heads(&listed.data), u_then_t_headed_by(71, at(-40)));
+    assert!(listed.data.iter().all(|item| !item.recent));
+    assert_eq!(paged(&world, 1, 3, None), u_then_t_headed_by(71, at(-40)));
+}
+
+#[test]
+fn several_parentless_spans_only_the_recent_index_holds_are_one_row() {
+    let mut world = World::new(100);
+    world.ack(parentless().to_vec());
+    let listed = page(&world, 50, None);
+    assert_eq!(heads(&listed.data), u_then_t_headed_by(71, at(-40)));
+    assert!(listed.data.iter().all(|item| item.recent));
+    assert_eq!(paged(&world, 1, 3, None), u_then_t_headed_by(71, at(-40)));
+}
+
+/// The unfiltered list merges the recent index: an earlier parentless span that only the index holds heads the
+/// trace over the later ones the store serves.
+#[test]
+fn an_earlier_parentless_span_in_the_index_heads_the_trace_over_the_stored_ones() {
+    let mut world = World::new(100);
+    let [a, b, c, u] = parentless();
+    world.ack(vec![b, c, u]);
+    world.settle();
+    world.ack(vec![a]);
+    let listed = page(&world, 50, None);
+    assert_eq!(heads(&listed.data), u_then_t_headed_by(71, at(-40)));
+    assert!(listed.data[1].recent);
+    assert_eq!(paged(&world, 1, 3, None), u_then_t_headed_by(71, at(-40)));
+}
+
+/// Later pages keep the `as_of` of the first: a parentless span a0 of T that starts before a and arrives after
+/// the first page does not change the head the run shows, and no page of the run shows T twice.
+#[test]
+fn a_parentless_span_that_arrived_after_as_of_does_not_change_the_head() {
+    let mut world = World::new(100);
+    world.ack(parentless().to_vec());
+    world.settle();
+    let first = page(&world, 1, None);
+    assert_eq!(heads(&first.data), [(trace(U), span_id(81), at(-20))]);
+    world.clock.advance(Duration::from_millis(5));
+    world.ack(vec![span(T, 70, 0, at(-50))]);
+    let second = page(&world, 1, first.next_cursor);
+    assert_eq!(heads(&second.data), [(trace(T), span_id(71), at(-40))]);
+    assert!(!second.has_more && second.next_cursor.is_none());
+    // The same once the store serves a0 and the index let go of it.
+    world.settle();
+    let again = page(&world, 1, first.next_cursor);
+    assert_eq!(heads(&again.data), [(trace(T), span_id(71), at(-40))]);
+    // A new first page sees a0.
+    assert_eq!(
+        heads(&page(&world, 50, None).data),
+        u_then_t_headed_by(70, at(-50))
+    );
+}
+
+/// The pending deletions of one user, received a second after [`NOW`].
+#[derive(Debug)]
+struct Deleting(&'static str);
+
+impl HiddenSource for Deleting {
+    fn hidden(&self, project_id: ProjectId) -> Vec<Hidden> {
+        let request = Hidden {
+            selector: HiddenSelector::User(self.0.to_owned()),
+            requested_at: NOW.saturating_add_micros(1_000_000),
+        };
+        if project_id == project(1) {
+            vec![request]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+/// A parentless span that a pending deletion hides does not head its trace: the next one does, whether the
+/// index or the store holds them.
+#[test]
+fn a_hidden_parentless_span_does_not_head_its_trace() {
+    let mut world = World::new(100);
+    world.service = world.service.clone().with_hidden(Arc::new(Deleting("ada")));
+    let [a, b, c, u] = parentless();
+    world.ack(vec![named(a, "", "ada"), b, c, u]);
+    assert_eq!(
+        heads(&page(&world, 50, None).data),
+        u_then_t_headed_by(72, at(-30))
+    );
+    world.settle();
+    assert_eq!(
+        heads(&page(&world, 50, None).data),
+        u_then_t_headed_by(72, at(-30))
+    );
+}
+
+/// The head of a trace is its earliest parentless span, and conditions on head fields test the head: a filter
+/// that only b matches leaves T out, one that a matches lists T headed by a.
+#[test]
+fn head_conditions_test_the_earliest_parentless_span() {
+    let mut world = World::new(100);
+    let [a, mut b, c, u] = parentless();
+    b.summary.environment = "staging".into();
+    world.ack(vec![a, b, c, u]);
+    world.settle();
+    let filtered = |environment: &str| {
+        let query = TraceListQuery {
+            window: window(),
+            filter: Filter::Text(TextField::Environment, vec![environment.to_owned()]),
+            limit: Some(50),
+            cursor: None,
+        };
+        run(world.service.trace_list(&ctx(1), query)).unwrap()
+    };
+    assert_eq!(heads(&filtered("staging").data), []);
+    assert_eq!(
+        heads(&filtered("default").data),
+        u_then_t_headed_by(71, at(-40))
+    );
+}
+
+/// A later parentless span of a trace the list already shows is not a new trace to live tail.
+#[test]
+fn live_tail_does_not_count_a_later_parentless_span_as_a_new_trace() {
+    let mut world = World::new(100);
+    world.ack(parentless().to_vec());
+    world.settle();
+    let first = page(&world, 10, None);
+    assert_eq!(heads(&first.data), u_then_t_headed_by(71, at(-40)));
+    let cursor = first.head_cursor.unwrap();
+    world.clock.advance(Duration::from_millis(5));
+    world.ack(vec![span(T, 74, 0, at(-5))]);
+    let fresh = tail(&world, cursor);
+    assert!(fresh.data.is_empty() && fresh.new_count == 0 && !fresh.has_more);
+    world.settle();
+    let settled = tail(&world, cursor);
+    assert!(settled.data.is_empty() && settled.new_count == 0);
+}
+
+/// The reads of the earliest root heads of a page: one aggregate over `trace_heads` per read.
+fn root_reads(world: &World) -> usize {
+    let of_heads = |plan: &QueryPlan| matches!(plan.root(), Node::Aggregate(a) if a.table() == TableId::TraceHeads);
+    world
+        .store
+        .executed()
+        .iter()
+        .filter(|plan| of_heads(plan))
+        .count()
+}
+
+/// A root that starts with its trace's earliest head is the trace's earliest root, so a page of such traces reads
+/// no earliest roots; a trace whose spans include several without a parent costs one read.
+#[test]
+fn the_earliest_roots_are_read_only_for_a_trace_with_an_earlier_head() {
+    let mut world = World::new(100);
+    world.ack(vec![span(U, 81, 0, at(-20)), provisional(9, 91, at(-25))]);
+    world.settle();
+    assert_eq!(traces(&page(&world, 50, None).data), [trace(U), trace(9)]);
+    assert_eq!(root_reads(&world), 0);
+    let [a, b, c, _] = parentless();
+    world.ack(vec![a, b, c]);
+    world.settle();
+    let listed = page(&world, 50, None);
+    assert_eq!(traces(&listed.data), [trace(U), trace(9), trace(T)]);
+    assert_eq!(listed.data[2].head.span_id, span_id(71));
+    assert_eq!(root_reads(&world), 1);
 }
 
 #[test]

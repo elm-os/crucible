@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use axum::http::{Method, StatusCode};
 use crucible_api::{AcceptedFact, FactAppend, FactAuthor, FactRefusal, FactWriter, NewFact};
 use crucible_plan::Value;
-use crucible_records::{FactBody, FactId, ProjectScope, TableId, Uuid};
+use crucible_records::{FactBody, FactId, ProjectScope, TableId, TracePublic, Uuid};
 use serde_json::json;
 
 use crate::identity::{As, call, platform_with};
@@ -207,6 +207,65 @@ fn facts_are_written_and_read_back() {
         );
         let detail = get(&api, &path(1, &format!("/traces/{t}"))).await;
         assert_eq!(detail.body["facts"]["tags"], json!([]));
+    });
+}
+
+/// A trace sent with its public flag set (its head span's `trace_public`) shows `public: true` in
+/// `GET traces/{trace_id}`, and one sent private `false`, until someone sets the flag, which then wins either way.
+/// The trace list and the facts route show only flags that someone set.
+#[test]
+fn the_public_flag_a_trace_was_sent_with_shows_until_someone_sets_the_flag() {
+    run(|env| async move {
+        let mut world = World::new(100);
+        let (public, private) = (span(1, 10, 0, ago(60)), span(2, 20, 0, ago(50)));
+        for (root, sent) in [
+            (&public, TracePublic::Public),
+            (&private, TracePublic::Private),
+        ] {
+            world.set_stored_columns(root, vec![("trace_public", Value::Enum(sent.value()))]);
+        }
+        world.ack(vec![public, private]);
+        world.settle();
+        let api = api(&env, &world);
+        let shown = |n: u64| {
+            let api = api.clone();
+            async move {
+                let detail = get(&api, &path(1, &format!("/traces/{}", trace(n)))).await;
+                assert_eq!(detail.status, StatusCode::OK, "{:#}", detail.body);
+                detail.body["facts"]["public"].clone()
+            }
+        };
+        assert_eq!(
+            (shown(1).await, shown(2).await),
+            (json!(true), json!(false))
+        );
+        let list_uri = format!(
+            "{}?from={}&to={}",
+            path(1, "/traces"),
+            ago(3_600),
+            NOW.saturating_add_micros(1)
+        );
+        let list = get(&api, &list_uri).await;
+        let listed: Vec<_> = (0..2)
+            .map(|i| list.body["data"][i]["facts"]["public"].clone())
+            .collect();
+        assert_eq!(listed, [json!(null), json!(null)], "{:#}", list.body);
+        let facts = get(&api, &path(1, &format!("/facts?trace_id={}", trace(1)))).await;
+        assert_eq!(facts.status, StatusCode::OK, "{:#}", facts.body);
+        assert_eq!(facts.body["public"], json!(null));
+
+        for (n, value) in [(1, false), (2, true)] {
+            let flag = json!({"trace_id": trace(n).to_string(), "flag": "public", "value": value})
+                .to_string();
+            assert_eq!(
+                post(&api, &path(1, "/flags"), &flag, &[]).await.status,
+                StatusCode::CREATED
+            );
+        }
+        assert_eq!(
+            (shown(1).await, shown(2).await),
+            (json!(false), json!(true))
+        );
     });
 }
 

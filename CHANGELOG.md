@@ -71,6 +71,13 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   model, provider, finish reasons, prompt, version and time to first token.
 - The span Overview, the trace header and a Service column on the Spans list show the service that sent the span.
 - The MCP Tools page reads "Not recorded" where a tool's response size is unknown, instead of 0.
+- The trace list, its live tail and the MCP server's list_traces show a trace whose spans include several without a
+  parent once, headed by the earliest of them, as the trace page is; filters on head fields test that span.
+- A trace sent with its public flag set (`crucible.trace.public`, or the public flag of an instrumentation library
+  that Crucible maps) shows Public turned on, on its trace page and in `GET traces/{trace_id}`, until someone sets
+  the flag; the trace list and the facts route show only flags that someone set.
+- The MCP server's list_spans takes `order: "duration_desc"` to list the slowest spans first, and `min_duration_us`
+  to keep spans at least that long.
 - A dashboard widget, save or duplicate refused because a filter condition holds more than 512 values says so and
   how to fix it, a refused save names the widget, and the widget sheet stops at 512 values in one condition.
 

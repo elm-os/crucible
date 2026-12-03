@@ -58,8 +58,9 @@ fn trim_boundary(chunk: &mut Vec<Candidate>) {
 
 impl QueryService {
     /// One page of the trace list (contract 8.7): a keyset scan of `trace_heads` in key order, merged with the
-    /// heads in the recent index, then the merged `trace_stats` of the page's traces, without the hidden
-    /// provisional heads.
+    /// heads in the recent index, then the merged `trace_stats` of the page's traces and the start of each one's
+    /// earliest root head, without the hidden heads: a trace is one row, at its earliest root, or at its
+    /// provisional head while it has no root.
     ///
     /// The first page fixes `as_of`; later pages read only heads that arrived by then, from the store and from
     /// the index, so pages do not shift. A request with a filter reads the store only, and answers
@@ -123,7 +124,9 @@ impl QueryService {
                 }
                 chunk.push(head);
             }
-            read.visible(newest_first(chunk), &mut data).await?;
+            let merged = query.filter.is_all();
+            read.visible(newest_first(chunk), query.window, as_of, merged, &mut data)
+                .await?;
             if exhausted || data.len() > limit as usize {
                 break;
             }
