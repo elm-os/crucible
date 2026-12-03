@@ -15,8 +15,8 @@ use crucible_recent::{
     ENTRY_BYTES, Frame, RecentConfig, RecentIndex, RecentWriter, SpanEntry, SpanSummary, WalLocator,
 };
 use crucible_records::{
-    HeadKind, Level, Lsn, NO_HEAD_START, NanoUsd, ObservationType, Pick, ProjectId, ProjectScope,
-    SpanId, StatusCode, TableId, Timestamp, TraceId, WalEpoch,
+    CostSource, HeadKind, Level, Lsn, NO_HEAD_START, NanoUsd, ObservationType, Pick, ProjectId,
+    ProjectScope, SpanId, StatusCode, TableId, Timestamp, TraceId, WalEpoch,
 };
 use crucible_schema::RetentionSettings;
 
@@ -93,8 +93,46 @@ fn bytes(id: impl AsRef<[u8]>) -> Value {
     Value::Bytes(id.as_ref().to_vec())
 }
 
-fn text(value: &str) -> Value {
+pub fn text(value: &str) -> Value {
     Value::String(value.to_owned())
+}
+
+/// A failed generation of project 1 that named only the request model, as [`span`] makes it, whose `span_core`
+/// row holds what the recent index does not keep: the status message "disk quota exceeded", a cost calculated
+/// from the price table, the requested model "gpt-4o-mini", the provider "openai", the finish reason "stop", the
+/// prompt "support-triage" version 3, the version "2.1.0", a first token 120 ms after the start, and the service
+/// "go-orders-service" 1.4.2.
+pub fn failed_generation(
+    world: &mut World,
+    trace_n: u64,
+    id: u64,
+    parent: u64,
+    start: Timestamp,
+) -> SpanEntry {
+    let mut entry = span(trace_n, id, parent, start);
+    entry.summary.observation_type = ObservationType::Generation;
+    entry.summary.status_code = StatusCode::Error;
+    entry.summary.level = Level::Error;
+    world.set_stored_columns(
+        &entry,
+        vec![
+            ("status_message", text("disk quota exceeded")),
+            ("cost_source", Value::Enum(CostSource::Calculated.value())),
+            ("model_requested", text("gpt-4o-mini")),
+            ("provider", text("openai")),
+            ("finish_reasons", Value::Array(vec![text("stop")])),
+            ("prompt_name", text("support-triage")),
+            ("prompt_version", text("3")),
+            ("version", text("2.1.0")),
+            (
+                "completion_start_time",
+                Value::Time(start.saturating_add_micros(120_000)),
+            ),
+            ("service_name", text("go-orders-service")),
+            ("service_version", text("1.4.2")),
+        ],
+    );
+    entry
 }
 
 /// The `span_core` row of a span.
@@ -135,6 +173,20 @@ pub fn span_core_row(entry: &SpanEntry, lsn: Lsn, received_at: Timestamp) -> Vec
             ("received_at", Value::Time(received_at)),
         ],
     )
+}
+
+/// Sets `columns` of a `span_core` row: the columns that only the store keeps.
+fn set_core_columns(row: &mut [Value], columns: &[(&str, Value)]) {
+    let def = crucible_schema::table(TableId::SpanCore);
+    for (name, value) in columns {
+        let at = def
+            .columns
+            .iter()
+            .position(|column| column.name == *name)
+            .unwrap_or_else(|| panic!("span_core has no column {name}"));
+        assert!(value.fits(&def.columns[at].ty), "span_core.{name}");
+        row[at] = value.clone();
+    }
 }
 
 /// The `trace_heads` row of a head span.
@@ -412,6 +464,8 @@ pub struct World {
     log: Vec<Logged>,
     watermark: Lsn,
     next: u64,
+    /// Columns of `span_core` that the recent index does not keep, by span: `ship` writes them into its row.
+    stored_columns: BTreeMap<(TraceId, SpanId), Vec<(&'static str, Value)>>,
 }
 
 impl World {
@@ -441,7 +495,15 @@ impl World {
             log: Vec::new(),
             watermark: Lsn::ZERO,
             next: 1,
+            stored_columns: BTreeMap::new(),
         }
+    }
+
+    /// Gives a span `columns` of its `span_core` row that the recent index does not keep, such as its status
+    /// message: the shipper writes them when it lands the span, and until then the span has none.
+    pub fn set_stored_columns(&mut self, entry: &SpanEntry, columns: Vec<(&'static str, Value)>) {
+        let key = (entry.summary.trace_id, entry.summary.span_id);
+        self.stored_columns.insert(key, columns);
     }
 
     fn append(&mut self, frame: impl FnOnce(Lsn) -> Frame) -> Lsn {
@@ -498,8 +560,12 @@ impl World {
                 continue;
             }
             for entry in spans {
-                self.store
-                    .insert(TableId::SpanCore, span_core_row(entry, *lsn, *received_at));
+                let mut row = span_core_row(entry, *lsn, *received_at);
+                let key = (entry.summary.trace_id, entry.summary.span_id);
+                if let Some(columns) = self.stored_columns.get(&key) {
+                    set_core_columns(&mut row, columns);
+                }
+                self.store.insert(TableId::SpanCore, row);
                 if let Some(kind) = entry.head {
                     let row = trace_head_row(entry, kind, *lsn, *received_at);
                     self.store.insert(TableId::TraceHeads, row);

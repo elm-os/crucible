@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use crucible_mcp_server::McpConfig;
 use crucible_recent::SpanEntry;
-use crucible_records::Level;
+use crucible_records::{Level, StatusCode};
 use serde_json::{Value, json};
 
 use crate::caps::{assert_once, hostile, ids, named, read_all};
-use crate::world::{DAY, NOW, World, span, trace};
+use crate::world::{DAY, NOW, World, span, text, trace};
 use crate::{Client, key, mcp, mcp_with, run, window};
 
 const MS: i64 = 1_000;
@@ -34,12 +34,26 @@ fn of(mut entry: SpanEntry, session: &str, user: &str) -> SpanEntry {
     entry
 }
 
-/// Three sessions: s1 (two traces of ada, one with an error span), s2 (one trace of bob), s3 (one trace of
-/// ada).
+/// Three sessions: s1 (two traces of ada, one with a failed span of go-orders-service, priced by its requested
+/// model), s2 (one trace of bob), s3 (one trace of ada).
 fn three_sessions() -> World {
     let mut world = World::new(100);
     let mut failed = of(span(2, 21, 20, at(-50)), "s1", "ada");
+    failed.summary.status_code = StatusCode::Error;
     failed.summary.level = Level::Error;
+    world.set_stored_columns(
+        &failed,
+        vec![
+            ("status_message", text("disk quota exceeded")),
+            (
+                "cost_source",
+                crucible_plan::Value::Enum(crucible_records::CostSource::Calculated.value()),
+            ),
+            ("model_requested", text("gpt-4o-mini")),
+            ("service_name", text("go-orders-service")),
+            ("service_version", text("1.4.2")),
+        ],
+    );
     world.ack(vec![
         of(span(1, 10, 0, at(-60)), "s1", "ada"),
         of(span(1, 11, 10, at(-59)), "s1", "ada"),
@@ -63,7 +77,7 @@ fn with(mut arguments: Value, name: &str, value: Value) -> Value {
 #[test]
 fn the_list_tools_answer_with_their_shapes() {
     run(|env| async move {
-        let world = three_sessions();
+        let mut world = three_sessions();
         let mcp = mcp(&env, &world);
         let mut client = Client::modern(&mcp, &key(1));
 
@@ -74,6 +88,19 @@ fn the_list_tools_answer_with_their_shapes() {
         assert_eq!(data[0]["trace_id"], trace(4).to_string());
         assert_eq!(data[5]["span_id"], "000000000000000a");
         assert_eq!(data[5]["parent_span_id"], Value::Null);
+        // What only the store keeps: the failed span's status message, and an empty one on a span that set none.
+        assert_eq!(data[2]["span_id"], "0000000000000015");
+        assert_eq!(data[2]["status_message"], "disk quota exceeded");
+        assert_eq!(data[2]["cost_source"], "calculated");
+        assert_eq!(data[2]["model"], "");
+        assert_eq!(data[2]["model_requested"], "gpt-4o-mini");
+        assert_eq!(data[2]["service_name"], "go-orders-service");
+        assert_eq!(data[2]["service_version"], "1.4.2");
+        assert_eq!(data[5]["status_message"], "");
+        assert_eq!(data[5]["cost_source"], "none");
+        assert_eq!(data[5]["model_requested"], "");
+        assert_eq!(data[5]["service_name"], "");
+        assert_eq!(data[5]["service_version"], "");
         assert_eq!(spans["has_more"], false);
         assert_eq!(spans["truncated"], false);
         assert_eq!(spans["next_cursor"], Value::Null);
@@ -116,6 +143,18 @@ fn the_list_tools_answer_with_their_shapes() {
             ids(data, "trace_id"),
             [trace(2).to_string(), trace(1).to_string()]
         );
+
+        // A span only the recent index holds has none of what only the store keeps.
+        world.ack(vec![span(5, 50, 0, at(-10))]);
+        let spans = client
+            .output("list_spans", with(days(), "limit", json!(1)))
+            .await;
+        assert_eq!(spans["data"][0]["span_id"], "0000000000000032");
+        assert_eq!(spans["data"][0]["status_message"], Value::Null);
+        assert_eq!(spans["data"][0]["cost_source"], Value::Null);
+        assert_eq!(spans["data"][0]["model_requested"], Value::Null);
+        assert_eq!(spans["data"][0]["service_name"], Value::Null);
+        assert_eq!(spans["data"][0]["service_version"], Value::Null);
     });
 }
 

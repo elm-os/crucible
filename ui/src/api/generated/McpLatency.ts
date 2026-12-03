@@ -2,7 +2,8 @@
 import type { SafeU64 } from "./SafeU64";
 
 /**
- * Latency percentiles in microseconds, from the deterministic histogram (contract 6.5); null without calls.
+ * Latency percentiles in microseconds, estimated from a histogram within 3.125% of the true value, so one can
+ * exceed the slowest call; exact values are in the SQL workspace. Null without calls.
  */
 export type McpLatency = { 
 /**

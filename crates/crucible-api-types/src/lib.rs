@@ -51,7 +51,7 @@ pub use dashboards::{
 };
 pub use data_bounds::{DataBounds, McpBounds, TimeRange};
 pub use enums::{
-    AuthorKind, Consistency, HeadKind, IoShape, Level, ObservationType, PartialReason,
+    AuthorKind, Consistency, CostSource, HeadKind, IoShape, Level, ObservationType, PartialReason,
     ScoreDataType, ScoreSource, StatusCode, TagOp,
 };
 pub use exports::{Export, ExportFormat, ExportList, ExportRequest, ExportState};

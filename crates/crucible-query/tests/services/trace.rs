@@ -15,12 +15,14 @@ use crucible_query::{
 };
 use crucible_recent::{Frame, QuarantineReach, QuarantinedPair};
 use crucible_records::{
-    Level, Lsn, NanoUsd, ObservationType, PartitionId, SpanId, StatusCode, TableId, Truncation,
+    CostSource, Level, Lsn, NanoUsd, ObservationType, PartitionId, SpanId, StatusCode, TableId,
+    Truncation,
 };
 
 use crate::list::window;
 use crate::world::{
-    GRACE, NOW, World, ctx, project, run, span, span_core_row, span_id, trace, trace_stats_rows,
+    GRACE, NOW, World, ctx, failed_generation, project, run, span, span_core_row, span_id, text,
+    trace, trace_stats_rows,
 };
 
 fn ids(spans: &[TraceSpan]) -> Vec<SpanId> {
@@ -680,6 +682,211 @@ fn columns_the_index_does_not_keep_come_from_the_stored_row() {
         (other.release(), other.input_truncated()),
         (Some(""), Some(false))
     );
+}
+
+/// The children of span 10 in trace 1, on one page.
+fn children_of_root(world: &World) -> Vec<TraceSpan> {
+    let query = SpanChildrenQuery {
+        trace_id: trace(1),
+        parent: span_id(10),
+        cursor: None,
+        limit: None,
+    };
+    run(world.service.span_children(&ctx(1), query))
+        .unwrap()
+        .data
+}
+
+/// A span's status message is in its `span_core` row, which the index does not keep: a span only the index
+/// holds has none, a stored span that set none has an empty one, and a long one is cut to its first 1,024 bytes
+/// at a character boundary.
+#[test]
+fn the_status_message_comes_from_the_stored_row_cut_to_1024_bytes() {
+    let mut world = World::new(100);
+    let failed = failed_generation(&mut world, 1, 11, 10, NOW.saturating_add_micros(1));
+    // 1,201 bytes, whose 1,024th byte starts a two-byte character.
+    let long = format!("a{}", "é".repeat(600));
+    let verbose = span(1, 12, 10, NOW.saturating_add_micros(2));
+    world.set_stored_columns(
+        &verbose,
+        vec![("status_message", Value::String(long.clone()))],
+    );
+    world.ack(vec![span(1, 10, 0, NOW), failed, verbose]);
+    world.settle();
+    world.ack(vec![span(1, 13, 10, NOW.saturating_add_micros(3))]);
+
+    let found = detail(&world, 1).unwrap();
+    assert!(whole(&found));
+    let expected = [
+        Some(""),
+        Some("disk quota exceeded"),
+        Some(&long[..1_023]),
+        None,
+    ];
+    let messages: Vec<Option<&str>> = found.spans.iter().map(TraceSpan::status_message).collect();
+    assert_eq!(messages, expected);
+    let children = children_of_root(&world);
+    let messages: Vec<Option<&str>> = children.iter().map(TraceSpan::status_message).collect();
+    assert_eq!(messages, expected[1..]);
+}
+
+/// Where a span's cost came from is in its `span_core` row: a generation priced from the price table, one sent
+/// with its own cost and one whose model the price table lacks are `calculated`, `provided` and `none`, and a
+/// span only the index holds has no cost source.
+#[test]
+fn the_cost_source_comes_from_the_stored_row() {
+    let mut world = World::new(100);
+    let chat = |id: u64, model: &str, nanos: i64| {
+        let mut entry = span(1, id, 10, NOW.saturating_add_micros(id as i64));
+        entry.summary.observation_type = ObservationType::Generation;
+        entry.summary.model = model.into();
+        entry.summary.total_cost_nusd = NanoUsd::from_nanos(nanos);
+        entry
+    };
+    let priced = chat(11, "gpt-4o-mini", 177_000);
+    let sent = chat(12, "acme-ft-support-v3", 250_000);
+    let unpriced = chat(13, "acme-ft-support-v3", 0);
+    for (entry, source) in [
+        (&priced, CostSource::Calculated),
+        (&sent, CostSource::Provided),
+        (&unpriced, CostSource::None),
+    ] {
+        world.set_stored_columns(entry, vec![("cost_source", Value::Enum(source.value()))]);
+    }
+    world.ack(vec![span(1, 10, 0, NOW), priced, sent, unpriced]);
+    world.settle();
+    world.ack(vec![chat(14, "gpt-4o-mini", 177_000)]);
+
+    let found = detail(&world, 1).unwrap();
+    assert!(whole(&found));
+    let expected = [
+        Some(CostSource::None),
+        Some(CostSource::Calculated),
+        Some(CostSource::Provided),
+        Some(CostSource::None),
+        None,
+    ];
+    let sources: Vec<Option<CostSource>> = found.spans.iter().map(TraceSpan::cost_source).collect();
+    assert_eq!(sources, expected);
+    let children = children_of_root(&world);
+    let sources: Vec<Option<CostSource>> = children.iter().map(TraceSpan::cost_source).collect();
+    assert_eq!(sources, expected[1..]);
+}
+
+/// The fields the server mapped from a generation's attributes are in its `span_core` row: a generation that
+/// named only the request model has no response model, and has its requested model, provider, finish reasons,
+/// prompt reference, version and completion start. A stored span that set none of them has empty ones, and a span
+/// only the index holds has none.
+#[test]
+fn the_mapped_generation_fields_come_from_the_stored_row() {
+    let mut world = World::new(100);
+    let started = NOW.saturating_add_micros(1);
+    let first_token = started.saturating_add_micros(120_000);
+    let mut chat = span(1, 11, 10, started);
+    chat.summary.observation_type = ObservationType::Generation;
+    world.set_stored_columns(
+        &chat,
+        vec![
+            ("model_requested", text("gpt-4o-mini")),
+            ("provider", text("openai")),
+            ("finish_reasons", Value::Array(vec![text("stop")])),
+            ("prompt_name", text("support-triage")),
+            ("prompt_version", text("3")),
+            ("version", text("2.1.0")),
+            ("completion_start_time", Value::Time(first_token)),
+        ],
+    );
+    world.ack(vec![span(1, 10, 0, NOW), chat]);
+    world.settle();
+    world.ack(vec![span(1, 12, 10, NOW.saturating_add_micros(2))]);
+
+    let found = detail(&world, 1).unwrap();
+    assert!(whole(&found));
+    let mapped = |s: &TraceSpan| {
+        (
+            s.model_requested().map(str::to_owned),
+            s.provider().map(str::to_owned),
+            s.finish_reasons()
+                .map(|reasons| reasons.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>()),
+            s.prompt_name().map(str::to_owned),
+            s.prompt_version().map(str::to_owned),
+            s.version().map(str::to_owned),
+            s.completion_start_time(),
+        )
+    };
+    let owned = |text: &str| Some(text.to_owned());
+    let (root, chat, recent) = (&found.spans[0], &found.spans[1], &found.spans[2]);
+    assert_eq!(&*chat.summary.model, "");
+    assert_eq!(
+        mapped(chat),
+        (
+            owned("gpt-4o-mini"),
+            owned("openai"),
+            Some(vec!["stop".to_owned()]),
+            owned("support-triage"),
+            owned("3"),
+            owned("2.1.0"),
+            Some(first_token)
+        )
+    );
+    assert_eq!(
+        mapped(root),
+        (
+            owned(""),
+            owned(""),
+            Some(Vec::new()),
+            owned(""),
+            owned(""),
+            owned(""),
+            None
+        )
+    );
+    assert_eq!(mapped(recent), (None, None, None, None, None, None, None));
+    let children = children_of_root(&world);
+    assert_eq!(mapped(&children[0]), mapped(chat));
+}
+
+/// The service that sent a span, from its resource's `service.name` and `service.version`, is in its
+/// `span_core` row: span rows, children pages and the head the trace summary takes carry it, and a span only the
+/// index holds has none.
+#[test]
+fn the_service_comes_from_the_stored_row() {
+    let mut world = World::new(100);
+    let service = || {
+        vec![
+            ("service_name", text("go-orders-service")),
+            ("service_version", text("1.4.2")),
+        ]
+    };
+    let (root, child) = (
+        span(1, 10, 0, NOW),
+        span(1, 11, 10, NOW.saturating_add_micros(1)),
+    );
+    world.set_stored_columns(&root, service());
+    world.set_stored_columns(&child, service());
+    world.ack(vec![
+        root,
+        child,
+        span(1, 12, 10, NOW.saturating_add_micros(2)),
+    ]);
+    world.settle();
+    world.ack(vec![span(1, 13, 10, NOW.saturating_add_micros(3))]);
+
+    let found = detail(&world, 1).unwrap();
+    assert!(whole(&found));
+    fn of(s: &TraceSpan) -> (Option<&str>, Option<&str>) {
+        (s.service_name(), s.service_version())
+    }
+    let stored = (Some("go-orders-service"), Some("1.4.2"));
+    let services: Vec<_> = found.spans.iter().map(of).collect();
+    assert_eq!(
+        services,
+        [stored, stored, (Some(""), Some("")), (None, None)]
+    );
+    assert_eq!(found.head().map(of), Some(stored));
+    let children = children_of_root(&world);
+    let services: Vec<_> = children.iter().map(of).collect();
+    assert_eq!(services, [stored, (Some(""), Some("")), (None, None)]);
 }
 
 /// Above the inline limit the response holds the roots and their children only, so the summary takes the

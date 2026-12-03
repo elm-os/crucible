@@ -3,14 +3,13 @@
 use std::collections::BTreeMap;
 
 use crucible_plan::{Filter, FilterTarget, SpanListRequest, span_list};
-use crucible_recent::SpanSummary;
 use crucible_records::{Lsn, SpanId, TableId, TimeWindow, Timestamp, TraceId};
 
 use crate::context::{Meta, QueryServiceError, ReadContext};
 use crate::cursor::SpanListCursor;
-use crate::decode;
 use crate::heads::page_limit;
 use crate::service::{QueryService, lagging_if};
+use crate::spans::{TraceSpan, recent, stored};
 
 /// The tables the span list depends on, for the quarantine rule.
 const SPAN_LIST_TABLES: [TableId; 1] = [TableId::SpanCore];
@@ -29,10 +28,10 @@ pub struct SpanListQuery {
 }
 
 /// One page of the span list, newest first.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct SpanListPage {
-    /// The spans.
-    pub data: Vec<SpanSummary>,
+    /// The spans, each with its `span_core` row when the store serves it.
+    pub data: Vec<TraceSpan>,
     /// The cursor of the next page, when there is one.
     pub next_cursor: Option<SpanListCursor>,
     /// Whether another page exists.
@@ -98,30 +97,31 @@ impl QueryService {
         };
         let plan = span_list(ctx.scope, query.window, &read.clamp, ctx.caller, request);
         let rows = read.rows(plan).await?;
-        let mut merged: BTreeMap<Key, SpanSummary> = BTreeMap::new();
-        for row in &rows {
-            let span = decode::span(row)?;
+        let read_rows = rows.len();
+        let mut merged: BTreeMap<Key, TraceSpan> = BTreeMap::new();
+        for span in stored(rows)? {
+            let s = &span.summary;
             merged
-                .entry((span.start_time, span.span_id, span.trace_id))
+                .entry((s.start_time, s.span_id, s.trace_id))
                 .or_insert(span);
         }
         let from_index = !filtered && !entries.is_empty();
         if !filtered {
-            for span in entries {
-                let s = span.summary;
+            for span in &entries {
+                let s = &span.summary;
                 merged
                     .entry((s.start_time, s.span_id, s.trace_id))
-                    .or_insert(s);
+                    .or_insert_with(|| recent(span));
             }
         }
-        let mut data: Vec<SpanSummary> = merged.into_values().rev().collect();
+        let mut data: Vec<TraceSpan> = merged.into_values().rev().collect();
         // The store read one row more than the page; repeats of a span can hide that row in the merge.
-        let has_more = data.len() > limit as usize || rows.len() > limit as usize;
+        let has_more = data.len() > limit as usize || read_rows > limit as usize;
         data.truncate(limit as usize);
         let meta = read.finish(as_of, lagging_if(base, left_out), state, tables, from_index)?;
         let project_id = ctx.scope.project_id();
         let next_cursor = data.last().filter(|_| has_more).map(|last| {
-            let position = (last.start_time, last.span_id);
+            let position = (last.summary.start_time, last.summary.span_id);
             SpanListCursor::from_parts(project_id, query.window, as_of, position)
         });
         Ok(SpanListPage {

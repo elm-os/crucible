@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use utoipa::{IntoParams, ToSchema};
 
-use crate::enums::{HeadKind, IoShape, Level, ObservationType, StatusCode};
+use crate::enums::{CostSource, HeadKind, IoShape, Level, ObservationType, StatusCode};
 use crate::facts::TraceFacts;
 use crate::meta::Meta;
 use crate::wire::SafeU64;
@@ -19,6 +19,14 @@ pub struct Span {
     pub parent_span_id: Option<String>,
     /// The span name.
     pub name: String,
+    /// The service that sent the span, from its resource's `service.name`; empty when the resource named none.
+    /// Null while only the recent index holds the span.
+    #[schema(required = true)]
+    pub service_name: Option<String>,
+    /// The version of that service, from `service.version`; empty when the resource named none. Null while only
+    /// the recent index holds the span.
+    #[schema(required = true)]
+    pub service_version: Option<String>,
     /// What the span observes.
     pub observation_type: ObservationType,
     /// The span start.
@@ -29,14 +37,51 @@ pub struct Span {
     pub end_time: String,
     /// `end_time - start_time` in microseconds.
     pub duration_us: SafeU64,
+    /// When the first output token arrived; null when the span did not say, and while only the recent index
+    /// holds the span.
+    #[schema(format = DateTime, required = true)]
+    pub completion_start_time: Option<String>,
     /// The span's status.
     pub status_code: StatusCode,
+    /// The span's status message, cut to its first 1,024 bytes; the SQL workspace's spans view holds all of it.
+    /// Empty when the span set none; null while only the recent index holds the span.
+    #[schema(required = true)]
+    pub status_message: Option<String>,
     /// The span's level.
     pub level: Level,
     /// The model the provider reported; empty for spans without one.
     pub model: String,
+    /// The model the request named, which prices a span whose provider reported no model; empty for spans
+    /// without one. Null while only the recent index holds the span.
+    #[schema(required = true)]
+    pub model_requested: Option<String>,
+    /// The model provider the span named; empty for spans without one. Null while only the recent index holds
+    /// the span.
+    #[schema(required = true)]
+    pub provider: Option<String>,
+    /// Why the model stopped, in the span's order; empty when it gave no reason. Null while only the recent index
+    /// holds the span.
+    #[schema(required = true)]
+    pub finish_reasons: Option<Vec<String>>,
+    /// The name of the prompt the span used; empty when it named none. Null while only the recent index holds
+    /// the span.
+    #[schema(required = true)]
+    pub prompt_name: Option<String>,
+    /// The version of that prompt; empty when the span named none. Null while only the recent index holds the
+    /// span.
+    #[schema(required = true)]
+    pub prompt_version: Option<String>,
+    /// The span's version, which the span list's `version` filter tests; empty when the span set none. Null
+    /// while only the recent index holds the span.
+    #[schema(required = true)]
+    pub version: Option<String>,
     /// The span's cost in USD.
     pub total_cost_usd: f64,
+    /// Where `total_cost_usd` came from: `calculated` from the price table, `provided` with the span, or `none`
+    /// when it was not priced (no model named, a model the price table lacks, or no usage). Null while only the
+    /// recent index holds the span.
+    #[schema(required = true)]
+    pub cost_source: Option<CostSource>,
     /// Input tokens.
     pub input_tokens: SafeU64,
     /// Output tokens.
@@ -103,6 +148,10 @@ pub struct TraceSummary {
     pub environment: String,
     /// The head span's release; empty until the store serves the head span.
     pub release: String,
+    /// The service that sent the head span; empty until the store serves the head span.
+    pub service_name: String,
+    /// The version of that service; empty until the store serves the head span.
+    pub service_version: String,
     /// Whether a count above saturated at 2^53 - 1.
     pub saturated: bool,
 }
