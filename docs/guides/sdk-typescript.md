@@ -15,11 +15,19 @@ Servers on the 1.x line can use `crucible proxy` instead; see [MCP proxy](mcp-pr
 
 ## Install
 
-Install the package from the GitHub release of Crucible 0.1.4; the SDK has the server's version. In your project:
+Install the package from npm, at the version of the Crucible server you run: the SDK has the server's version. In
+your project:
+
+```sh
+npm install @elm-os/crucible@0.1.4
+npm install @modelcontextprotocol/server@^2 @modelcontextprotocol/client@^2 zod@^4   # for the MCP examples
+```
+
+Crucible's release workflow publishes the package to npm with provenance, which `npm audit signatures` verifies.
+The same package is attached to the GitHub release of Crucible 0.1.4, and installs from there too:
 
 ```sh
 npm install https://github.com/elm-os/crucible/releases/download/v0.1.4/elm-os-crucible-0.1.4.tgz
-npm install @modelcontextprotocol/server@^2 @modelcontextprotocol/client@^2 zod@^4   # for the MCP examples
 ```
 
 To build the package from a checkout of the repository instead, see

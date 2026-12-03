@@ -31,7 +31,8 @@ On a branch from `main`:
    package's file name, a Compose file at the release tag
    (`https://raw.githubusercontent.com/elm-os/crucible/vX.Y.Z/deploy/compose/...`), the image
    (`ghcr.io/elm-os/crucible:X.Y.Z`), the Rust git tag (`tag = "vX.Y.Z"`), the Go module (`sdk/go@vX.Y.Z` and
-   `sdk/go/vX.Y.Z`), or the words "release of Crucible X.Y.Z" or "version of Crucible X.Y.Z", with which the SDK
+   `sdk/go/vX.Y.Z`), the npm package (`@elm-os/crucible@X.Y.Z`), or the words "release of Crucible X.Y.Z" or
+   "version of Crucible X.Y.Z", with which the SDK
    guides and READMEs name the release they install. A reference that names another version on purpose, such as a
    placeholder or an upgrade note about an older release, goes on the `keep` list in `tools/release/sdk-version.mjs`.
    `CHANGELOG.md` and this page are never changed.
