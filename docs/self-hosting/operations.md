@@ -69,10 +69,13 @@ is shipped. Stopping the old server lets it finish its open requests first: Comp
   With Postgres, a server that starts while another one copies waits for it: it stays not ready, logs that another
   node holds the migrations lease, and tries again until the copy has finished. Without Postgres there is no lease,
   so start one server at a time.
-- With several servers, upgrade every one of them. Servers of 0.1.4 and earlier cannot read the deletion request
-  that deleting a project makes, so while one of them runs, a project deletion waits to start its purge, and its
-  list of deletion requests names the servers it waits for. Once a project deletion has started, do not start a
-  server of 0.1.4 or earlier again ([rolling upgrades](retention-and-deletion.md#rolling-upgrades-from-014-or-earlier)).
+- With several servers, upgrade every one of them in place, keeping its data directory, so that it reports under the
+  same WAL epoch. Servers of 0.1.4 and earlier cannot read the deletion request that deleting a project makes, so
+  while one of them runs, or reported within the last day, a project deletion waits to start its purge, and its list
+  of deletion requests names the servers it waits for. A server upgraded in place stops holding the purge within a
+  minute; one retired without an upgrade holds it for a day after its last report. Once a project deletion has
+  started, do not start a server of 0.1.4 or earlier again
+  ([rolling upgrades](retention-and-deletion.md#rolling-upgrades-from-014-or-earlier)).
 - A copy that did not finish (its server stopped, or the hour ran out) leaves the step unfinished, and ClickHouse
   may still be running it after its server stopped. The next migration refuses the step, so the server stays not
   ready, with a message that says to stop every server, then, as the ClickHouse admin user, end the copy with

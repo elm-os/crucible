@@ -924,8 +924,13 @@ The answer is 201 with the dashboard, each widget with its new `id`, and `ETag: 
   the rest of the project's data in the background; org owners and admins follow it with
   `GET projects/{project_id}/deletion-requests` under the deleted project's id, and `POST deletion-requests` refuses
   the kind `project`. A request carries `attempts` when a step of it failed, and a completed project deletion
-  `late_purges` and `late_purged_at` once the hourly sweep has deleted rows of the project that landed after the
-  purge. See [retention and deletion](../self-hosting/retention-and-deletion.md).
+  `late_purges` and `late_purged_at` once a purge has deleted rows of the project that landed after the purge, one
+  count per partition each time. `error` is not only a failure, so read `state` beside it: a pending request of any
+  kind carries one while a running server of 0.1.4 or earlier has not recorded it, naming that server and saying to
+  upgrade or stop it; a project deletion carries one while it waits for such servers during a rolling upgrade, while
+  rows of the project keep landing after its delete, and, once completed, while a purge of late rows that was given
+  up waits for the next pass of the purge sweep, or while the sweep could not check some of its tables. See
+  [retention and deletion](../self-hosting/retention-and-deletion.md).
 - **Media**: `POST media` with the content type, length, SHA-256 and the trace that uses them answers a presigned
   upload link valid for 1 hour, whose content type, length and checksum headers must be sent exactly as given, or
   no link when the project already stores the same bytes. `PATCH media/{media_id}` confirms the upload once the

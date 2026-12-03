@@ -68,24 +68,38 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   project's rows are deleted, so the rows of every other project stay.
 - Rows of a deleted project that reach ClickHouse after its purge, from a server that was behind, cut off from
   Postgres or down, are deleted by the purge sweep within about an hour of landing for 30 days after the deletion,
-  and within a day after that. The request stays completed and reports `late_purges` and `late_purged_at`, which
-  the Settings list shows as late rows removed. One hourly pass covers about 7,000 projects deleted in the last 30
-  days, a pass that runs past its hour does not delay the next, and while a deletion still finds the project's rows
-  the sweep checks the tables it has finished.
+  and within a day after that. The request stays completed and reports `late_purges`, counted each time such a
+  purge has deleted rows, and `late_purged_at`, which the Settings list shows as late rows removed. One hourly pass
+  covers about 7,000 projects deleted in the last 30 days, a pass that runs past its hour does not delay the next,
+  and while a deletion still finds the project's rows the sweep checks the tables it has finished.
 - A deleted project that the purge sweep cannot check holds back no other: its request shows the error and the
   failed attempts, after the reason a failed request already gives, the pass goes on, and the next pass checks it
   again.
+- A table of a deleted project that the purge sweep cannot check holds back none of its other tables: the sweep
+  purges what they hold, checks that table partition by partition when a check of the whole table fails, and names
+  it in the request's error; a failed project deletion is finished only on a pass that checked every table.
+- A purge of late rows that the store gives up on shows on the completed project deletion as `error`, with the
+  table, the partition and the attempts, until a later purge there is verified; the purge sweep purges those rows
+  again at its next pass.
 - Rows of a deleted project that keep landing never fail its deletion: a purge that finds rows of the project that
-  landed after its delete runs again without counting a failed attempt. A project deletion that failed for good is
-  finished by the purge sweep once no table holds a row of the project and the rows its deletes hid are removed from
-  storage: its objects and its rows in Postgres go, and the request completes.
+  landed after its delete runs again without counting a failed attempt. While they keep landing, the request's
+  `error` names the table, the partition and when rows were last found, and says that a server that cannot reach
+  Postgres keeps accepting the project's revoked keys under `auth.pg_outage_mode = "fail_open"`. A project deletion
+  that failed for good is finished by the purge sweep once no table holds a row of the project and the rows its
+  deletes hid are removed from storage: its objects and its rows in Postgres go, and the request completes.
 - While the object store refuses, a project deletion whose telemetry is removed stays `verified`, shows the error and
   the failed attempts, and the server tries again every 30 seconds.
 - During a rolling upgrade from 0.1.4 or earlier, which cannot read a project deletion request, no such request is
-  made while a server of those versions runs: the deleted project's list of deletion requests shows it as pending and
-  names the servers it waits for, and the server that holds the `lifecycle` lease makes it within about 90 seconds of
-  the last one stopping. Servers register their version as the release number followed by `+project-deletions`, and
-  a server that registers a bare release number counts as one that cannot read the request.
+  made while a server of those versions runs or has reported within the last day: the deleted project's list of
+  deletion requests shows it as pending and names each server it waits for, running or with the time of its last
+  report. The server that holds the `lifecycle` lease makes it within a minute of the last such server being
+  upgraded in place, or a day after the last one stopped reporting. Servers register their version as the release
+  number followed by `+project-deletions`, and a server that registers a bare release number counts as one that
+  cannot read the request.
+- While a running server of 0.1.4 or earlier has not recorded a pending deletion request and a project deletion
+  request exists, which such a server cannot read, the pending request's `error` names that server and says to
+  upgrade or stop it, and the Settings list says: "A server of an earlier version can't read this request. Ask an
+  operator to upgrade or stop it, and the request goes on by itself."
 - Each server reports its clock with its heartbeat (Postgres migration `V13__node_clock` adds the column). While a
   running server's clock is more than 30 minutes from the Postgres server's clock, or a running server reports none,
   a project deletion deletes the project's rows instead of dropping partitions, and while it runs the log names the
@@ -93,7 +107,7 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 - A project deletion finds the partitions that hold the project's rows from ClickHouse's list of partitions and a
   check that stops at the first row of the project in each, so a project of any size is found. A read that keeps
   failing shows on the request as `error` with `attempts`, and the Settings list says that the server keeps trying.
-- A project deleted on an earlier version gets the same purge after the upgrade: the server that holds the
+- A project deleted on an earlier version is purged for good after the upgrade: the server that holds the
   `lifecycle` lease makes its deletion request of kind `project`, with `requested_by` set to `system:upgrade`.
 - From the moment a project is deleted, the notification outbox sends nothing to its channels.
 - `POST deletion-requests` refuses the kind `project` with 422 and says to delete the project instead.

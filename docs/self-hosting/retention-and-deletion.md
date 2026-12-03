@@ -144,7 +144,11 @@ deletion makes in the same transaction:
 4. After the next mask cycle, within 24 hours, every table is checked to hold no row of the project and no deleted
    row on disk, and the request is `verified`. A partition that holds rows of the project again, rows that landed
    after its delete, gets the delete again; this never counts as a failed attempt, so rows that keep landing, from a
-   server cut off from Postgres for example, keep the purge going until they stop, and never fail it.
+   server cut off from Postgres for example, keep the purge going until they stop, and never fail it. While they
+   keep landing, the request's `error` names the table, the partition and when rows were last found there, and says
+   that a server that cannot reach Postgres keeps accepting the keys it last loaded, the project's revoked keys among
+   them, under `auth.pg_outage_mode = "fail_open"` (the default): check that every server reaches Postgres. The
+   `error` goes once the request is `verified`.
 5. Then the project's export files and every object left under its key prefix are removed, and so are its rows in
    Postgres: memberships, alert rules with their state and history, notification channels with their sealed secrets,
    saved queries, SQL runs, exports, the revoked API keys, its retention floor and its salt. The request is
@@ -160,12 +164,13 @@ reads them before it sends anything of the project it still holds.
 Org owners and admins follow the purge with `GET /api/v1/projects/{project_id}/deletion-requests`, under the deleted
 project's id: the request of kind `project` lists each table with its deletes, as any deletion request does, and the
 place `control_plane` once the Postgres rows are gone. After the request has completed, `late_purges` counts how many
-times the sweep deleted late rows, one per partition each time, and `late_purged_at` says when it last did; the
-request stays `completed`. Nobody else can read a deleted project's requests.
+times a purge deleted rows that landed after the purge, one per partition each time, and `late_purged_at` says when
+it last did; the request stays `completed`. Nobody else can read a deleted project's requests.
 
-A project deleted on an earlier version has no such request. After the upgrade, the server that holds the
-`lifecycle` lease makes it, with `requested_by` set to `system:upgrade`, and the project's data goes as above. The
-same holds for a project that a server still on the earlier version deletes during a rolling upgrade.
+A project deleted on an earlier version has no such request. After the upgrade, once no server of 0.1.4 or earlier
+runs or has reported within the last day ([below](#rolling-upgrades-from-014-or-earlier)), the server that holds the
+`lifecycle` lease makes it, with `requested_by` set to `system:upgrade`, and the project's data goes as above, for
+good. The same holds for a project that a server still on the earlier version deletes during a rolling upgrade.
 
 ### The purge sweep
 
@@ -184,32 +189,47 @@ keys after 5 seconds.
   projects deleted in the last 30 days. With more, a pass takes longer than an hour and each project is checked once
   per pass, and the daily pass over older deletions gets only the checks that an hourly pass leaves when it
   finishes, so it takes longer too.
-- **A project that cannot be checked holds back no other.** When a check of one project fails, or the object store
-  refuses, the project's request shows the error after anything it showed before, with how many attempts failed,
-  the pass goes on with the next project, and the next pass checks that project again; once a check gets through,
-  the error goes. A pass that runs past the end of its hour does not delay the next one.
+- **A table that cannot be checked holds back no other.** A check reads past the rows that the project's deletes
+  hide until the mask cycle removes them, so the check of a whole table can run out of time where the check of one
+  partition does not: when it fails, the sweep checks that table partition by partition. A table it still cannot
+  check is named in the request's `error`, after anything the request showed before, with one more failed attempt;
+  the sweep purges what the project's other tables hold, goes on with the next project, and checks that table again
+  at its next pass. Once a pass checks every table, the error goes. The same holds for a project that cannot be
+  checked at all, or whose objects the object store refuses to remove. A pass that runs past the end of its hour
+  does not delay the next one.
+- **Every late purge is counted, and one that was given up shows.** `late_purges` counts the purges that deleted
+  rows. A purge of late rows that ClickHouse refuses until it runs out of attempts leaves the completed request an
+  `error` that names the table, the partition and the attempts; the sweep purges those rows again at its next pass,
+  and the error goes once a later purge of the request is verified.
 - **A failed project deletion still finishes.** If a step of the purge ran out of attempts, the request is `failed`,
-  says which step, and the sweep keeps checking the project. Once no table holds a row of it and the rows its
-  deletes hid are removed from storage, at the mask cycle after the last of them, the sweep removes the project's
-  objects and its rows in Postgres, as step 5 does, and the request is `completed`.
+  says which step, and the sweep keeps checking the project. Once a pass checks every table, no table holds a row of
+  it and the rows its deletes hid are removed from storage, at the mask cycle after the last of them, the sweep
+  removes the project's objects and its rows in Postgres, as step 5 does, and the request is `completed`.
 
 ### Rolling upgrades from 0.1.4 or earlier
 
 Servers of 0.1.4 and earlier cannot read a deletion request of kind `project`, and one such request would stop them
-from reading any deletion request. So while a server of one of those versions is live (it reported within the last
-minute), no project deletion request is made:
+from reading any deletion request. A server that is cut off from Postgres keeps running, and one that stopped can
+start again with what its write-ahead log holds. So while a server of one of those versions runs, or reported within
+the last day, no project deletion request is made:
 
 - Deleting a project still answers at once, hides the project and revokes its keys. The deleted project's list of
   deletion requests shows its request of kind `project` as `pending`, with an `error` that names each server it
-  waits for by its WAL epoch and version.
-- Once no such server is live, the server that holds the `lifecycle` lease makes the request within about 90 seconds
-  of that server's last report (a server counts as live for 60 seconds, and the lease holder looks every 30), under
-  the id the list showed and with `requested_by` set to `system:upgrade`, and the purge runs as above.
+  waits for by its WAL epoch and version, as running or with the time of its last report.
+- Upgrade each server in place, keeping its data directory: it registers again under the same WAL epoch, with its
+  new version, and stops holding the purge within a minute. A server retired without an upgrade, or started with a
+  new data directory, holds the purge for a day after its last report.
+- Once no such server runs or has reported within the last day, the server that holds the `lifecycle` lease makes
+  the request at its next run, within 30 seconds, under the id the list showed and with `requested_by` set to
+  `system:upgrade`, and the purge runs as above.
 - Each server registers its version in Postgres every 5 seconds: an earlier server registers its bare release
   number, such as `0.1.4`, and a later one its release number followed by `+project-deletions`. Any server that
   registers a bare release number counts as an earlier one.
 
-Once a project deletion request exists, do not start a server of 0.1.4 or earlier against the same Postgres. While a
-project deletion is in progress, or when one was made after the oldest data in that server's write-ahead log arrived,
-it cannot read the deletion requests: it then ships nothing and holds up every deletion request until it is upgraded
-or stopped.
+Once a project deletion request exists, do not start a server of 0.1.4 or earlier against the same Postgres. It
+cannot read the deletion requests, so it records none of them: it ships nothing and holds up every deletion request
+until it is upgraded or stopped. While it runs, each pending deletion request that it has not recorded, in any
+project, has an `error` that names it by its WAL epoch and version and says to upgrade or stop it, and the
+**Deletion requests** list in **Settings**, **Retention** says "A server of an earlier version can't read this
+request. Ask an operator to upgrade or stop it, and the request goes on by itself." Once that server is upgraded or
+stopped, the request goes on within about 90 seconds.
