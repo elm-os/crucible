@@ -18,7 +18,10 @@
 #   partition_ids.tsv       _partition_id of sample rows (table, granularity, time in microseconds, id)
 #   service_identities.tsv  rows each identity counts in each table after access step A1, under both values of
 #                           users_without_row_policies_can_read_rows (a server-config switch, so two servers)
-#   checks.tsv              further access checks (probe, constraints, maintenance privileges)
+#   checks.tsv              the later schema steps' checks from each base schema (cloud, week, day), then further
+#                           access checks (probe, constraints, maintenance privileges)
+# and cluster mode records cluster_day.sql, cluster_identities.tsv, and cluster_checks.tsv: the later schema steps'
+# checks on each replica.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 
