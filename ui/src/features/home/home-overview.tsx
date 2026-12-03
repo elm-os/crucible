@@ -4,10 +4,13 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { Button } from "@ui-sdk/react/button";
 import type { ReactNode } from "react";
 import type { MetricsResponse } from "@/api/generated/MetricsResponse";
+import type { OrgRole } from "@/api/generated/OrgRole";
 import { EmptyState } from "@/components/empty-state";
 import { Section, SectionFrame } from "@/components/section";
 import { isWhole, MetaNotice } from "@/components/status";
 import { TimeSeriesChart } from "@/components/time-series-chart";
+import { NewProjectControl } from "@/features/settings/new-project";
+import { useAuth } from "@/lib/auth";
 import { formatCost, formatCount, formatDuration, formatDurationAxis } from "@/lib/format";
 import { useProject } from "@/lib/project";
 import { RANGE_PHRASE, type Range, useTimeRange } from "@/lib/time-range";
@@ -26,7 +29,36 @@ import { SetupCard } from "./setup-card";
 
 const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
 
+// Home reads one project's data: a session in no project is told what to do instead, and asks for nothing.
 export function HomeOverview() {
+  const auth = useAuth();
+  if (auth.mode === "session" && auth.session.projects.length === 0) {
+    return <NoProject role={auth.session.org.role} />;
+  }
+  return <ProjectOverview />;
+}
+
+function NoProject({ role }: { role: OrgRole }) {
+  return (
+    <SectionFrame title="Projects">
+      {role === "owner" || role === "admin" ? (
+        <EmptyState
+          kind="first-use"
+          title="This organization has no projects."
+          action={<NewProjectControl />}
+        >
+          Create one with New project.
+        </EmptyState>
+      ) : (
+        <EmptyState kind="unavailable" title="You aren't in any project.">
+          Ask an organization owner or admin to add you to one.
+        </EmptyState>
+      )}
+    </SectionFrame>
+  );
+}
+
+function ProjectOverview() {
   const project = useProject();
   const [range, setRange] = useTimeRange(project);
   const traces = useHomeMetrics(project, range, "traces");

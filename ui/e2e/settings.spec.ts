@@ -193,6 +193,68 @@ test.describe("settings: members", () => {
     await expect(page.getByText(link)).toHaveCount(0);
   });
 
+  test("invite with a project: it sends the project and the role on it, and an admin's invitation names none", async ({
+    page,
+    api,
+  }) => {
+    signedIn(api);
+    api.on(MEMBERS_PATH, json({ data: MEMBERS }));
+    const posts: Request[] = [];
+    api.on(INVITATIONS_PATH, (route) => {
+      if (route.request().method() !== "POST") return route.fulfill(json({ data: [] }));
+      posts.push(route.request());
+      const sent = route.request().postDataJSON() as { email: string };
+      return route.fulfill(
+        json(
+          { invitation: invitation({ email: sent.email }), accept_path: "/invite/?token=tok-1" },
+          201,
+        ),
+      );
+    });
+    await page.goto("/settings/members/");
+    await page.getByRole("button", { name: "Invite member" }).click();
+    const dialog = page.getByRole("dialog", { name: "Invite a member" });
+    await dialog.getByLabel("Email").fill("barbara@example.com");
+    const project = dialog.getByRole("combobox", { name: "Project", exact: true });
+    await expect(project).toHaveText("No project");
+    await expect(dialog.getByRole("combobox", { name: "Project role" })).toHaveCount(0);
+    await project.click();
+    await expect(page.getByRole("option")).toHaveText(["No project", "Checkout", "Search"]);
+    await page.getByRole("option", { name: "Search" }).click();
+    const projectRole = dialog.getByRole("combobox", { name: "Project role" });
+    await expect(projectRole).toHaveText("Member");
+    await projectRole.click();
+    await page.getByRole("option", { name: "Viewer" }).click();
+    await expectAccessible(page, "invite dialog with a project");
+    await dialog.getByRole("button", { name: "Create invitation" }).click();
+    const shown = page.getByRole("dialog", { name: "Send this link to barbara@example.com" });
+    await expect(shown).toBeVisible();
+    expect(posts[0]?.postDataJSON()).toEqual({
+      email: "barbara@example.com",
+      org_role: "member",
+      project_roles: [{ project_id: PROJECT_B, role: "viewer" }],
+    });
+
+    await shown.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: "Invite member" }).click();
+    await expect(project).toHaveText("No project");
+    await dialog.getByLabel("Email").fill("edsger@example.com");
+    await project.click();
+    await page.getByRole("option", { name: "Checkout" }).click();
+    await dialog.getByRole("combobox", { name: "Role", exact: true }).click();
+    await page.getByRole("option", { name: "Admin" }).click();
+    await expect(project).toBeDisabled();
+    await expect(project).toHaveText("No project");
+    await expect(dialog.getByText("Admins are admins of every project.")).toBeVisible();
+    await expect(dialog.getByRole("combobox", { name: "Project role" })).toHaveCount(0);
+    await expectAccessible(page, "invite dialog for an admin");
+    await dialog.getByRole("button", { name: "Create invitation" }).click();
+    await expect(
+      page.getByRole("dialog", { name: "Send this link to edsger@example.com" }),
+    ).toBeVisible();
+    expect(posts[1]?.postDataJSON()).toEqual({ email: "edsger@example.com", org_role: "admin" });
+  });
+
   test("revoke an invitation; an accepted one offers nothing", async ({ page, api }) => {
     signedIn(api);
     api.on(MEMBERS_PATH, json({ data: MEMBERS }));

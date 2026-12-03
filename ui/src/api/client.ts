@@ -75,6 +75,10 @@ import type { PayloadParams } from "./generated/PayloadParams";
 import type { Project } from "./generated/Project";
 import type { ProjectCreate } from "./generated/ProjectCreate";
 import type { ProjectList } from "./generated/ProjectList";
+import type { ProjectMember } from "./generated/ProjectMember";
+import type { ProjectMemberAdd } from "./generated/ProjectMemberAdd";
+import type { ProjectMemberList } from "./generated/ProjectMemberList";
+import type { ProjectMemberPatch } from "./generated/ProjectMemberPatch";
 import type { ProjectPatch } from "./generated/ProjectPatch";
 import type { Retention } from "./generated/Retention";
 import type { RetentionUpdate } from "./generated/RetentionUpdate";
@@ -687,6 +691,36 @@ export async function setOrgMemberRole(userId: string, body: OrgMemberPatch): Pr
 
 export async function removeOrgMember(userId: string): Promise<void> {
   await call(`/org/members/${encodeURIComponent(userId)}`, "session", { method: "DELETE" });
+}
+
+export async function listProjectMembers(
+  project: string,
+  signal?: AbortSignal,
+): Promise<ProjectMemberList> {
+  const path = projectPath(project, "/members");
+  return read<ProjectMemberList>(await call(path, "session", { signal }));
+}
+
+export async function addProjectMember(
+  project: string,
+  body: ProjectMemberAdd,
+): Promise<ProjectMember> {
+  const path = projectPath(project, "/members");
+  return read<ProjectMember>(await call(path, "session", { method: "POST", body }));
+}
+
+export async function setProjectMemberRole(
+  project: string,
+  userId: string,
+  body: ProjectMemberPatch,
+): Promise<ProjectMember> {
+  const path = projectPath(project, `/members/${encodeURIComponent(userId)}`);
+  return read<ProjectMember>(await call(path, "session", { method: "PATCH", body }));
+}
+
+export async function removeProjectMember(project: string, userId: string): Promise<void> {
+  const path = projectPath(project, `/members/${encodeURIComponent(userId)}`);
+  await call(path, "session", { method: "DELETE" });
 }
 
 export async function listInvitations(signal?: AbortSignal): Promise<InvitationList> {

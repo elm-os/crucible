@@ -54,11 +54,11 @@ export function ApiKeysSettings() {
     return (
       <SectionFrame title={TITLE}>
         {org.role === "owner" || org.role === "admin" ? (
-          <EmptyState kind="first-use" title="This organization has no projects yet.">
+          <EmptyState kind="first-use" title="This organization has no projects.">
             API keys belong to a project. Create one with New project, and its keys page opens here.
           </EmptyState>
         ) : (
-          <EmptyState kind="unavailable" title="You aren't in any project yet.">
+          <EmptyState kind="unavailable" title="You aren't in any project.">
             Ask an organization owner or admin to add you to one.
           </EmptyState>
         )}

@@ -73,7 +73,9 @@ test.describe("settings: organization", () => {
     );
     await region(page).getByLabel("Allowed email domains").fill("example.com, @Example.org");
     await region(page).getByRole("radio", { name: "Only projects they're added to" }).click();
-    await expect(page.getByText("POST /api/v1/projects/{project_id}/members")).toBeVisible();
+    await expect(
+      page.getByText("Add people to a project on its Settings > Project page, under Members."),
+    ).toBeVisible();
     await region(page).getByRole("button", { name: "Save settings" }).click();
     await expect(region(page).getByText("Saved.")).toBeVisible();
     const patch = patches.find((sent) => sent.method() === "PATCH");

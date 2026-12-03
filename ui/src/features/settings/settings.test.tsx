@@ -86,6 +86,16 @@ function dialogRef(title: string): string {
   return ref;
 }
 
+const snapshotOf = (label: string) =>
+  agent.snapshot().find((entry) => !entry.offPage && entry.label === label);
+// A step on "Role" or "Project" alone would also match "Project role", so it names the field by its ref.
+const refOf = (label: string) => snapshotOf(label)?.ref ?? label;
+
+async function run(steps: { ref: string; action: string; args?: unknown[] }[]) {
+  const result = await act(() => agent.act({ steps }));
+  expect(result.ok, result.error?.message).toBe(true);
+}
+
 const member = (fields: Partial<OrgMember>): OrgMember => ({
   user_id: "u-2",
   email: "grace@example.com",
@@ -221,6 +231,90 @@ describe("members", () => {
     await act(async () => screen.getByRole("button", { name: "Invite member" }).click());
     expect(await screen.findByRole("dialog", { name: "Invite a member" })).toBeTruthy();
     expect(screen.queryByText(link)).toBeNull();
+  });
+
+  test("an invitation with a project sends the role chosen on it", async () => {
+    signIn("admin");
+    serve({
+      "GET /api/v1/org/members": json(MEMBERS),
+      "GET /api/v1/org/invitations": json({ data: [] }),
+      "POST /api/v1/org/invitations": json(
+        {
+          invitation: invitation({
+            email: "barbara@example.com",
+            project_roles: [{ project_id: PROJECT_A, role: "viewer" }],
+          }),
+          accept_path: "/invite/?token=tok-2",
+        },
+        201,
+      ),
+    });
+    renderPage(<MembersSettings />);
+    expect(await screen.findByText("No invitations yet.")).toBeTruthy();
+    await run([
+      { ref: "Invite member", action: "press" },
+      { ref: "Email", action: "setValue", args: ["barbara@example.com"] },
+    ]);
+    // No project at first, and only the session's projects to choose from.
+    expect(snapshotOf("Project")?.value).toBe("none");
+    expect(snapshotOf("Project")?.items?.map((item) => item.label)).toEqual([
+      "No project",
+      "Checkout",
+      "Search",
+    ]);
+    expect(snapshotOf("Project role")).toBeUndefined();
+    await run([{ ref: refOf("Project"), action: "setValue", args: ["Checkout"] }]);
+    expect(snapshotOf("Project role")?.value).toBe("member");
+    expect(snapshotOf("Project role")?.items?.map((item) => item.label)).toEqual([
+      "Admin",
+      "Member",
+      "Viewer",
+    ]);
+    await run([
+      { ref: refOf("Project role"), action: "setValue", args: ["Viewer"] },
+      { ref: "Create invitation", action: "press" },
+    ]);
+    expect(await screen.findByText(`${window.location.origin}/invite/?token=tok-2`)).toBeTruthy();
+    const [post] = requests("POST /api/v1/org/invitations");
+    expect(JSON.parse(String(post?.body))).toEqual({
+      email: "barbara@example.com",
+      org_role: "member",
+      project_roles: [{ project_id: PROJECT_A, role: "viewer" }],
+    });
+  });
+
+  test("an admin's invitation names no project: the picker turns off and says why", async () => {
+    signIn("owner");
+    serve({
+      "GET /api/v1/org/members": json(MEMBERS),
+      "GET /api/v1/org/invitations": json({ data: [] }),
+      "POST /api/v1/org/invitations": json(
+        {
+          invitation: invitation({ email: "edsger@example.com", org_role: "admin" }),
+          accept_path: "/invite/?token=tok-3",
+        },
+        201,
+      ),
+    });
+    renderPage(<MembersSettings />);
+    expect(await screen.findByText("No invitations yet.")).toBeTruthy();
+    await run([
+      { ref: "Invite member", action: "press" },
+      { ref: "Email", action: "setValue", args: ["edsger@example.com"] },
+    ]);
+    await run([{ ref: refOf("Project"), action: "setValue", args: ["Search"] }]);
+    expect(snapshotOf("Project role")).toBeTruthy();
+    await run([{ ref: refOf("Role"), action: "setValue", args: ["Admin"] }]);
+    expect(screen.getByText("Admins are admins of every project.")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Project" })).toHaveProperty("disabled", true);
+    expect(snapshotOf("Project")?.value).toBe("none");
+    expect(snapshotOf("Project role")).toBeUndefined();
+    await run([{ ref: "Create invitation", action: "press" }]);
+    expect(await screen.findByText(`${window.location.origin}/invite/?token=tok-3`)).toBeTruthy();
+    expect(JSON.parse(String(requests("POST /api/v1/org/invitations")[0]?.body))).toEqual({
+      email: "edsger@example.com",
+      org_role: "admin",
+    });
   });
 
   test("a role change the server refuses says why, and the menu keeps the current role", async () => {
@@ -386,7 +480,7 @@ describe("API keys", () => {
     setAuth({ mode: "session", session: sessionInfo({ projects: [] }) });
     window.history.replaceState(null, "", "/settings/api-keys/");
     renderPage(<ApiKeysSettings />);
-    expect(screen.getByText("This organization has no projects yet.")).toBeTruthy();
+    expect(screen.getByText("This organization has no projects.")).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

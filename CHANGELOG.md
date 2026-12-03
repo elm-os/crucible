@@ -4,6 +4,20 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 
 ## [Unreleased]
 
+- Settings > Project has a Members section for project admins. It lists the people added to the project with their
+  name, email and role, changes a member's role, removes a member after asking, and its Add member dialog gives
+  someone in the organization a role on the project (Admin, Member or Viewer; Member by default). The picker leaves
+  out people already listed and the organization's owners and admins, who are admins of every project. With
+  "Only projects they're added to" chosen, the Organization page points there. In 0.1.4 people were added to a
+  project only through `POST /api/v1/projects/{project_id}/members`.
+- The Invite member dialog on Settings > Members takes an optional project and a project role (Admin, Member or
+  Viewer; Member by default), which the person gets on that project when they accept. With Admin as the
+  organization role the project picker is turned off and says that admins are admins of every project.
+- Home tells someone in no project what to do and requests nothing: an organization owner or admin reads "This
+  organization has no projects." with New project, and anyone else reads "You aren't in any project." with "Ask an
+  organization owner or admin to add you to one." In 0.1.4 Home asked for a placeholder project's numbers and every
+  card said the data was not in the project. Settings > Project and Settings > API keys use the same two titles.
+
 ## [0.1.4] - 2026-12-03
 
 Exports of any size complete and long reads stay within ClickHouse's request limits, the trace page shows the

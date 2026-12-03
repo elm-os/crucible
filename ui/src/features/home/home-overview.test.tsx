@@ -204,6 +204,45 @@ async function settled(reads: string[]) {
   await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
 }
 
+describe("home without a project", () => {
+  test.each([
+    ["owner", "This organization has no projects.", "Create one with New project."],
+    ["admin", "This organization has no projects.", "Create one with New project."],
+    [
+      "member",
+      "You aren't in any project.",
+      "Ask an organization owner or admin to add you to one.",
+    ],
+    [
+      "viewer",
+      "You aren't in any project.",
+      "Ask an organization owner or admin to add you to one.",
+    ],
+  ] as const)(
+    "an organization %s in no project is told what to do, and nothing is requested",
+    async (role, title, next) => {
+      signIn({ org: { ...sessionInfo().org, role }, projects: [] });
+      renderHome();
+      expect(screen.getByText(title)).toBeTruthy();
+      expect(screen.getByText(next)).toBeTruthy();
+      expect(screen.queryByRole("region", { name: "Traces" })).toBeNull();
+      expect(setupRegion()).toBeNull();
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test("owners and admins get New project right there; members and viewers don't", () => {
+    signIn({ projects: [] });
+    const { unmount } = renderHome();
+    expect(screen.getByRole("button", { name: "New project" })).toBeTruthy();
+    unmount();
+    signIn({ org: { ...sessionInfo().org, role: "member" }, projects: [] });
+    renderHome();
+    expect(screen.queryByRole("button", { name: "New project" })).toBeNull();
+  });
+});
+
 describe("the home tiles and charts", () => {
   test("each tile shows its headline from its own query", async () => {
     answer((measures) => {
