@@ -51,6 +51,11 @@ text_enum! {
 /// A node is live while its latest heartbeat is at most this old on the database clock (contract 13.3).
 pub const LIVE_WITHIN: Duration = Duration::from_secs(60);
 
+/// A node whose latest heartbeat is at most this old on the database clock may still be running, cut off from
+/// Postgres, or may come back with what its WAL holds (contract 13.4): while a node that cannot read a deletion request
+/// of kind `project` reported within it, no such request is made.
+pub const RECENT_WITHIN: Duration = Duration::from_secs(86_400);
+
 /// A node of the deployment (contract 11.1): one WAL directory.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Node {

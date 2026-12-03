@@ -4,8 +4,8 @@
 
 use crucible_control::{
     ApiKey, AuthProvider, ControlTx, DeletionRequest, Invitation, JsonDoc, KeyChangeKind, KeyScope,
-    LIVE_WITHIN, Node, OneTimeToken, Org, OrgMembership, OrgRole, Project, ProjectAccess,
-    ProjectMembership, ProjectRole, ProviderKind, Secret, TokenKind, TxError, User, transaction,
+    Node, OneTimeToken, Org, OrgMembership, OrgRole, Project, ProjectAccess, ProjectMembership,
+    ProjectRole, ProviderKind, RECENT_WITHIN, Secret, TokenKind, TxError, User, transaction,
 };
 use crucible_records::{ApiKeyId, DeletionRequestId, ProjectId, Timestamp, UserId, Uuid};
 
@@ -1041,11 +1041,12 @@ impl Identity {
                         other => other,
                     })?;
                 // With the project's row, so that a deleted project has the request that purges it. A server of
-                // an earlier version cannot read that request, and one such row would stall it: while one is live,
-                // the server that holds the `lifecycle` lease makes the request once none is (contract 13.4).
+                // an earlier version cannot read that request, and one such row would stall it: while one runs or
+                // reported within a day, the server that holds the `lifecycle` lease makes the request once none
+                // does (contract 13.4).
                 let readable = tx
                     .lifecycle()
-                    .live_nodes(LIVE_WITHIN)
+                    .live_nodes(RECENT_WITHIN)
                     .await?
                     .iter()
                     .all(Node::reads_project_requests);

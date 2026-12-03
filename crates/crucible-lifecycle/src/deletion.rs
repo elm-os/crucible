@@ -34,8 +34,8 @@ use std::time::Duration;
 
 use crucible_auth::stored_project_scope;
 use crucible_control::{
-    ActionKind, ActionState, DeletionRequest, DeletionSelector, LifecycleAction, Node, NodeAck,
-    TxError, duration_micros,
+    ActionKind, ActionState, DeletionRequest, DeletionSelector, LIVE_WITHIN, LifecycleAction, Node,
+    NodeAck, RECENT_WITHIN, TxError, duration_micros,
 };
 use crucible_env::StoreError;
 use crucible_export::FilesError;
@@ -1198,51 +1198,55 @@ pub(crate) fn earlier_deletion_id(project_id: ProjectId) -> DeletionRequestId {
     DeletionRequestId::from_uuid(project_id.uuid())
 }
 
-/// Why no project deletion request can be made now: a live node runs 0.1.4 or earlier, which cannot read one, and one
-/// such row would fail its every read of deletion requests (contract 13.4). The text names each such node and what to
-/// do; `None` when every live node reads them.
-pub(crate) fn held(live: &[Node]) -> Option<String> {
-    let earlier: Vec<String> = live
+/// Why no project deletion request can be made now: a server of 0.1.4 or earlier, which cannot read one, and one such
+/// row would fail its every read of deletion requests, is running or reported within [`RECENT_WITHIN`], so it may still
+/// run cut off from Postgres or come back with what its WAL holds (contract 13.4). `recent` is the nodes that reported
+/// within [`RECENT_WITHIN`] of `db_now`, the database clock. The text names each such node, as running while it reported
+/// within [`LIVE_WITHIN`] and otherwise with the time of its last report, and says what to do; `None` when every one of
+/// them reads project deletion requests.
+pub(crate) fn held(recent: &[Node], db_now: Timestamp) -> Option<String> {
+    let running_since = db_now.saturating_add_micros(-duration_micros(LIVE_WITHIN));
+    let earlier: Vec<String> = recent
         .iter()
         .filter(|node| !node.reads_project_requests())
         .map(|node| {
+            let state = if node.heartbeat_at >= running_since {
+                "is running".to_owned()
+            } else {
+                format!("last reported at {}", node.heartbeat_at)
+            };
             format!(
-                "the server with WAL epoch {} ({})",
+                "the server with WAL epoch {} ({}) {state}",
                 node.wal_epoch, node.version
             )
         })
         .collect();
     (!earlier.is_empty()).then(|| {
         format!(
-            "the purge waits until every server runs a version later than 0.1.4, which can read it; still on an \
-             earlier version: {}. Upgrade or stop it, and the purge starts within about 90 seconds",
-            earlier.join(", ")
+            "the purge waits until every server of 0.1.4 or earlier is upgraded or has not reported for a day, because \
+             such a server cannot read a project deletion request: {}. Upgrade or stop each one: an upgraded server \
+             that keeps its data directory stops holding the purge within a minute, and a stopped one a day after its \
+             last report",
+            earlier.join("; ")
         )
     })
 }
 
 /// Makes the project deletion request of every deleted project that has none (contract 13.4): a project deleted before
 /// deleting a project made that request, by this version or by an older server during an upgrade, or while a server
-/// of an earlier version was live, is purged as one deleted now. Nothing is made while a live node cannot read such a
-/// request ([`held`]); the run warns which nodes hold it, and the list of the project's deletion requests says so.
-/// Each request is made under one idempotency key per project and with the project's id, so leaders that race make it
-/// once, and a later run finds nothing to do.
-async fn request_earlier_deletions(ctx: &LeaderCtx, shared: &Shared) -> JobResult {
+/// of an earlier version ran or had reported within a day, is purged as one deleted now. Nothing is made while a node
+/// that cannot read such a request runs or reported within [`RECENT_WITHIN`] ([`held`]); the run warns which nodes hold
+/// it, and the list of the project's deletion requests says so. Each request is made under one idempotency key per
+/// project and with the project's id, so leaders that race make it once, and a later run finds nothing to do.
+async fn request_earlier_deletions(ctx: &LeaderCtx) -> JobResult {
     let unrequested = ctx.store().lifecycle().deleted_without_request().await?;
     if unrequested.is_empty() {
         return Ok(());
     }
-    let live = ctx
-        .store()
-        .lifecycle()
-        .live_nodes(shared.config.live_within)
-        .await?;
-    if let Some(why) = held(&live) {
-        tracing::warn!(
-            projects = unrequested.len(),
-            why,
-            "the purge of a deleted project waits for every server to run a version that can read it"
-        );
+    let recent = ctx.store().lifecycle().live_nodes(RECENT_WITHIN).await?;
+    let db_now = ctx.store().db_now().await?;
+    if let Some(why) = held(&recent, db_now) {
+        tracing::warn!(projects = unrequested.len(), "{why}");
         return Ok(());
     }
     for project_id in unrequested {
@@ -1276,7 +1280,7 @@ async fn request_earlier_deletions(ctx: &LeaderCtx, shared: &Shared) -> JobResul
 /// One pass of the deletion executor.
 pub(crate) async fn run(ctx: LeaderCtx, shared: Arc<Shared>) -> JobResult {
     advance(&ctx, &shared).await?;
-    request_earlier_deletions(&ctx, &shared).await?;
+    request_earlier_deletions(&ctx).await?;
     let requests = ctx.store().lifecycle().open_requests().await?;
     if requests.is_empty() {
         return Ok(());
