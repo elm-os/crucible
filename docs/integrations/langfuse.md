@@ -91,7 +91,7 @@ curl -u "$LANGFUSE_PUBLIC_KEY:$LANGFUSE_SECRET_KEY" -X POST "$LANGFUSE_BASE_URL/
 | User | `user.id`, `langfuse.user.id` |
 | Session | `session.id`, `langfuse.session.id` |
 | Trace tags | `langfuse.trace.tags` |
-| Trace public (`trace_public` in SQL, not the trace's Public flag) | `langfuse.trace.public` |
+| Trace public: **Public** on the trace page, and `trace_public` in SQL | `langfuse.trace.public` |
 | Environment, release, version | `langfuse.environment`, `langfuse.release`, `langfuse.version` |
 
 - `propagate_attributes` (Python) and `propagateAttributes` (JavaScript) write the user, session, tags, trace name,

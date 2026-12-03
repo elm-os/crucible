@@ -44,8 +44,8 @@ Only spans exported after the switch reach Crucible.
 Everything the SDK records on spans:
 
 - **Traces**: name, user, session, tags, metadata, environment, release and version, including the attributes
-  `propagate_attributes` writes onto every span in its scope. The public flag is stored as `trace_public`, which the
-  SQL workspace reads; it does not set the trace's Public flag in Crucible.
+  `propagate_attributes` writes onto every span in its scope. The public flag turns on **Public** on the trace page,
+  and the SQL workspace reads it as `trace_public`.
 - **Observations**: all ten types (span, generation, event, embedding, agent, tool, chain, retriever, evaluator,
   guardrail), level, status message, input, output and metadata.
 - **Generations**: model, model parameters, token usage, cost, completion start time, and the prompt's name and
