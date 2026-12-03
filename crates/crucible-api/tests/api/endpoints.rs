@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::world::{GRACE, NOW, World, failed_generation, span, trace};
 use crate::{api, api_without_store, get, other_key, path, run, send, window};
@@ -114,14 +114,40 @@ fn every_endpoint_answers_with_its_wire_shape() {
         assert_eq!(spans[2]["cost_source"], "calculated");
         assert_eq!(spans[0]["status_message"], "");
         assert_eq!(spans[0]["cost_source"], "none");
+        // The generation named only the request model, and the fields mapped from its attributes.
+        assert_eq!(spans[2]["model"], "");
+        assert_eq!(spans[2]["model_requested"], "gpt-4o-mini");
+        assert_eq!(spans[2]["provider"], "openai");
+        assert_eq!(spans[2]["finish_reasons"], json!(["stop"]));
+        assert_eq!(spans[2]["prompt_name"], "support-triage");
+        assert_eq!(spans[2]["prompt_version"], "3");
+        assert_eq!(spans[2]["version"], "2.1.0");
+        assert_eq!(
+            spans[2]["completion_start_time"],
+            "2026-11-17T09:29:02.120000Z"
+        );
+        assert_eq!(spans[0]["model_requested"], "");
+        assert_eq!(spans[0]["finish_reasons"], json!([]));
+        assert_eq!(spans[0]["completion_start_time"], Value::Null);
         assert_whole(&detail.body);
         insta::assert_snapshot!("trace_detail", detail.pretty());
         // A trace only the recent index holds has none of it yet.
         let recent = get(&api, &path(1, &format!("/traces/{}", trace(2)))).await;
         assert_eq!(recent.status, StatusCode::OK, "{:#}", recent.body);
         for span in recent.body["spans"].as_array().unwrap() {
-            assert_eq!(span["status_message"], Value::Null, "{span:#}");
-            assert_eq!(span["cost_source"], Value::Null, "{span:#}");
+            for field in [
+                "status_message",
+                "cost_source",
+                "model_requested",
+                "provider",
+                "finish_reasons",
+                "prompt_name",
+                "prompt_version",
+                "version",
+                "completion_start_time",
+            ] {
+                assert_eq!(span[field], Value::Null, "{field}: {span:#}");
+            }
         }
         // `hint_time` is accepted in place of a window, and changes nothing.
         let hinted = path(1, &format!("/traces/{}?hint_time={}", trace(1), ago(60)));
@@ -147,6 +173,7 @@ fn every_endpoint_answers_with_its_wire_shape() {
             "disk quota exceeded"
         );
         assert_eq!(children.body["data"][1]["cost_source"], "calculated");
+        assert_eq!(children.body["data"][1]["model_requested"], "gpt-4o-mini");
         assert_whole(&children.body);
         insta::assert_snapshot!("span_children", children.pretty());
 

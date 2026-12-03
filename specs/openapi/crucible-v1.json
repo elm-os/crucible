@@ -17671,10 +17671,17 @@
           "start_time",
           "end_time",
           "duration_us",
+          "completion_start_time",
           "status_code",
           "status_message",
           "level",
           "model",
+          "model_requested",
+          "provider",
+          "finish_reasons",
+          "prompt_name",
+          "prompt_version",
+          "version",
           "total_cost_usd",
           "cost_source",
           "input_tokens",
@@ -17698,6 +17705,14 @@
               }
             ]
           },
+          "completion_start_time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the first output token arrived; null when the span did not say, and while only the recent index\nholds the span."
+          },
           "cost_source": {
             "oneOf": [
               {
@@ -17717,6 +17732,16 @@
             "type": "string",
             "format": "date-time",
             "description": "The span end."
+          },
+          "finish_reasons": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Why the model stopped, in the span's order; empty when it gave no reason. Null while only the recent index\nholds the span."
           },
           "input_tokens": {
             "$ref": "#/components/schemas/SafeU64",
@@ -17748,6 +17773,13 @@
             "type": "string",
             "description": "The model the provider reported; empty for spans without one."
           },
+          "model_requested": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model the request named, which prices a span whose provider reported no model; empty for spans\nwithout one. Null while only the recent index holds the span."
+          },
           "name": {
             "type": "string",
             "description": "The span name."
@@ -17773,6 +17805,27 @@
               "null"
             ],
             "description": "The parent span, or null for a root span."
+          },
+          "prompt_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the prompt the span used; empty when it named none. Null while only the recent index holds\nthe span."
+          },
+          "prompt_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version of that prompt; empty when the span named none. Null while only the recent index holds the\nspan."
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model provider the span named; empty for spans without one. Null while only the recent index holds\nthe span."
           },
           "saturated": {
             "type": "boolean",
@@ -17806,6 +17859,13 @@
           "total_tokens": {
             "$ref": "#/components/schemas/SafeU64",
             "description": "Total tokens."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The span's version, which the span list's `version` filter tests; empty when the span set none. Null\nwhile only the recent index holds the span."
           }
         }
       },
@@ -17824,6 +17884,7 @@
           "status_message",
           "level",
           "model",
+          "model_requested",
           "environment",
           "user_id",
           "session_id",
@@ -17859,6 +17920,13 @@
           "model": {
             "type": "string",
             "description": "The model the provider reported; empty for spans without one."
+          },
+          "model_requested": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model the request named, which prices a span whose provider reported no model; empty for spans\nwithout one. Null while only the recent index holds the span."
           },
           "name": {
             "type": "string",

@@ -97,8 +97,10 @@ pub fn text(value: &str) -> Value {
     Value::String(value.to_owned())
 }
 
-/// A failed generation of project 1, as [`span`] makes it, whose `span_core` row holds what the recent index does
-/// not keep: the status message "disk quota exceeded" and a cost calculated from the price table.
+/// A failed generation of project 1 that named only the request model, as [`span`] makes it, whose `span_core`
+/// row holds what the recent index does not keep: the status message "disk quota exceeded", a cost calculated
+/// from the price table, the requested model "gpt-4o-mini", the provider "openai", the finish reason "stop", the
+/// prompt "support-triage" version 3, the version "2.1.0" and a first token 120 ms after the start.
 pub fn failed_generation(
     world: &mut World,
     trace_n: u64,
@@ -115,6 +117,16 @@ pub fn failed_generation(
         vec![
             ("status_message", text("disk quota exceeded")),
             ("cost_source", Value::Enum(CostSource::Calculated.value())),
+            ("model_requested", text("gpt-4o-mini")),
+            ("provider", text("openai")),
+            ("finish_reasons", Value::Array(vec![text("stop")])),
+            ("prompt_name", text("support-triage")),
+            ("prompt_version", text("3")),
+            ("version", text("2.1.0")),
+            (
+                "completion_start_time",
+                Value::Time(start.saturating_add_micros(120_000)),
+            ),
         ],
     );
     entry

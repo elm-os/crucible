@@ -29,6 +29,10 @@ pub struct Span {
     pub end_time: String,
     /// `end_time - start_time` in microseconds.
     pub duration_us: SafeU64,
+    /// When the first output token arrived; null when the span did not say, and while only the recent index
+    /// holds the span.
+    #[schema(format = DateTime, required = true)]
+    pub completion_start_time: Option<String>,
     /// The span's status.
     pub status_code: StatusCode,
     /// The span's status message, cut to its first 1,024 bytes; the SQL workspace's spans view holds all of it.
@@ -39,6 +43,30 @@ pub struct Span {
     pub level: Level,
     /// The model the provider reported; empty for spans without one.
     pub model: String,
+    /// The model the request named, which prices a span whose provider reported no model; empty for spans
+    /// without one. Null while only the recent index holds the span.
+    #[schema(required = true)]
+    pub model_requested: Option<String>,
+    /// The model provider the span named; empty for spans without one. Null while only the recent index holds
+    /// the span.
+    #[schema(required = true)]
+    pub provider: Option<String>,
+    /// Why the model stopped, in the span's order; empty when it gave no reason. Null while only the recent index
+    /// holds the span.
+    #[schema(required = true)]
+    pub finish_reasons: Option<Vec<String>>,
+    /// The name of the prompt the span used; empty when it named none. Null while only the recent index holds
+    /// the span.
+    #[schema(required = true)]
+    pub prompt_name: Option<String>,
+    /// The version of that prompt; empty when the span named none. Null while only the recent index holds the
+    /// span.
+    #[schema(required = true)]
+    pub prompt_version: Option<String>,
+    /// The span's version, which the span list's `version` filter tests; empty when the span set none. Null
+    /// while only the recent index holds the span.
+    #[schema(required = true)]
+    pub version: Option<String>,
     /// The span's cost in USD.
     pub total_cost_usd: f64,
     /// Where `total_cost_usd` came from: `calculated` from the price table, `provided` with the span, or `none`

@@ -95,6 +95,10 @@ fn every_tool_answers_with_its_shape() {
         assert_eq!(spans[2]["cost_source"], "calculated");
         assert_eq!(spans[0]["status_message"], "");
         assert_eq!(spans[0]["cost_source"], "none");
+        // The generation named only the request model.
+        assert_eq!(spans[2]["model"], "");
+        assert_eq!(spans[2]["model_requested"], "gpt-4o-mini");
+        assert_eq!(spans[0]["model_requested"], "");
         assert_whole(&stored);
         insta::assert_snapshot!("get_trace", pretty(&stored));
 
@@ -107,6 +111,7 @@ fn every_tool_answers_with_its_shape() {
         assert!(spans.iter().all(|span| span["output_preview"].is_null()));
         assert!(spans.iter().all(|span| span["status_message"].is_null()));
         assert!(spans.iter().all(|span| span["cost_source"].is_null()));
+        assert!(spans.iter().all(|span| span["model_requested"].is_null()));
 
         let children = client
             .output(
@@ -120,6 +125,7 @@ fn every_tool_answers_with_its_shape() {
         assert_eq!(data[1]["child_count"], 0);
         assert_eq!(data[1]["status_message"], "disk quota exceeded");
         assert_eq!(data[1]["cost_source"], "calculated");
+        assert_eq!(data[1]["model_requested"], "gpt-4o-mini");
         assert_eq!(children["has_more"], false);
         assert_whole(&children);
         insta::assert_snapshot!("get_span_children", pretty(&children));

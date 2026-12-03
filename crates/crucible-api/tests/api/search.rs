@@ -204,6 +204,7 @@ fn hits_come_newest_first_with_highlights_and_page_by_cursor() {
         let span = &first.body["data"][0]["span"];
         assert_eq!(span["status_message"], "");
         assert_eq!(span["cost_source"], "none");
+        assert_eq!(span["model_requested"], "");
 
         body["cursor"] = first.body["next_cursor"].clone();
         let second = search(&api, &body).await;

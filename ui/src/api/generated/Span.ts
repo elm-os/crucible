@@ -39,6 +39,11 @@ end_time: string,
  */
 duration_us: SafeU64, 
 /**
+ * When the first output token arrived; null when the span did not say, and while only the recent index
+ * holds the span.
+ */
+completion_start_time: string | null, 
+/**
  * The span's status.
  */
 status_code: StatusCode, 
@@ -55,6 +60,36 @@ level: Level,
  * The model the provider reported; empty for spans without one.
  */
 model: string, 
+/**
+ * The model the request named, which prices a span whose provider reported no model; empty for spans
+ * without one. Null while only the recent index holds the span.
+ */
+model_requested: string | null, 
+/**
+ * The model provider the span named; empty for spans without one. Null while only the recent index holds
+ * the span.
+ */
+provider: string | null, 
+/**
+ * Why the model stopped, in the span's order; empty when it gave no reason. Null while only the recent index
+ * holds the span.
+ */
+finish_reasons: Array<string> | null, 
+/**
+ * The name of the prompt the span used; empty when it named none. Null while only the recent index holds
+ * the span.
+ */
+prompt_name: string | null, 
+/**
+ * The version of that prompt; empty when the span named none. Null while only the recent index holds the
+ * span.
+ */
+prompt_version: string | null, 
+/**
+ * The span's version, which the span list's `version` filter tests; empty when the span set none. Null
+ * while only the recent index holds the span.
+ */
+version: string | null, 
 /**
  * The span's cost in USD.
  */

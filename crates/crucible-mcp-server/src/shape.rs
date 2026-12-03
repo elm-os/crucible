@@ -142,6 +142,9 @@ pub(crate) struct SpanRow {
     level: &'static str,
     /// The model that answered, for a generation.
     model: String,
+    /// The model the request named, which prices a span whose provider reported no model; empty when none.
+    /// Null while the span is only in the recent index.
+    model_requested: Option<String>,
     /// The cost in USD.
     total_cost_usd: f64,
     /// Where the cost came from: `calculated` from the price table, `provided` with the span, or `none` when it
@@ -190,6 +193,7 @@ impl SpanRow {
             status_message: span.status_message().map(str::to_owned),
             level: summary.level.as_str(),
             model: summary.model.to_string(),
+            model_requested: span.model_requested().map(str::to_owned),
             total_cost_usd: usd_from_nanos(summary.total_cost_nusd.nanos()),
             cost_source: span.cost_source().map(|source| source.as_str()),
             input_tokens: s.u64(summary.input_tokens).get(),
@@ -211,8 +215,9 @@ impl SpanRow {
         self.previews_omitted = true;
     }
 
-    /// The largest span row: its name, status message, model and previews at the caps of contract 3.1 and of
-    /// the read (1,024, 1,024, 256 and 1,024 bytes), all control characters, which JSON escapes most.
+    /// The largest span row: its name, status message, model, requested model and previews at the caps of
+    /// contract 3.1 and of the read (1,024, 1,024, 256, 256 and 1,024 bytes), all control characters, which JSON
+    /// escapes most.
     #[cfg(test)]
     pub(crate) fn at_caps() -> Self {
         let control = |bytes: usize| "\u{1}".repeat(bytes);
@@ -228,6 +233,7 @@ impl SpanRow {
             status_message: Some(control(1_024)),
             level: "error",
             model: control(256),
+            model_requested: Some(control(256)),
             total_cost_usd: 0.000_123_4,
             cost_source: Some("calculated"),
             input_tokens: 1_234,
@@ -355,6 +361,9 @@ pub(crate) struct SpanListRow {
     level: &'static str,
     /// The model that answered, for a generation.
     model: String,
+    /// The model the request named, which prices a span whose provider reported no model; empty when none.
+    /// Null while the span is only in the recent index.
+    model_requested: Option<String>,
     /// The span's environment.
     environment: String,
     /// The user the span names; empty when none.
@@ -396,6 +405,7 @@ impl SpanListRow {
                     status_message: span.status_message().map(str::to_owned),
                     level: summary.level.as_str(),
                     model: summary.model.to_string(),
+                    model_requested: span.model_requested().map(str::to_owned),
                     environment: summary.environment.to_string(),
                     user_id: summary.user_id.to_string(),
                     session_id: summary.session_id.to_string(),
@@ -613,6 +623,7 @@ mod tests {
             status_message: Some(String::new()),
             level: "default",
             model,
+            model_requested: Some(String::new()),
             total_cost_usd: 0.000_123_4,
             cost_source: Some("calculated"),
             input_tokens: 1_234,
@@ -641,6 +652,7 @@ mod tests {
             status_message: Some(control(1_024)),
             level: "error",
             model: control(256),
+            model_requested: Some(control(256)),
             environment: control(128),
             user_id: control(512),
             session_id: control(512),
@@ -679,7 +691,7 @@ mod tests {
 
     #[test]
     fn a_row_at_the_field_caps_fits_a_result_on_its_own() {
-        // The caps of contract 3.1: a name of 1,024 bytes, a model of 256 and previews of 1,024, and a status
+        // The caps of contract 3.1: a name of 1,024 bytes, models of 256 and previews of 1,024, and a status
         // message read to 1,024 bytes.
         let span = SpanRow::at_caps();
         assert!(rows_per_result(&span) >= 1);

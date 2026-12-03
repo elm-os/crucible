@@ -67,6 +67,58 @@ impl TraceSpan {
         }
     }
 
+    /// The model the request named; empty when it named none. The recent index does not keep it, so a span that
+    /// only the index holds has none.
+    pub fn model_requested(&self) -> Option<&str> {
+        self.text(SpanCoreCol::ModelRequested)
+    }
+
+    /// The span's provider, as [`TraceSpan::model_requested`] says of the requested model.
+    pub fn provider(&self) -> Option<&str> {
+        self.text(SpanCoreCol::Provider)
+    }
+
+    /// Why the model stopped, in the span's order; empty when it gave no reason. The recent index does not keep
+    /// them, so a span that only the index holds has none.
+    pub fn finish_reasons(&self) -> Option<Vec<&str>> {
+        match self.core_value(SpanCoreCol::FinishReasons)? {
+            Value::Array(reasons) => Some(
+                reasons
+                    .iter()
+                    .filter_map(|reason| match reason {
+                        Value::String(reason) => Some(reason.as_str()),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// The name of the prompt the span used, as [`TraceSpan::model_requested`] says of the requested model.
+    pub fn prompt_name(&self) -> Option<&str> {
+        self.text(SpanCoreCol::PromptName)
+    }
+
+    /// The version of the prompt the span used, as [`TraceSpan::model_requested`] says of the requested model.
+    pub fn prompt_version(&self) -> Option<&str> {
+        self.text(SpanCoreCol::PromptVersion)
+    }
+
+    /// The span's version, as [`TraceSpan::model_requested`] says of the requested model.
+    pub fn version(&self) -> Option<&str> {
+        self.text(SpanCoreCol::Version)
+    }
+
+    /// When the first output token arrived; none when the span did not say, and for a span that only the
+    /// recent index holds, which does not keep it.
+    pub fn completion_start_time(&self) -> Option<Timestamp> {
+        match self.core_value(SpanCoreCol::CompletionStartTime)? {
+            Value::Time(at) => Some(*at),
+            _ => None,
+        }
+    }
+
     /// Whether the span's input was cut at the size cap, which also names it in the payload's
     /// `truncated_fields` (contract 3.1). The recent index does not keep it, so a span that only the index holds
     /// has none.

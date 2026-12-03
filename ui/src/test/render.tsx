@@ -86,6 +86,7 @@ export function spanItem(fields: Partial<SpanListItem> = {}): SpanListItem {
     status_message: "",
     level: "default",
     model: "gpt-4.1",
+    model_requested: "",
     environment: "production",
     user_id: "ada",
     session_id: "chat-42",

@@ -12,6 +12,12 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 - Span rows say where their cost came from as `cost_source`, on the same REST rows and MCP tools: `calculated` from
   the price table, `provided` with the span, or `none` when it was not priced (no model named, a model the price
   table lacks, or no usage); null while only the recent index holds the span.
+- Trace span rows carry the generation fields the server mapped into columns: `model_requested`, `provider`,
+  `finish_reasons`, `prompt_name`, `prompt_version`, `version` and `completion_start_time` in
+  `GET .../traces/{trace_id}`, its children pages and search hits; `model_requested` is also in `GET .../spans` and
+  in the MCP tools get_trace, get_span_children, list_spans and search_spans. A generation that named only the
+  request model has an empty `model` and its `model_requested`. Each field is empty when the span set none
+  (`completion_start_time` is then null) and null while only the recent index holds the span.
 - The API reference says the MCP latency percentiles (`p50_us`, `p90_us`, `p99_us`) are estimates within 3.125% of
   the true value, so one can exceed the slowest call, and that exact values are in the SQL workspace.
 

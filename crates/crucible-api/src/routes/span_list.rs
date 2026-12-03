@@ -107,6 +107,7 @@ fn span_page(
                     status_message: span.status_message().map(str::to_owned),
                     level: summary.level.into(),
                     model: summary.model.to_string(),
+                    model_requested: span.model_requested().map(str::to_owned),
                     environment: summary.environment.to_string(),
                     user_id: summary.user_id.to_string(),
                     session_id: summary.session_id.to_string(),

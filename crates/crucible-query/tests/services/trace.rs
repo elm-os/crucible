@@ -21,8 +21,8 @@ use crucible_records::{
 
 use crate::list::window;
 use crate::world::{
-    GRACE, NOW, World, ctx, failed_generation, project, run, span, span_core_row, span_id, trace,
-    trace_stats_rows,
+    GRACE, NOW, World, ctx, failed_generation, project, run, span, span_core_row, span_id, text,
+    trace, trace_stats_rows,
 };
 
 fn ids(spans: &[TraceSpan]) -> Vec<SpanId> {
@@ -771,6 +771,79 @@ fn the_cost_source_comes_from_the_stored_row() {
     let children = children_of_root(&world);
     let sources: Vec<Option<CostSource>> = children.iter().map(TraceSpan::cost_source).collect();
     assert_eq!(sources, expected[1..]);
+}
+
+/// The fields the server mapped from a generation's attributes are in its `span_core` row: a generation that
+/// named only the request model has no response model, and has its requested model, provider, finish reasons,
+/// prompt reference, version and completion start. A stored span that set none of them has empty ones, and a span
+/// only the index holds has none.
+#[test]
+fn the_mapped_generation_fields_come_from_the_stored_row() {
+    let mut world = World::new(100);
+    let started = NOW.saturating_add_micros(1);
+    let first_token = started.saturating_add_micros(120_000);
+    let mut chat = span(1, 11, 10, started);
+    chat.summary.observation_type = ObservationType::Generation;
+    world.set_stored_columns(
+        &chat,
+        vec![
+            ("model_requested", text("gpt-4o-mini")),
+            ("provider", text("openai")),
+            ("finish_reasons", Value::Array(vec![text("stop")])),
+            ("prompt_name", text("support-triage")),
+            ("prompt_version", text("3")),
+            ("version", text("2.1.0")),
+            ("completion_start_time", Value::Time(first_token)),
+        ],
+    );
+    world.ack(vec![span(1, 10, 0, NOW), chat]);
+    world.settle();
+    world.ack(vec![span(1, 12, 10, NOW.saturating_add_micros(2))]);
+
+    let found = detail(&world, 1).unwrap();
+    assert!(whole(&found));
+    let mapped = |s: &TraceSpan| {
+        (
+            s.model_requested().map(str::to_owned),
+            s.provider().map(str::to_owned),
+            s.finish_reasons()
+                .map(|reasons| reasons.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>()),
+            s.prompt_name().map(str::to_owned),
+            s.prompt_version().map(str::to_owned),
+            s.version().map(str::to_owned),
+            s.completion_start_time(),
+        )
+    };
+    let owned = |text: &str| Some(text.to_owned());
+    let (root, chat, recent) = (&found.spans[0], &found.spans[1], &found.spans[2]);
+    assert_eq!(&*chat.summary.model, "");
+    assert_eq!(
+        mapped(chat),
+        (
+            owned("gpt-4o-mini"),
+            owned("openai"),
+            Some(vec!["stop".to_owned()]),
+            owned("support-triage"),
+            owned("3"),
+            owned("2.1.0"),
+            Some(first_token)
+        )
+    );
+    assert_eq!(
+        mapped(root),
+        (
+            owned(""),
+            owned(""),
+            Some(Vec::new()),
+            owned(""),
+            owned(""),
+            owned(""),
+            None
+        )
+    );
+    assert_eq!(mapped(recent), (None, None, None, None, None, None, None));
+    let children = children_of_root(&world);
+    assert_eq!(mapped(&children[0]), mapped(chat));
 }
 
 /// Above the inline limit the response holds the roots and their children only, so the summary takes the

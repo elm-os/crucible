@@ -11,12 +11,14 @@ use crucible_query::{
 };
 use crucible_recent::{Frame, QuarantineReach, QuarantinedPair, SpanEntry};
 use crucible_records::{
-    CostSource, Level, Lsn, ObservationType, PartitionId, SpanId, StatusCode, TableId, TimeWindow,
-    Timestamp, TraceId,
+    CostSource, Level, Lsn, ObservationType, PartitionId, SpanId, TableId, TimeWindow, Timestamp,
+    TraceId,
 };
 
 use crate::store::stored_row;
-use crate::world::{DAY, NOW, World, ctx, project, run, scoped, span, span_id, trace};
+use crate::world::{
+    DAY, NOW, World, ctx, failed_generation, project, run, scoped, span, span_id, trace,
+};
 
 const MS: i64 = 1_000;
 
@@ -109,19 +111,7 @@ fn the_span_list_merges_the_store_and_the_index_newest_first() {
 #[test]
 fn a_page_reads_the_columns_the_index_does_not_keep_from_the_stored_row() {
     let mut world = World::new(100);
-    let mut failed = span(1, 10, 0, at(-30));
-    failed.summary.status_code = StatusCode::Error;
-    failed.summary.level = Level::Error;
-    world.set_stored_columns(
-        &failed,
-        vec![
-            (
-                "status_message",
-                Value::String("disk quota exceeded".to_owned()),
-            ),
-            ("cost_source", Value::Enum(CostSource::Calculated.value())),
-        ],
-    );
+    let failed = failed_generation(&mut world, 1, 10, 0, at(-30));
     world.ack(vec![failed]);
     world.settle();
     world.ack(vec![span(2, 20, 0, at(-20))]);
@@ -129,13 +119,22 @@ fn a_page_reads_the_columns_the_index_does_not_keep_from_the_stored_row() {
     let page = spans(&world, Filter::all(), 10, None);
     assert_eq!(ids(&page), [span_id(20), span_id(10)]);
     let (recent, stored) = (&page.data[0], &page.data[1]);
+    // A generation that named only the request model.
+    assert_eq!(
+        (&*stored.summary.model, stored.model_requested()),
+        ("", Some("gpt-4o-mini"))
+    );
     assert_eq!(
         (stored.status_message(), stored.cost_source()),
         (Some("disk quota exceeded"), Some(CostSource::Calculated))
     );
     assert_eq!(
-        (recent.status_message(), recent.cost_source()),
-        (None, None)
+        (
+            recent.model_requested(),
+            recent.status_message(),
+            recent.cost_source()
+        ),
+        (None, None, None)
     );
 }
 

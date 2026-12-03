@@ -55,6 +55,11 @@ level: Level,
  */
 model: string, 
 /**
+ * The model the request named, which prices a span whose provider reported no model; empty for spans
+ * without one. Null while only the recent index holds the span.
+ */
+model_requested: string | null, 
+/**
  * The span's environment.
  */
 environment: string, 

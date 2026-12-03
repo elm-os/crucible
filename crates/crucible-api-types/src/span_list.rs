@@ -110,6 +110,10 @@ pub struct SpanListItem {
     pub level: Level,
     /// The model the provider reported; empty for spans without one.
     pub model: String,
+    /// The model the request named, which prices a span whose provider reported no model; empty for spans
+    /// without one. Null while only the recent index holds the span.
+    #[schema(required = true)]
+    pub model_requested: Option<String>,
     /// The span's environment.
     pub environment: String,
     /// The user the span names; empty when none.
