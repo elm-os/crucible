@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use crucible_plan::{Row, TraceBounds, Value, child_counts, trace_time_bounds};
 use crucible_recent::{ReadState, RecentSpan, SpanSummary, WalLocator};
-use crucible_records::{CostSource, SpanId, TableId, Timestamp, TraceId, Truncation, truncate_str};
+use crucible_records::{
+    CostSource, SpanId, TableId, Timestamp, TraceId, TracePublic, Truncation, truncate_str,
+};
 use crucible_schema::{Column, SpanCoreCol};
 
 use crate::context::QueryServiceError;
@@ -49,6 +51,16 @@ impl TraceSpan {
     /// The span's release. The recent index does not keep it, so a span that only the index holds has none.
     pub fn release(&self) -> Option<&str> {
         self.text(SpanCoreCol::Release)
+    }
+
+    /// The `public` flag the span was sent with (`crucible.trace.public` or a mapped library's public flag);
+    /// unset when it was sent without one. The recent index does not keep it, so a span that only the index holds
+    /// has none.
+    pub fn trace_public(&self) -> Option<TracePublic> {
+        match self.core_value(SpanCoreCol::TracePublic)? {
+            Value::Enum(value) => TracePublic::from_value(*value),
+            _ => None,
+        }
     }
 
     /// The span's status message, cut to its first 1,024 bytes at a character boundary; empty when the span set

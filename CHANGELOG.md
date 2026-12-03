@@ -59,6 +59,9 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   the dialog shows the key's stored scopes and says to check them and save again.
 - The trace list, its live tail and the MCP server's list_traces show a trace whose spans include several without a
   parent once, headed by the earliest of them, as the trace page is; filters on head fields test that span.
+- A trace sent with its public flag set (`crucible.trace.public`, or the public flag of an instrumentation library
+  that Crucible maps) shows Public turned on, on its trace page and in `GET traces/{trace_id}`, until someone sets
+  the flag; the trace list and the facts route show only flags that someone set.
 
 ## [0.1.4] - 2026-12-03
 
