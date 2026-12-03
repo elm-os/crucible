@@ -71,6 +71,8 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   model, provider, finish reasons, prompt, version and time to first token.
 - The span Overview, the trace header and a Service column on the Spans list show the service that sent the span.
 - The MCP Tools page reads "Not recorded" where a tool's response size is unknown, instead of 0.
+- A dashboard widget, save or duplicate refused because a filter condition holds more than 512 values says so and
+  how to fix it, a refused save names the widget, and the widget sheet stops at 512 values in one condition.
 
 ## [0.1.4] - 2026-12-03
 

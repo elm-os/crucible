@@ -18,6 +18,7 @@ import { TimeSeriesChart } from "@/components/time-series-chart";
 import { RANGE_PHRASE, type Range, rangeWindow } from "@/lib/time-range";
 import { chartModel } from "@/primitives/chart/chart-model";
 import { Markdown } from "./markdown";
+import { MAX_FILTER_VALUES } from "./rules";
 import {
   axisFormatter,
   chartSeries,
@@ -41,6 +42,8 @@ export interface WidgetContext {
   onWiden: () => void;
   /** Where a person who edits content changes the widget. */
   editHref?: Route;
+  /** The widget is the preview in the sheet that edits it, so its reader is the person editing it. */
+  editing?: boolean;
 }
 
 export function widgetQueryKey(context: WidgetContext, widget: Widget) {
@@ -55,13 +58,39 @@ export function widgetQueryKey(context: WidgetContext, widget: Widget) {
 }
 
 // A widget's buckets are its own choice, so a range they do not fit is the widget's problem, not the
-// project's limit.
-function widgetErrorCopy(error: UiError): { title: string; detail: string } | null {
-  if (error.code !== "query_too_broad") return null;
-  return {
-    title: "This widget's buckets don't fit the selected range.",
-    detail: "Choose a shorter time range, or edit the widget to let it pick its buckets.",
-  };
+// project's limit. So is its filter: a dashboard has no filters to clear, and only an edit changes it.
+function widgetErrorCopy(
+  error: UiError,
+  canEdit: boolean,
+): { title: string; detail: string } | null {
+  if (error.code === "query_too_broad") {
+    return {
+      title: "This widget's buckets don't fit the selected range.",
+      detail: "Choose a shorter time range, or edit the widget to let it pick its buckets.",
+    };
+  }
+  const refused = (code: string) =>
+    error.code === "validation_failed" &&
+    error.fieldErrors.some((field) => field.pointer === "/filter" && field.code === code);
+  if (refused("too_many_values")) {
+    return {
+      title: "This widget's filter has too many values.",
+      detail: `A condition of its filter holds more than ${MAX_FILTER_VALUES} values. ${
+        canEdit
+          ? "Edit the widget to remove some, then it runs again."
+          : "Ask someone who can edit this dashboard to remove some."
+      }`,
+    };
+  }
+  if (refused("invalid_value")) {
+    return {
+      title: "This widget's filter isn't valid.",
+      detail: canEdit
+        ? "Edit the widget to fix its filter."
+        : "Ask someone who can edit this dashboard to fix its filter.",
+    };
+  }
+  return null;
 }
 
 export function WidgetView({ context, widget }: { context: WidgetContext; widget: Widget }) {
@@ -94,7 +123,9 @@ function DataWidget({ context, widget }: { context: WidgetContext; widget: Widge
       query={query}
       className="h-full"
       skeleton={<WidgetSkeleton kind={display.kind} />}
-      errorCopy={widgetErrorCopy}
+      errorCopy={(error) =>
+        widgetErrorCopy(error, context.editHref !== undefined || context.editing === true)
+      }
       errorActions={
         context.editHref ? (
           <Link href={context.editHref} className="text-data">

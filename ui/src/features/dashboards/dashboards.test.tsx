@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { createAgent } from "@ui-sdk/react/agent";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -297,6 +297,22 @@ const problem = (status: number, code: string) =>
     status,
     headers: { "content-type": "application/problem+json" },
   });
+
+// The server's own words, which never reach the page.
+const SERVER_TEXT = "split the values into several `in` conditions joined by `or`";
+
+const refused = (pointer: string, code: string) => () =>
+  new Response(
+    JSON.stringify({
+      code: "validation_failed",
+      status: 422,
+      title: SERVER_TEXT,
+      detail: SERVER_TEXT,
+      request_id: "req-refused",
+      errors: [{ pointer, code, message: SERVER_TEXT }],
+    }),
+    { status: 422, headers: { "content-type": "application/problem+json" } },
+  );
 
 describe("a save that meets someone else's change", () => {
   test("a reload of their version that fails says so, instead of doing nothing", async () => {
@@ -637,5 +653,226 @@ describe("the MCP starter", () => {
       side: "server",
       measures: [{ measure: "mcp.error_rate", aggregation: "rate" }],
     });
+  });
+});
+
+function signInWith(permissions: string[]) {
+  const session = sessionInfo({ csrf_token: "csrf-7" });
+  setAuth({
+    mode: "session",
+    session: { ...session, projects: [sessionProject({ permissions }), session.projects[1]] },
+  });
+}
+
+async function renameAndSave() {
+  await screen.findByText("Stat of Spans");
+  const saved = await agent.act({
+    steps: [
+      { ref: "Name", action: "setValue", args: ["Checkout health EU"] },
+      { ref: "Save", action: "press" },
+    ],
+  });
+  expect(saved.ok, saved.error?.message).toBe(true);
+}
+
+const EDITOR = ["read", "edit_content"];
+
+describe("a widget whose filter the server refuses to run", () => {
+  test.each([
+    {
+      code: "too_many_values",
+      who: "an editor",
+      permissions: EDITOR,
+      title: "This widget's filter has too many values.",
+      detail:
+        "A condition of its filter holds more than 512 values. Edit the widget to remove some, then it runs again.",
+      link: true,
+    },
+    {
+      code: "too_many_values",
+      who: "a viewer",
+      permissions: ["read"],
+      title: "This widget's filter has too many values.",
+      detail:
+        "A condition of its filter holds more than 512 values. Ask someone who can edit this dashboard to remove some.",
+      link: false,
+    },
+    {
+      code: "invalid_value",
+      who: "an editor",
+      permissions: EDITOR,
+      title: "This widget's filter isn't valid.",
+      detail: "Edit the widget to fix its filter.",
+      link: true,
+    },
+    {
+      code: "invalid_value",
+      who: "a viewer",
+      permissions: ["read"],
+      title: "This widget's filter isn't valid.",
+      detail: "Ask someone who can edit this dashboard to fix its filter.",
+      link: false,
+    },
+  ])("$code tells $who what to do", async ({ code, permissions, title, detail, link }) => {
+    signInWith(permissions);
+    navigation.search = `project=${PROJECT_A}&id=${ID}`;
+    serve({
+      [`GET ${BASE}/dashboards/${ID}`]: json(DASHBOARD),
+      [`GET ${BASE}/metrics/schema`]: json(SCHEMA),
+      [`POST ${BASE}/metrics/query`]: refused("/filter", code),
+    });
+    renderPage(<DashboardView />);
+    expect(await screen.findByText(title)).toBeTruthy();
+    expect(screen.getByText(detail)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Edit widget" }) !== null).toBe(link);
+    expect(document.body.textContent).not.toContain(SERVER_TEXT);
+  });
+
+  test("the sheet's preview speaks to the person editing the widget, with no link to the editor", async () => {
+    navigation.search = `project=${PROJECT_A}&id=${ID}`;
+    serve({
+      [`GET ${BASE}/dashboards/${ID}`]: json(DASHBOARD),
+      [`GET ${BASE}/metrics/schema`]: json(SCHEMA),
+      [`POST ${BASE}/metrics/query`]: refused("/filter", "too_many_values"),
+    });
+    renderPage(<DashboardEditor />);
+    await screen.findByText("Stat of Spans");
+    const opened = await agent.act({ steps: [{ ref: "Configure Spans", action: "press" }] });
+    expect(opened.ok, opened.error?.message).toBe(true);
+    const sheet = await screen.findByRole("dialog", { name: "Configure the widget" });
+    expect(
+      await within(sheet).findByText("This widget's filter has too many values."),
+    ).toBeTruthy();
+    expect(
+      within(sheet).getByText(
+        "A condition of its filter holds more than 512 values. Edit the widget to remove some, then it runs again.",
+      ),
+    ).toBeTruthy();
+    expect(within(sheet).queryByRole("link", { name: "Edit widget" })).toBeNull();
+  });
+});
+
+describe("a dashboard refused for a filter condition over 512 values", () => {
+  // Stored first but placed below Spans, so a save sends it second.
+  const latency: Dashboard["widgets"][number] = {
+    id: "w-latency",
+    query: {
+      source: "spans",
+      measures: [{ measure: "duration", aggregation: "p95" }],
+      dimensions: ["model"],
+    },
+    display: { kind: "timeseries", title: "Latency by model", chart: "line" },
+    layout: { x: 0, y: 3, w: 6, h: 3 },
+  };
+
+  test.each([
+    {
+      title: "Latency by model",
+      named: "“Latency by model” has a filter condition with more than 512 values.",
+    },
+    { title: "", named: "Widget 2 has a filter condition with more than 512 values." },
+  ])("a refused save names the widget it sent: $named", async ({ title, named }) => {
+    navigation.search = `project=${PROJECT_A}&id=${ID}`;
+    const widgets = [{ ...latency, display: { ...latency.display, title } }, ...DASHBOARD.widgets];
+    serve({
+      [`GET ${BASE}/dashboards/${ID}`]: json({ ...DASHBOARD, widgets }),
+      [`GET ${BASE}/metrics/schema`]: json(SCHEMA),
+      [`PATCH ${BASE}/dashboards/${ID}`]: refused("/widgets/1/query/filter", "too_many_values"),
+    });
+    renderPage(<DashboardEditor />);
+    await renameAndSave();
+    expect(await screen.findByText(named)).toBeTruthy();
+    expect(screen.getByText("Remove values from that condition, then save again.")).toBeTruthy();
+    expect(document.body.textContent).not.toContain(SERVER_TEXT);
+    const [patch] = requests(`PATCH ${BASE}/dashboards/${ID}`);
+    const sent = bodyOf(patch) as { widgets: { id?: string }[] };
+    expect(sent.widgets.map((w) => w.id)).toEqual(["w-spans", "w-latency"]);
+  });
+
+  test("any other refused save keeps the general words", async () => {
+    navigation.search = `project=${PROJECT_A}&id=${ID}`;
+    serve({
+      [`GET ${BASE}/dashboards/${ID}`]: json(DASHBOARD),
+      [`GET ${BASE}/metrics/schema`]: json(SCHEMA),
+      [`PATCH ${BASE}/dashboards/${ID}`]: refused("/widgets/0/layout", "invalid"),
+    });
+    renderPage(<DashboardEditor />);
+    await renameAndSave();
+    expect(await screen.findByText("Some fields need attention.")).toBeTruthy();
+    expect(screen.getByText("Check what you entered, then try again.")).toBeTruthy();
+  });
+
+  test("a refused duplicate says which change lets it through", async () => {
+    navigation.search = `project=${PROJECT_A}&id=${ID}`;
+    serve({
+      [`GET ${BASE}/dashboards/${ID}`]: json(DASHBOARD),
+      [`GET ${BASE}/metrics/schema`]: json(SCHEMA),
+      [`POST ${BASE}/metrics/query`]: json(EMPTY_METRICS),
+      [`POST ${BASE}/dashboards/${ID}/duplicate`]: refused(
+        "/widgets/0/query/filter",
+        "too_many_values",
+      ),
+    });
+    renderPage(<DashboardView />);
+    await screen.findByRole("button", { name: "Duplicate Checkout health" });
+    const pressed = await agent.act({
+      steps: [{ ref: "Duplicate Checkout health", action: "press" }],
+    });
+    expect(pressed.ok, pressed.error?.message).toBe(true);
+    expect(await screen.findByText("This dashboard can't be duplicated.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "One of its widgets has a filter condition with more than 512 values. Open the dashboard, remove values from that condition, then duplicate it again.",
+      ),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toContain(SERVER_TEXT);
+  });
+
+  test("the sheet adds no value past 512 in one condition, and says to remove one first", async () => {
+    navigation.search = `project=${PROJECT_A}&id=${ID}`;
+    const spans = SCHEMA.sources[0] as MetricsSchema["sources"][number];
+    const values = Array.from({ length: 512 }, (_, i) => `v${i}`);
+    const widget = {
+      ...(DASHBOARD.widgets[0] as Dashboard["widgets"][number]),
+      query: {
+        source: "spans",
+        measures: [{ measure: "count", aggregation: "sum" }],
+        filter: { in: { field: "level", values } },
+      },
+    };
+    serve({
+      [`GET ${BASE}/dashboards/${ID}`]: json({ ...DASHBOARD, widgets: [widget] }),
+      [`GET ${BASE}/metrics/schema`]: json({
+        sources: [{ ...spans, filter_fields: [{ field: "level", operator: "in" }] }],
+      }),
+      [`POST ${BASE}/metrics/query`]: json(EMPTY_METRICS),
+    });
+    renderPage(<DashboardEditor />);
+    await screen.findByText("Stat of Spans");
+    const opened = await agent.act({ steps: [{ ref: "Configure Spans", action: "press" }] });
+    expect(opened.ok, opened.error?.message).toBe(true);
+    await screen.findByText("Filter by");
+    const full = "A condition holds at most 512 values. Remove one before you add another.";
+    const added = await agent.act({
+      steps: [
+        { ref: "Value", action: "setValue", args: ["error"] },
+        { ref: "Add filter", action: "press" },
+      ],
+    });
+    expect(added.ok, added.error?.message).toBe(true);
+    expect(await screen.findByText(full)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Remove filter Level is error" })).toBeNull();
+
+    // Once a value is removed the message goes, and the value the person chose joins the condition.
+    const removed = await agent.act({
+      steps: [{ ref: "Remove filter Level is v0", action: "press" }],
+    });
+    expect(removed.ok, removed.error?.message).toBe(true);
+    await waitFor(() => expect(screen.queryByText(full)).toBeNull());
+    const again = await agent.act({ steps: [{ ref: "Add filter", action: "press" }] });
+    expect(again.ok, again.error?.message).toBe(true);
+    expect(
+      await screen.findByRole("button", { name: "Remove filter Level is error" }),
+    ).toBeTruthy();
   });
 });
