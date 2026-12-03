@@ -33,5 +33,7 @@ jobs:
           package-manager-cache: false
       - name: The check's tests
         run: node --test tools/release/release-notes.test.mjs
+      - name: The release version tool's tests
+        run: node --test tools/release/sdk-version.test.mjs
       - name: The release notes hold no phrase that GitHub Actions masks
         run: node tools/release/release-notes.mjs check
