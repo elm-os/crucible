@@ -672,37 +672,37 @@ describe("the span overview", () => {
   });
 
   test("cost says where it came from, and usage the price table could not price reads Not priced", async () => {
-    const usage = { total_tokens: 30 };
+    const tokens = { total_tokens: 30 };
     const cases: [Partial<Span>, string | undefined][] = [
       [
-        { ...usage, cost_source: "calculated", total_cost_usd: 0.00018 },
+        { ...tokens, cost_source: "calculated", total_cost_usd: 0.00018 },
         "$0.00018 (from the price table)",
       ],
       [
-        { ...usage, cost_source: "provided", total_cost_usd: 0.00018 },
+        { ...tokens, cost_source: "provided", total_cost_usd: 0.00018 },
         "$0.00018 (sent with the span)",
       ],
       [
-        { ...usage, cost_source: "none", model: "gpt-x" },
+        { ...tokens, cost_source: "none", model: "gpt-x" },
         "Not priced (model not in the price table)",
       ],
       [
-        { ...usage, cost_source: "none", model: "", model_requested: "my-model" },
+        { ...tokens, cost_source: "none", model: "", model_requested: "my-model" },
         "Not priced (model not in the price table)",
       ],
       [
-        { ...usage, cost_source: "none", model: "", model_requested: "" },
+        { ...tokens, cost_source: "none", model: "", model_requested: "" },
         "Not priced (no model named)",
       ],
       [
-        { ...usage, cost_source: "none", model: "", model_requested: null },
+        { ...tokens, cost_source: "none", model: "", model_requested: null },
         "Not priced (no model named)",
       ],
       // Without usage there is nothing to price, and a span only the recent index holds says nothing
       // of where its cost came from: both read as before.
       [{ cost_source: "none", total_tokens: 0 }, undefined],
-      [{ ...usage, cost_source: null, total_cost_usd: 0.0042 }, "$0.0042"],
-      [{ ...usage, cost_source: null, total_cost_usd: 0 }, undefined],
+      [{ ...tokens, cost_source: null, total_cost_usd: 0.0042 }, "$0.0042"],
+      [{ ...tokens, cost_source: null, total_cost_usd: 0 }, undefined],
     ];
     for (const [fields, cost] of cases) {
       const panel = await openSpan(GENERATION, withSpan(GENERATION, fields));
