@@ -103,12 +103,18 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 - Each server reports its clock with its heartbeat (Postgres migration `V13__node_clock` adds the column). While a
   running server's clock is more than 30 minutes from the Postgres server's clock, or a running server reports none,
   a project deletion deletes the project's rows instead of dropping partitions, and while it runs the log names the
-  server and how far its clock is off. Keep server clocks within an hour of the Postgres server's clock.
+  server and how far its clock is off. Keep every server's clock within an hour of the Postgres server's clock, for
+  example with NTP.
+- Going back to 0.1.4 after the first start of this version means restoring Postgres, so back it up first: once
+  `V13__node_clock` is applied, 0.1.4 started with `--migrate` stays not ready, and once a project deletion request
+  exists, a 0.1.4 server reads no deletion request and holds up every one of them until it is upgraded or stopped.
 - A project deletion finds the partitions that hold the project's rows from ClickHouse's list of partitions and a
   check that stops at the first row of the project in each, so a project of any size is found. A read that keeps
   failing shows on the request as `error` with `attempts`, and the Settings list says that the server keeps trying.
 - A project deleted on an earlier version is purged for good after the upgrade: the server that holds the
   `lifecycle` lease makes its deletion request of kind `project`, with `requested_by` set to `system:upgrade`.
+  Restoring a Postgres backup does not bring that telemetry back, so copy out of ClickHouse, with the ClickHouse
+  admin user, anything of such a project you still need before the first start of this version.
 - From the moment a project is deleted, the notification outbox sends nothing to its channels.
 - `POST deletion-requests` refuses the kind `project` with 422 and says to delete the project instead.
 

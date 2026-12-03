@@ -1204,11 +1204,11 @@ pub(crate) fn earlier_deletion_id(project_id: ProjectId) -> DeletionRequestId {
 }
 
 /// Why no project deletion request can be made now: a server of 0.1.4 or earlier, which cannot read one, and one such
-/// row would fail its every read of deletion requests, is running or reported within [`RECENT_WITHIN`], so it may still
-/// run cut off from Postgres or come back with what its WAL holds (contract 13.4). `recent` is the nodes that reported
-/// within [`RECENT_WITHIN`] of `db_now`, the database clock. The text names each such node, as running while it reported
-/// within [`LIVE_WITHIN`] and otherwise with the time of its last report, and says what to do; `None` when every one of
-/// them reads project deletion requests.
+/// row would fail its every read of deletion requests, is running or reported within [`RECENT_WITHIN`], so it may
+/// still run cut off from Postgres or come back with what its WAL holds (contract 13.4). `recent` is the nodes that
+/// reported within [`RECENT_WITHIN`] of `db_now`, the database clock. The text names each such node, as running while
+/// it reported within [`LIVE_WITHIN`] and otherwise with the time of its last report, and says what to do; `None`
+/// when every one of them reads project deletion requests.
 pub(crate) fn held(recent: &[Node], db_now: Timestamp) -> Option<String> {
     let running_since = db_now.saturating_add_micros(-duration_micros(LIVE_WITHIN));
     let earlier: Vec<String> = recent

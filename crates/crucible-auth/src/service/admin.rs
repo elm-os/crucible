@@ -979,8 +979,8 @@ impl Identity {
     /// revoked in the same transaction, so they stop working here at once and on every node through the key feed,
     /// its dashboards with their widgets and its media rows are deleted with it, and the deletion request that
     /// purges the rest of its data, in the telemetry store and the control plane, is made with it (contract 13.4),
-    /// unless a live node runs a version that cannot read that request. Returns the deleted project's row; the media
-    /// objects under its key prefix are the caller's to remove.
+    /// unless a node that cannot read that request runs or reported within a day. Returns the deleted project's row;
+    /// the media objects under its key prefix are the caller's to remove.
     pub async fn delete_project(
         &self,
         id: ProjectId,
