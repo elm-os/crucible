@@ -845,6 +845,8 @@ mod tests {
                 crucible_schema::ACCESS_WORKSPACE,
                 crucible_schema::SCHEMA_SPAN_USAGE_AGGREGATE,
                 crucible_schema::SCHEMA_MCP_TOOL_ROLLUP_HOURLY,
+                crucible_schema::SCHEMA_TRACE_HEADS_SERVICE_NAME,
+                crucible_schema::SCHEMA_SPAN_STATUS_MESSAGE_INDEX,
             ]
         );
         // The probe identities' passwords are derived like every other, and only their digests are sent.
@@ -1153,6 +1155,8 @@ mod tests {
             schema_base(&variant, Granularity::Day).statements
         );
         assert_eq!(steps[3], schema_span_usage_aggregate(&variant));
+        assert_eq!(steps[5], schema_trace_heads_service_name(&variant));
+        assert_eq!(steps[6], schema_span_status_message_index(&variant));
         for step in &steps {
             assert!(
                 step.statements

@@ -576,6 +576,16 @@ mod tests {
             let hidden = [TableId::DedupSelftest, TableId::McpToolRollupHourly];
             assert_eq!(readable.is_empty(), hidden.contains(&def.id));
         }
+        // A column that a later schema step adds to a table with a curated view stays out of the workspace: access
+        // step A2 names every readable column, and a deployment applies A2 again before the step adds the column.
+        let readable = |id: TableId, name: &str| table(id).column(name).unwrap().sql_readable;
+        assert!(!readable(TableId::TraceHeads, "service_name"));
+        assert!(
+            !table(TableId::TraceHeads)
+                .sql_columns()
+                .any(|c| c.name == "service_name")
+        );
+        assert!(readable(TableId::SpanCore, "service_name"));
     }
 
     /// An hourly tier has its table's columns in its order, with the same types, codecs and workspace

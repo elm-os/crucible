@@ -411,6 +411,8 @@ mod tests {
                 ACCESS_WORKSPACE,
                 SCHEMA_SPAN_USAGE_AGGREGATE,
                 SCHEMA_MCP_TOOL_ROLLUP_HOURLY,
+                SCHEMA_TRACE_HEADS_SERVICE_NAME,
+                SCHEMA_SPAN_STATUS_MESSAGE_INDEX,
             ]
         );
         let mut sorted = ids.clone();
@@ -438,12 +440,16 @@ mod tests {
             let hourly = schema_mcp_tool_rollup_hourly(&variant, &params().admin_user);
             // The statements after the first four of the hourly step are the guarded copy (see its own test).
             let (hourly_ddl, _) = hourly.statements.split_at(4);
+            let service = schema_trace_heads_service_name(&variant);
+            let status = schema_span_status_message_index(&variant);
             for statement in schema
                 .statements
                 .iter()
                 .chain(&access.statements)
                 .chain(&column.statements)
                 .chain(hourly_ddl)
+                .chain(&service.statements)
+                .chain(&status.statements)
             {
                 assert!(
                     statement.starts_with("GRANT") || statement.contains(" IF NOT EXISTS "),
@@ -486,6 +492,106 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("`usage_aggregate`"))
         );
+    }
+
+    /// ` ON CLUSTER <cluster>` on the clustered variant, empty otherwise.
+    fn on_cluster(variant: &Variant) -> String {
+        match variant {
+            Variant::Clustered { cluster } => format!(" ON CLUSTER {cluster}"),
+            Variant::SingleNode | Variant::Cloud => String::new(),
+        }
+    }
+
+    /// The base schema's `CREATE TABLE` of a table on a variant.
+    fn base_create(variant: &Variant, id: TableId) -> String {
+        let head = format!(
+            "CREATE TABLE IF NOT EXISTS crucible.{}{}\n",
+            table(id).name(),
+            on_cluster(variant)
+        );
+        schema_base(variant, Granularity::Day)
+            .statements
+            .into_iter()
+            .find(|s| s.starts_with(&head))
+            .unwrap()
+    }
+
+    /// Step 0006 adds `trace_heads.service_name` after `version` and its set index after the environment's, with
+    /// the type, codec and index the table definition gives them, so a table the step migrated has the shape of a
+    /// table the base schema creates. It holds object statements only.
+    #[test]
+    fn the_service_name_step_adds_the_column_and_its_index() {
+        let column = table(TableId::TraceHeads).column("service_name").unwrap();
+        for variant in variants() {
+            let on = on_cluster(&variant);
+            let step = schema_trace_heads_service_name(&variant);
+            assert_eq!(
+                (step.id, step.kind),
+                ("0006_trace_heads_service_name", StepKind::Schema)
+            );
+            assert_eq!(step.settings, variant.ddl_settings());
+            assert_eq!(
+                step.statements,
+                [
+                    format!(
+                        "ALTER TABLE crucible.trace_heads{on} ADD COLUMN IF NOT EXISTS `service_name` \
+                         LowCardinality(String) CODEC({}) AFTER `version`",
+                        column.codec
+                    ),
+                    format!(
+                        "ALTER TABLE crucible.trace_heads{on} ADD INDEX IF NOT EXISTS idx_service_name service_name \
+                         TYPE set(100) GRANULARITY 1 AFTER idx_environment"
+                    ),
+                ]
+            );
+            let create = base_create(&variant, TableId::TraceHeads);
+            assert!(
+                create.contains(
+                    "`version` String CODEC(ZSTD(1)),\n    `service_name` LowCardinality(String) CODEC(ZSTD(1)),"
+                ),
+                "{create}"
+            );
+            assert!(
+                create.contains(
+                    "INDEX idx_environment environment TYPE set(100) GRANULARITY 1,\n    INDEX idx_service_name \
+                     service_name TYPE set(100) GRANULARITY 1,"
+                ),
+                "{create}"
+            );
+        }
+    }
+
+    /// Step 0007 adds the text index on `span_core.status_message` after the name's, with the tokenizer and the
+    /// preprocessor the table definition gives it. It holds that object statement only and builds the index of no
+    /// part written before it.
+    #[test]
+    fn the_status_message_step_adds_its_text_index() {
+        for variant in variants() {
+            let on = on_cluster(&variant);
+            let step = schema_span_status_message_index(&variant);
+            assert_eq!(
+                (step.id, step.kind),
+                ("0007_span_status_message_index", StepKind::Schema)
+            );
+            assert_eq!(step.settings, variant.ddl_settings());
+            assert_eq!(
+                step.statements,
+                [format!(
+                    "ALTER TABLE crucible.span_core{on} ADD INDEX IF NOT EXISTS idx_status_message status_message \
+                     TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(status_message)) GRANULARITY \
+                     100000000 AFTER idx_name"
+                )]
+            );
+            let create = base_create(&variant, TableId::SpanCore);
+            assert!(
+                create.contains(
+                    "INDEX idx_name name TYPE text(tokenizer = ngrams(3), preprocessor = lower(name)) GRANULARITY \
+                     100000000,\n    INDEX idx_status_message status_message TYPE text(tokenizer = \
+                     splitByNonAlpha, preprocessor = lower(status_message)) GRANULARITY 100000000,"
+                ),
+                "{create}"
+            );
+        }
     }
 
     /// The hourly step creates the tier with its grants and service policy, then copies the minute rollup once:

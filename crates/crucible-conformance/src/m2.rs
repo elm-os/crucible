@@ -174,6 +174,13 @@ pub(crate) async fn load(ctx: &Ctx) -> Result<Fixture> {
         .each("level", |row| Value::Enum(levels[row].value()))
         .each("observation_type", |row| Value::Enum(types[row].value()))
         .each("tags", |row| texts(&[&format!("tag{row}"), "common"]))
+        .each("service_name", |row| {
+            text(if row % 3 == 0 {
+                "go-orders-service"
+            } else {
+                "billing"
+            })
+        })
         // The column a later schema step added: both sides must read it back as written.
         .each("usage_aggregate", |row| Value::UInt(u64::from(row % 2 == 0)));
     put(spans, T0).await?;
@@ -191,7 +198,8 @@ pub(crate) async fn load(ctx: &Ctx) -> Result<Fixture> {
         .each("metadata_kv", |row| texts(metadata[row]));
     put(payload, T0).await?;
 
-    // Four trace heads: one user with two sessions and a head without one, and a user with one session.
+    // Four trace heads: one user with two sessions and a head without one, and a user with one session. The third
+    // has no service, as a head written before step 0006 added the column.
     let heads = Rows::new(TableId::TraceHeads, 4)
         .all("project_id", uuid(project.uuid()))
         .each("start_time", |row| Value::Time(start(row)))
@@ -203,9 +211,13 @@ pub(crate) async fn load(ctx: &Ctx) -> Result<Fixture> {
             ))
         })
         .each("user_id", |row| text(["u0", "u0", "u0", "u1"][row]))
-        .each("session_id", |row| text(["s0", "s1", "", "s0"][row]));
+        .each("session_id", |row| text(["s0", "s1", "", "s0"][row]))
+        .each("service_name", |row| {
+            text(["go-orders-service", "billing", "", "go-orders-service"][row])
+        });
     put(heads, T0).await?;
-    // The head of the trace that the six spans belong to, so that conditions on spans select a head.
+    // The head of the trace that the six spans belong to, so that conditions on spans select a head. Its head span
+    // is a service that two of its spans are not.
     let head = Rows::new(TableId::TraceHeads, 1)
         .all("project_id", uuid(project.uuid()))
         .all("start_time", Value::Time(start(0)))
@@ -213,7 +225,8 @@ pub(crate) async fn load(ctx: &Ctx) -> Result<Fixture> {
         .all("trace_id", trace_bytes.clone())
         .all("trace_hash", Value::UInt(u64::from(trace.trace_hash())))
         .all("user_id", text("u2"))
-        .all("session_id", text("s9"));
+        .all("session_id", text("s9"))
+        .all("service_name", text("billing"));
     put(head, T0).await?;
 
     // Session partials in three blocks over two days. `s0` has rows in each, `s1` and `s2` tie on their last
@@ -633,6 +646,11 @@ async fn lists(ctx: &Ctx, f: &Fixture) -> Result<usize> {
             Filter::Text(TextField::SessionId, strings(&["s1", "s2"])),
             &[5, 4, 2, 1],
         ),
+        (
+            "service",
+            Filter::Text(TextField::ServiceName, strings(&["go-orders-service"])),
+            &[3, 0],
+        ),
         ("tags", Filter::Tags(strings(&["tag2", "tag5"])), &[5, 2]),
         ("name", Filter::Name("chat".to_owned()), &[4, 1, 0]),
         ("metadata", metadata.clone(), &[2, 0]),
@@ -713,6 +731,13 @@ async fn lists(ctx: &Ctx, f: &Fixture) -> Result<usize> {
                 Filter::ObservationType(vec![ObservationType::Embedding]),
             ]),
             vec![traced(0xd0)],
+        ),
+        // The head span's service: not the head without one, and not the trace whose head span is another
+        // service than two of its spans.
+        (
+            "a head service",
+            Filter::Text(TextField::ServiceName, strings(&["go-orders-service"])),
+            vec![traced(0xd4), traced(0xd1)],
         ),
     ];
     for (what, filter, expected) in trace_filters {
