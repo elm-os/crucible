@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crucible_plan::{Filter, FilterTarget, SpanListRequest, span_list};
+use crucible_plan::{Filter, FilterTarget, SpanListRequest, SpanOrder, span_list};
 use crucible_records::{Lsn, SpanId, TableId, TimeWindow, Timestamp, TraceId};
 
 use crate::context::{Meta, QueryServiceError, ReadContext};
@@ -25,6 +25,10 @@ pub struct SpanListQuery {
     pub limit: Option<u32>,
     /// The cursor of the previous page.
     pub cursor: Option<SpanListCursor>,
+    /// The order: newest first, the default, or the slowest first.
+    pub order: SpanOrder,
+    /// Keeps the spans that lasted at least this many microseconds.
+    pub min_duration_us: Option<u64>,
 }
 
 /// One page of the span list, newest first.

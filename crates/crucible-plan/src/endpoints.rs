@@ -65,7 +65,10 @@ pub use sessions::{SESSION_LIST_MAX_LIMIT, SessionListRequest, session_detail, s
 pub use span_children::{
     SPAN_CHILDREN_DEFAULT_LIMIT, SPAN_CHILDREN_MAX_LIMIT, child_counts, span_children,
 };
-pub use span_list::{SPAN_LIST_MAX_LIMIT, SpanListRequest, span_list};
+pub use span_list::{
+    OrderedSpanListRequest, SPAN_LIST_MAX_LIMIT, SpanListRequest, SpanOrder, ordered_span_list,
+    span_list,
+};
 pub use trace_bounds::trace_time_bounds;
 pub use trace_list::{
     TRACE_LIST_MAX_LIMIT, TRACE_LIST_OVER_READ, TraceListRequest, filtered_trace_list, trace_list,

@@ -33,6 +33,12 @@ pub(crate) struct Args {
     /// The `next_cursor` of the previous page, with the same `from`, `to` and `filter`.
     #[serde(default)]
     cursor: Option<String>,
+    /// `start_desc` (newest first, the default) or `duration_desc` (the slowest first).
+    #[serde(default)]
+    order: Option<String>,
+    /// Keeps spans that lasted at least this many microseconds.
+    #[serde(default)]
+    min_duration_us: Option<u64>,
 }
 
 /// One page of spans, newest first.
@@ -83,6 +89,8 @@ impl Tool for ListSpans {
             filter: filter.clone(),
             limit: Some(limit),
             cursor,
+            order: crucible_query::SpanOrder::StartDesc,
+            min_duration_us: None,
         };
         let page = call.service.span_list(&call.ctx, query).await;
         let page = page.map_err(|e| list_error(&e, call.request_id))?;

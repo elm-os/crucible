@@ -51,6 +51,8 @@ mod turns;
 mod users;
 
 pub use context::{Meta, PartialReason, QueryServiceError, ReadContext};
+/// The order of the span list, which [`SpanListQuery`] takes.
+pub use crucible_plan::SpanOrder;
 /// Re-exported for callers that build a [`ReadContext`] without depending on `crucible-schema`.
 pub use crucible_plan::{Hidden, HiddenSelector, RetentionFloors};
 pub use crucible_recent::Consistency;

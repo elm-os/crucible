@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crucible_mcp_server::McpConfig;
 use crucible_recent::SpanEntry;
-use crucible_records::{Level, StatusCode};
+use crucible_records::{Level, ObservationType, StatusCode};
 use serde_json::{Value, json};
 
 use crate::caps::{assert_once, hostile, ids, named, read_all};
@@ -181,6 +181,82 @@ fn list_traces_shows_a_trace_with_several_parentless_spans_once() {
         );
         assert_eq!(data[1]["name"], "span-71");
         assert_eq!(data[1]["start_time"], at(-40).to_string());
+    });
+}
+
+/// list_spans ranks spans by duration: `order: "duration_desc"` with the filter of tool spans lists the slowest
+/// tool calls first, ties newest first, and pages without repeats, from the store and the recent index alike.
+/// `min_duration_us` keeps the calls at least that long. A cursor continues only its own order, and an order
+/// other than the two is refused at `order`.
+#[test]
+fn list_spans_ranks_tool_spans_by_latency() {
+    run(|env| async move {
+        let mut world = World::new(100);
+        let call = |world: &mut World, id: u64, start, duration_us: u64, kind| {
+            let mut entry = span(id, id, 0, start);
+            entry.summary.observation_type = kind;
+            entry.summary.end_time = start.saturating_add_micros(duration_us as i64);
+            let stored = crucible_plan::Value::UInt(duration_us);
+            world.set_stored_columns(&entry, vec![("duration_us", stored)]);
+            entry
+        };
+        let stored = vec![
+            call(&mut world, 1, at(-60), 3_000, ObservationType::Tool),
+            call(&mut world, 2, at(-50), 9_000, ObservationType::Tool),
+            call(&mut world, 3, at(-40), 5_000, ObservationType::Tool),
+            call(&mut world, 4, at(-30), 20_000, ObservationType::Span),
+        ];
+        world.ack(stored);
+        world.settle();
+        let recent = vec![
+            call(&mut world, 5, at(-20), 7_000, ObservationType::Tool),
+            call(&mut world, 6, at(-5), 9_000, ObservationType::Tool),
+        ];
+        world.ack(recent);
+        let mcp = mcp(&env, &world);
+        let mut client = Client::modern(&mcp, &key(1));
+        let tools = with(days(), "filter", json!({"observation_type": ["tool"]}));
+        let slowest = with(
+            with(tools.clone(), "order", json!("duration_desc")),
+            "limit",
+            json!(2),
+        );
+        let (spans, calls) = read_all(&mut client, "list_spans", slowest.clone(), "data").await;
+        let listed = ids(&spans, "span_id");
+        assert_once(&listed, 5);
+        assert_eq!(calls, 3);
+        let expected: Vec<String> = [6, 2, 5, 3, 1]
+            .map(|n| format!("{n:016x}"))
+            .into_iter()
+            .collect();
+        assert_eq!(listed, expected);
+        let (long, _) = read_all(
+            &mut client,
+            "list_spans",
+            with(slowest.clone(), "min_duration_us", json!(5_000)),
+            "data",
+        )
+        .await;
+        assert_eq!(ids(&long, "span_id"), expected[..4]);
+        // Newest first is the default.
+        let (newest, _) = read_all(&mut client, "list_spans", tools.clone(), "data").await;
+        let newest_first: Vec<String> = [6, 5, 3, 2, 1].map(|n| format!("{n:016x}")).into();
+        assert_eq!(ids(&newest, "span_id"), newest_first);
+
+        let first = client.output("list_spans", slowest.clone()).await;
+        let cursor = first["next_cursor"].clone();
+        let elsewhere = with(with(tools.clone(), "limit", json!(2)), "cursor", cursor);
+        let problem = client.error("list_spans", elsewhere).await;
+        assert_eq!(problem["code"], "cursor_invalid", "{problem:#}");
+        let problem = client
+            .error("list_spans", with(tools, "order", json!("duration")))
+            .await;
+        assert_eq!(problem["code"], "validation_failed", "{problem:#}");
+        assert_eq!(pointers(&problem), [("/order", "invalid_value")]);
+        assert_eq!(
+            problem["errors"][0]["message"],
+            "`order` is `start_desc` (the default) or `duration_desc`"
+        );
     });
 }
 
