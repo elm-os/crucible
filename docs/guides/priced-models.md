@@ -20,9 +20,9 @@ lists the keys that carry a span's model, usage and cost.
 
 ## Models the table does not list
 
-A model the table does not list gets no cost: the traces and spans lists show $0, the REST API returns `total_cost_usd`
-0, and the span's `cost_source` is `none` on the REST and MCP span rows and in `crucible_sql.spans`. To price such a
-model, a self-hosted one for example, send the cost with the span:
+A model the table does not list gets no cost: the span panel and the spans list say **Not priced**, the REST API returns
+`total_cost_usd` 0, and the span's `cost_source` is `none` on the REST and MCP span rows and in `crucible_sql.spans`. To
+price such a model, a self-hosted one for example, send the cost with the span:
 
 - `crucible.cost.total` is the span's cost in USD, as a decimal string or a double.
 - `crucible.cost.<usage key>` is the cost of one usage key, such as `crucible.cost.input`. Without
