@@ -8,6 +8,10 @@ import type { UserItem } from "@/api/generated/UserItem";
 import { createQueryClient } from "@/components/providers";
 
 export const AS_OF = "2026-11-17T14:00:05.000000Z";
+
+// Text that ends with a short time zone name, in any machine zone: UTC, an offset such as GMT+5:30, or an
+// abbreviation such as MST, but not AM or PM.
+export const ENDS_WITH_ZONE = /\s(?!AM$|PM$)(UTC|GMT|[A-Z]{2,5})([+-]\d{1,2}(:\d{2})?)?$/;
 export const WHOLE: Meta = { as_of: AS_OF, partial: false, consistency: "strong" };
 export const LAGGING: Meta = { as_of: AS_OF, partial: false, consistency: "lagging" };
 

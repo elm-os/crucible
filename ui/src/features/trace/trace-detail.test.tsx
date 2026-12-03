@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createAgent } from "@ui-sdk/react/agent";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Span } from "@/api/generated/Span";
@@ -7,6 +7,7 @@ import type { SpanPage } from "@/api/generated/SpanPage";
 import type { TraceDetail as TraceDetailBody } from "@/api/generated/TraceDetail";
 import type { TraceSummary } from "@/api/generated/TraceSummary";
 import { createQueryClient } from "@/components/providers";
+import { ENDS_WITH_ZONE } from "@/test/render";
 import { TraceDetail } from "./trace-detail";
 
 vi.mock("next/navigation", () => import("@/test/navigation"));
@@ -159,6 +160,12 @@ const lagging = () =>
     meta: { as_of: "2026-11-17T14:00:05.000000Z", partial: false, consistency: "lagging" },
   });
 
+// The value of one fact in the trace header.
+function headerFact(label: string): string | null | undefined {
+  const facts = screen.getAllByRole("definition")[0]?.closest("dl") as HTMLElement;
+  return within(facts).getByText(label).nextElementSibling?.textContent;
+}
+
 function rows(): string[][] {
   return within(screen.getByRole("treegrid", { name: "Spans" }))
     .getAllByRole("row")
@@ -211,6 +218,17 @@ describe("the trace page", () => {
     expect(errors.querySelector("svg")).toBeTruthy();
     expect(screen.getByText("$0.0042")).toBeTruthy();
     expect(screen.getByText("1,500")).toBeTruthy();
+  });
+
+  test("the header's start names its zone, and hovering it shows the time in UTC", async () => {
+    fetchMock.mockResolvedValue(json(detail()));
+    renderPage();
+    await screen.findByText("1 error");
+    const facts = screen.getAllByRole("definition")[0]?.closest("dl") as HTMLElement;
+    const started = facts.querySelector("time");
+    expect(started?.getAttribute("datetime")).toBe("2026-11-17T14:00:00.000Z");
+    expect(started?.getAttribute("title")).toBe("2026-11-17 14:00:00 UTC");
+    expect(started?.textContent).toMatch(ENDS_WITH_ZONE);
   });
 
   test("the header's cost and tokens are the server's, which counts an agent span that repeats its calls once", async () => {
@@ -270,6 +288,29 @@ describe("the trace page", () => {
     expect(facts.getByText("2.7.0")).toBeTruthy();
   });
 
+  test("the header names the service that sent the head span, with its version when it named one", async () => {
+    fetchMock.mockResolvedValue(
+      json(
+        detail({
+          summary: summary({ service_name: "go-orders-service", service_version: "1.4.2" }),
+        }),
+      ),
+    );
+    const { unmount } = renderPage();
+    await screen.findByText("1 error");
+    expect(headerFact("Service")).toBe("go-orders-service 1.4.2");
+    unmount();
+
+    fetchMock.mockResolvedValue(
+      json(
+        detail({ summary: summary({ service_name: "go-orders-service", service_version: "" }) }),
+      ),
+    );
+    renderPage();
+    await screen.findByText("1 error");
+    expect(headerFact("Service")).toBe("go-orders-service");
+  });
+
   test("without a trace name the header is titled with the root span's name alone", async () => {
     fetchMock.mockResolvedValue(json(detail()));
     renderPage();
@@ -279,6 +320,27 @@ describe("the trace page", () => {
     expect(document.querySelector("[data-head-span]")).toBeNull();
     expect(screen.queryByText("User")).toBeNull();
     expect(screen.queryByText("Release")).toBeNull();
+    expect(screen.queryByText("Service")).toBeNull();
+  });
+
+  test("the header reads a head that set no status as No error, and a warning-level head as Warning", async () => {
+    fetchMock.mockResolvedValue(
+      json(detail({ summary: summary({ error_count: 0, status_code: "unset" }) })),
+    );
+    const { unmount } = renderPage();
+    const unset = await screen.findByText("No error");
+    expect(unset.getAttribute("data-status")).toBe("unset");
+    expect(unset.getAttribute("title")).toBe("The span reported no status");
+    unmount();
+
+    fetchMock.mockResolvedValue(
+      json(detail({ summary: summary({ error_count: 0, status_code: "ok", level: "warning" }) })),
+    );
+    renderPage();
+    const warned = await screen.findByText("Warning");
+    expect(warned.getAttribute("data-status")).toBe("warning");
+    expect(warned.querySelector("svg")).toBeTruthy();
+    expect(screen.queryByText("OK")).toBeNull();
   });
 
   test("choosing a span writes it to the URL and fills the span panel", async () => {
@@ -500,5 +562,305 @@ describe("the agent graph view", () => {
     expect(rows().map(([name]) => name)).toEqual(["Agent agent run", "Tool search tool Error"]);
     await act(async () => screen.getByRole("button", { name: "Show all spans" }).click());
     expect(rows()).toHaveLength(3);
+  });
+});
+
+// Opens the trace with one span chosen and returns the span panel.
+async function openSpan(spanId: string, body: TraceDetailBody = detail()): Promise<HTMLElement> {
+  window.history.replaceState(null, "", `/trace/?project=p-1&trace=${TRACE}&span=${spanId}`);
+  fetchMock.mockResolvedValue(json(body));
+  renderPage();
+  const panel = await screen.findByRole("region", { name: "Span" });
+  await within(panel).findByRole("tab", { name: "Overview" });
+  return panel;
+}
+
+// The overview's rows, label to value, as the panel shows them.
+function overview(panel: HTMLElement): Map<string, string> {
+  const labels = within(panel).getAllByRole("term");
+  return new Map(
+    labels.map((term) => [term.textContent ?? "", term.nextElementSibling?.textContent ?? ""]),
+  );
+}
+
+// The value of one overview row.
+function field(panel: HTMLElement, label: string): HTMLElement {
+  const term = within(panel)
+    .getAllByRole("term")
+    .find((candidate) => candidate.textContent === label);
+  if (!term?.nextElementSibling) throw new Error(`the overview has no ${label} row`);
+  return term.nextElementSibling as HTMLElement;
+}
+
+// The overview rows a generation may add.
+const GENERATION_ROWS = [
+  "Model",
+  "Requested model",
+  "Provider",
+  "Finish reasons",
+  "Prompt",
+  "Version",
+  "Time to first token",
+];
+
+// The generation rows the overview shows, label and value, in order.
+function generationRows(panel: HTMLElement): [string, string][] {
+  return [...overview(panel)].filter(([label]) => GENERATION_ROWS.includes(label));
+}
+
+// SPANS' failed tool span and its generation span.
+const FAILED = "00f067aa0ba902b8";
+const GENERATION = "00f067aa0ba902b9";
+
+// The trace with one of SPANS changed.
+function withSpan(spanId: string, fields: Partial<Span>): TraceDetailBody {
+  return detail({
+    spans: SPANS.map((candidate) =>
+      candidate.span_id === spanId ? { ...candidate, ...fields } : candidate,
+    ),
+  });
+}
+
+describe("the span panel", () => {
+  test("a span that set no status reads No error, and says why on hover", async () => {
+    const panel = await openSpan("00f067aa0ba902b9");
+    const status = within(panel).getByText("No error");
+    expect(status.getAttribute("data-status")).toBe("unset");
+    expect(status.getAttribute("title")).toBe("The span reported no status");
+    expect(overview(panel).get("Status")).toBe("No error");
+  });
+});
+
+describe("the span panel's payload tabs", () => {
+  test("the System tab comes before Input, asks for the system instructions, and says when none were recorded", async () => {
+    const panel = await openSpan("00f067aa0ba902b9");
+    expect(
+      within(panel)
+        .getAllByRole("tab")
+        .map((tab) => tab.textContent),
+    ).toEqual(["Overview", "System", "Input", "Output", "Attributes", "Events", "Media"]);
+    fetchMock.mockImplementation(async (input) =>
+      String(input).includes("/payload") ? new Response("", { status: 200 }) : json(detail()),
+    );
+    await act(async () => within(panel).getByRole("tab", { name: "System" }).click());
+    expect(await within(panel).findByText("No system instructions were recorded.")).toBeTruthy();
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("system_instructions");
+    const payload = fetchMock.mock.calls
+      .map(([input]) => new URL(String(input), "http://localhost"))
+      .find((url) => url.pathname.endsWith("/payload"));
+    expect(payload?.pathname).toBe(`/api/v1/projects/p-1/spans/${TRACE}/00f067aa0ba902b9/payload`);
+    expect(payload?.searchParams.get("field")).toBe("system_instructions");
+  });
+});
+
+describe("the span overview", () => {
+  test("the start names its zone, and hovering it shows the time in UTC", async () => {
+    const panel = await openSpan("00f067aa0ba902b9");
+    const started = panel.querySelector("dd time");
+    expect(started?.getAttribute("datetime")).toBe("2026-11-17T14:00:00.900Z");
+    expect(started?.getAttribute("title")).toBe("2026-11-17 14:00:00 UTC");
+    expect(started?.textContent).toMatch(ENDS_WITH_ZONE);
+    expect(overview(panel).get("Started")).toMatch(/\(\+900 ms\)$/);
+  });
+
+  test("a failed span's status message follows Status whole, and points to the Events tab", async () => {
+    const panel = await openSpan(
+      FAILED,
+      withSpan(FAILED, { status_message: "disk quota exceeded\n  at write()" }),
+    );
+    expect([...overview(panel).keys()].slice(0, 3)).toEqual(["Status", "Message", "Level"]);
+    const message = field(panel, "Message");
+    // The message keeps its line breaks and indentation, and wraps instead of being cut.
+    const text = message.querySelector("p") as HTMLElement;
+    expect(text.textContent).toBe("disk quota exceeded\n  at write()");
+    expect(text.className).toContain("whitespace-pre-wrap");
+    expect(text.className).toContain("break-words");
+    expect(message.querySelector(".truncate")).toBeNull();
+    expect(message.textContent).toContain("Any exception the span recorded is in the Events tab.");
+
+    fetchMock.mockImplementation(async (input) =>
+      String(input).includes("/payload") ? new Response("", { status: 200 }) : json(detail()),
+    );
+    await act(async () =>
+      within(message).getByRole("button", { name: "Open the Events tab" }).click(),
+    );
+    const events = within(panel).getByRole("tab", { name: "Events" });
+    expect(events.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(events);
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("events");
+    expect(await within(panel).findByText("No events were recorded.")).toBeTruthy();
+  });
+
+  test("a failed span without a status message says so, and still points to the Events tab", async () => {
+    const panel = await openSpan(FAILED, withSpan(FAILED, { status_message: "" }));
+    const message = field(panel, "Message");
+    expect(message.querySelector("p")?.textContent).toBe("The span set no status message.");
+    expect(message.textContent).toContain("Any exception the span recorded is in the Events tab.");
+    expect(within(message).getByRole("button", { name: "Open the Events tab" })).toBeTruthy();
+  });
+
+  test("a message on a span that did not fail shows alone; no message, or one not read yet, shows no row", async () => {
+    let panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, { status_message: "retried once" }),
+    );
+    expect(field(panel, "Message").textContent).toBe("retried once");
+    expect(within(panel).queryByRole("button", { name: "Open the Events tab" })).toBeNull();
+    cleanup();
+
+    panel = await openSpan(GENERATION, withSpan(GENERATION, { status_message: "" }));
+    expect(overview(panel).has("Message")).toBe(false);
+    cleanup();
+
+    // Null while only the recent index holds the span, even when it failed.
+    panel = await openSpan(FAILED, withSpan(FAILED, { status_message: null }));
+    expect(overview(panel).has("Message")).toBe(false);
+  });
+
+  test("the service that sent the span, with its version when it named one", async () => {
+    let panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, { service_name: "go-orders-service", service_version: "1.4.2" }),
+    );
+    expect(overview(panel).get("Service")).toBe("go-orders-service 1.4.2");
+    cleanup();
+
+    panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, { service_name: "go-orders-service", service_version: "" }),
+    );
+    expect(overview(panel).get("Service")).toBe("go-orders-service");
+    cleanup();
+
+    // A resource that named no service, and a span only the recent index holds.
+    panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, { service_name: "", service_version: "1.4.2" }),
+    );
+    expect(overview(panel).has("Service")).toBe(false);
+    cleanup();
+    panel = await openSpan(GENERATION);
+    expect(overview(panel).has("Service")).toBe(false);
+  });
+
+  test("cost says where it came from, and usage the price table could not price reads Not priced", async () => {
+    const tokens = { total_tokens: 30 };
+    const cases: [Partial<Span>, string | undefined][] = [
+      [
+        { ...tokens, cost_source: "calculated", total_cost_usd: 0.00018 },
+        "$0.00018 (from the price table)",
+      ],
+      [
+        { ...tokens, cost_source: "provided", total_cost_usd: 0.00018 },
+        "$0.00018 (sent with the span)",
+      ],
+      [
+        { ...tokens, cost_source: "none", model: "gpt-x" },
+        "Not priced (model not in the price table)",
+      ],
+      [
+        { ...tokens, cost_source: "none", model: "", model_requested: "my-model" },
+        "Not priced (model not in the price table)",
+      ],
+      [
+        { ...tokens, cost_source: "none", model: "", model_requested: "" },
+        "Not priced (no model named)",
+      ],
+      [
+        { ...tokens, cost_source: "none", model: "", model_requested: null },
+        "Not priced (no model named)",
+      ],
+      // Without usage there is nothing to price, and a span only the recent index holds says nothing
+      // of where its cost came from: both read as before.
+      [{ cost_source: "none", total_tokens: 0 }, undefined],
+      [{ ...tokens, cost_source: null, total_cost_usd: 0.0042 }, "$0.0042"],
+      [{ ...tokens, cost_source: null, total_cost_usd: 0 }, undefined],
+    ];
+    for (const [fields, cost] of cases) {
+      const panel = await openSpan(GENERATION, withSpan(GENERATION, fields));
+      expect(overview(panel).get("Cost"), JSON.stringify(fields)).toBe(cost);
+      cleanup();
+    }
+  });
+
+  test("a generation shows its model, then the requested model, provider, finish reasons, prompt, version and time to first token", async () => {
+    const panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, {
+        model: "gpt-4o-2024-08-06",
+        model_requested: "gpt-4o",
+        provider: "openai",
+        finish_reasons: ["stop", "length"],
+        prompt_name: "support-reply",
+        prompt_version: "3",
+        version: "2.7.0",
+        // The span starts at 14:00:00.900000.
+        completion_start_time: "2026-11-17T14:00:01.150000Z",
+      }),
+    );
+    expect(generationRows(panel)).toEqual([
+      ["Model", "gpt-4o-2024-08-06"],
+      ["Requested model", "gpt-4o"],
+      ["Provider", "openai"],
+      ["Finish reasons", "stop, length"],
+      ["Prompt", "support-reply@3"],
+      ["Version", "2.7.0"],
+      ["Time to first token", "250 ms"],
+    ]);
+  });
+
+  test("each generation field shows only when the span set it", async () => {
+    const unset: Partial<Span> = {
+      provider: "",
+      finish_reasons: [],
+      prompt_name: "",
+      prompt_version: "",
+      version: "",
+      completion_start_time: null,
+    };
+
+    // A generation that named only the request model.
+    let panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, { ...unset, model: "", model_requested: "gpt-4o" }),
+    );
+    expect(generationRows(panel)).toEqual([["Model", "gpt-4o (requested)"]]);
+    cleanup();
+
+    // The same model requested and reported, a prompt without a version, a first token at the start.
+    panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, {
+        ...unset,
+        model: "gpt-x",
+        model_requested: "gpt-x",
+        prompt_name: "support-reply",
+        completion_start_time: "2026-11-17T14:00:00.900000Z",
+      }),
+    );
+    expect(generationRows(panel)).toEqual([
+      ["Model", "gpt-x"],
+      ["Prompt", "support-reply"],
+      ["Time to first token", "<1 ms"],
+    ]);
+    cleanup();
+
+    // No model at all, a prompt version without a name, and a first token before the span started.
+    panel = await openSpan(
+      GENERATION,
+      withSpan(GENERATION, {
+        ...unset,
+        model: "",
+        model_requested: null,
+        prompt_version: "3",
+        completion_start_time: "2026-11-17T14:00:00.800000Z",
+      }),
+    );
+    expect(generationRows(panel)).toEqual([]);
+    cleanup();
+
+    // A span only the recent index holds.
+    panel = await openSpan(GENERATION);
+    expect(generationRows(panel)).toEqual([["Model", "gpt-x"]]);
   });
 });

@@ -88,7 +88,9 @@ function ToolTabs({ rows }: { rows: McpToolRow[] }) {
                 </td>
                 <td className="max-w-48 truncate pe-4">{tool.server_name}</td>
                 <StatsCells stats={tool.stats} />
-                <td className="tabular-nums">{formatCount(tool.response_bytes)}</td>
+                <td className="whitespace-nowrap tabular-nums">
+                  {tool.response_bytes ? formatCount(tool.response_bytes) : "Not recorded"}
+                </td>
               </tr>
             ))}
           </Table>
