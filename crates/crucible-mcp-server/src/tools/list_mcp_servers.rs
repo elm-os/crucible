@@ -63,7 +63,7 @@ impl Tool for ListMcpServers {
     const DESCRIPTION: &'static str = "List the MCP servers seen on one side (`side`: client or server) in the \
         window [from, to), most calls first: calls, errors, error rate, calls the caller caused, latency p50, \
         p90 and p99 in microseconds, distinct clients, last seen, and the version of the latest deploy. \
-        `source` picks the capture source (auto, sdk, proxy or otlp; auto reads each server from its SDK rows, \
+        Percentiles are estimates within 3.125% of the true value. `source` picks the capture source (auto, sdk, proxy or otlp; auto reads each server from its SDK rows, \
         else its proxy rows, else plain OTLP rows, and never adds them up); `capture_sources` says which was \
         read. Caller-fault calls are left out of the measures unless include_caller_faults is true. At most \
         64 KiB per call. Then list_mcp_tools, get_mcp_tool and list_mcp_errors drill in.";

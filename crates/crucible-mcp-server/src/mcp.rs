@@ -73,7 +73,8 @@ impl Checked {
     }
 }
 
-/// Latency percentiles in microseconds; null without calls.
+/// Latency percentiles in microseconds, estimated from a histogram within 3.125% of the true value, so one can exceed
+/// the slowest call; exact values are in the SQL workspace. Null without calls.
 #[derive(Clone, PartialEq, Debug, Serialize, JsonSchema)]
 pub(crate) struct Latency {
     /// The median.
