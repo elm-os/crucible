@@ -22,6 +22,7 @@ const LEVEL_LABEL: Record<Level, string> = {
 
 // The payload tabs: the field each reads, and the noun its copy uses and whether that noun is plural.
 const PAYLOAD_TABS: { field: PayloadField; label: string; noun: string; plural: boolean }[] = [
+  { field: "system_instructions", label: "System", noun: "system instructions", plural: true },
   { field: "input", label: "Input", noun: "input", plural: false },
   { field: "output", label: "Output", noun: "output", plural: false },
   { field: "attributes", label: "Attributes", noun: "attributes", plural: true },

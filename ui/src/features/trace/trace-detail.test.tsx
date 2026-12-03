@@ -550,3 +550,25 @@ describe("the span panel", () => {
     expect(overview(panel).get("Status")).toBe("No error");
   });
 });
+
+describe("the span panel's payload tabs", () => {
+  test("the System tab comes before Input, asks for the system instructions, and says when none were recorded", async () => {
+    const panel = await openSpan("00f067aa0ba902b9");
+    expect(
+      within(panel)
+        .getAllByRole("tab")
+        .map((tab) => tab.textContent),
+    ).toEqual(["Overview", "System", "Input", "Output", "Attributes", "Events", "Media"]);
+    fetchMock.mockImplementation(async (input) =>
+      String(input).includes("/payload") ? new Response("", { status: 200 }) : json(detail()),
+    );
+    await act(async () => within(panel).getByRole("tab", { name: "System" }).click());
+    expect(await within(panel).findByText("No system instructions were recorded.")).toBeTruthy();
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("system_instructions");
+    const payload = fetchMock.mock.calls
+      .map(([input]) => new URL(String(input), "http://localhost"))
+      .find((url) => url.pathname.endsWith("/payload"));
+    expect(payload?.pathname).toBe(`/api/v1/projects/p-1/spans/${TRACE}/00f067aa0ba902b9/payload`);
+    expect(payload?.searchParams.get("field")).toBe("system_instructions");
+  });
+});
