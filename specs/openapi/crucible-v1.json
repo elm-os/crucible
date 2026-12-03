@@ -12625,7 +12625,7 @@
           },
           "error": {
             "type": "string",
-            "description": "Why the request failed, or what a request that has not ended waits for and how to fix it (for a\ndeletion by user: a project salt that the server cannot read; for a project deletion: a read of the\ntelemetry store or a removal from the object store that failed, which the server tries again, or the servers\nof an earlier version that it waits for during a rolling upgrade)."
+            "description": "Why the request failed, or what a request waits for and how to fix it, so a request in any state other than\n`failed` can carry one: read `state` to tell a failure apart. On a pending request of any kind: the running\nservers of 0.1.4 or earlier that have not recorded it, which read no deletion request while a project\ndeletion request exists, and that it goes on once they are upgraded or stopped. For a deletion by user: a\nproject salt that the server cannot read. For a project deletion: the servers of 0.1.4 or earlier that its\npurge waits for during a rolling upgrade, each running or with the time of its last report; a read of the\ntelemetry store or a removal from the object store that failed, which the server tries again; while it is\napplied, the table and partition where rows of the project keep landing after its delete; once it has ended,\na purge of rows that landed after it that was given up, or tables that the purge sweep could not check."
           },
           "id": {
             "type": "string",
@@ -12642,12 +12642,12 @@
           "late_purged_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When the sweep last found such rows (RFC 3339)."
+            "description": "When such a purge last deleted rows (RFC 3339)."
           },
           "late_purges": {
             "type": "integer",
             "format": "int32",
-            "description": "For a project deletion that has ended: how many times the hourly sweep found rows of the project that\nreached the telemetry store after the purge, and deleted them, one per partition each time.",
+            "description": "For a project deletion that has ended: how many times a purge deleted rows of the project that reached the\ntelemetry store after the purge, one per partition each time.",
             "minimum": 0
           },
           "places": {

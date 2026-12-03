@@ -3,9 +3,7 @@
 
 use axum::http::Method;
 use crucible_auth::service::SessionVerdict;
-use crucible_control::{
-    DeletionRequest, JsonDoc, KeyScope, Node, OrgRole, Project, Repos as _,
-};
+use crucible_control::{DeletionRequest, JsonDoc, KeyScope, Node, OrgRole, Project, Repos as _};
 use crucible_records::{DeletionRequestId, Lsn, Timestamp, WalEpoch};
 use serde_json::{Value, json};
 

@@ -122,6 +122,10 @@ const times = (count: number) => `${formatCount(count)} ${count === 1 ? "time" :
 // The server's own text about a failed step stays in its log.
 function retrying(request: DeletionRequest): string {
   if (done(request.state) || request.error === undefined) return "";
+  // A pending request carries an error only while a server of an earlier version can't record it.
+  if (request.state === "pending") {
+    return "A server of an earlier version can't read this request. Ask an operator to upgrade or stop it, and the request goes on by itself.";
+  }
   const state =
     request.attempts === undefined
       ? "The request is waiting."

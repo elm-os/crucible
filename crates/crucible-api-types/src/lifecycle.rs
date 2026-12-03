@@ -180,10 +180,15 @@ pub struct DeletionRequest {
     pub traces_resolved: u32,
     /// The places of the reach list, once the request has been planned.
     pub places: Vec<DeletionPlace>,
-    /// Why the request failed, or what a request that has not ended waits for and how to fix it (for a
-    /// deletion by user: a project salt that the server cannot read; for a project deletion: a read of the
-    /// telemetry store or a removal from the object store that failed, which the server tries again, or the servers
-    /// of an earlier version that it waits for during a rolling upgrade).
+    /// Why the request failed, or what a request waits for and how to fix it, so a request in any state other than
+    /// `failed` can carry one: read `state` to tell a failure apart. On a pending request of any kind: the running
+    /// servers of 0.1.4 or earlier that have not recorded it, which read no deletion request while a project
+    /// deletion request exists, and that it goes on once they are upgraded or stopped. For a deletion by user: a
+    /// project salt that the server cannot read. For a project deletion: the servers of 0.1.4 or earlier that its
+    /// purge waits for during a rolling upgrade, each running or with the time of its last report; a read of the
+    /// telemetry store or a removal from the object store that failed, which the server tries again; while it is
+    /// applied, the table and partition where rows of the project keep landing after its delete; once it has ended,
+    /// a purge of rows that landed after it that was given up, or tables that the purge sweep could not check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     #[ts(optional)]
@@ -193,13 +198,13 @@ pub struct DeletionRequest {
     #[schema(nullable = false)]
     #[ts(optional)]
     pub attempts: Option<u32>,
-    /// For a project deletion that has ended: how many times the hourly sweep found rows of the project that
-    /// reached the telemetry store after the purge, and deleted them, one per partition each time.
+    /// For a project deletion that has ended: how many times a purge deleted rows of the project that reached the
+    /// telemetry store after the purge, one per partition each time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     #[ts(optional)]
     pub late_purges: Option<u32>,
-    /// When the sweep last found such rows (RFC 3339).
+    /// When such a purge last deleted rows (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, format = DateTime)]
     #[ts(optional)]

@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use crucible_auth::stored_project_scope;
 use crucible_control::{
-    ControlStore, DeletionRequest, DeletionSelector, LIVE_WITHIN, MAX_DELETION_TRACES, Project,
-    RetentionFloor, TxError, transaction,
+    ControlStore, DeletionRequest, DeletionSelector, LIVE_WITHIN, MAX_DELETION_TRACES, Node,
+    Project, RECENT_WITHIN, RetentionFloor, TxError, transaction,
 };
 use crucible_env::Env;
 use crucible_plan::RetentionFloors;
@@ -23,6 +23,7 @@ use crucible_schema::{RetentionBinding, RetentionSettings, retention_cutoff};
 use crate::deletion::{EARLIER_DELETION_BY, earlier_deletion_id, held};
 use crate::node::{AckError, LogError, NodeState};
 use crate::retention::{floors, settings};
+use crate::sweep::listed;
 
 /// The longest retention a project can set, in days.
 pub const MAX_RETENTION_DAYS: u32 = 36_500;
@@ -442,7 +443,7 @@ impl Service {
     }
 
     /// One deletion request of a project, the held project deletion request of a deleted project among them
-    /// ([`Service::deletions`]).
+    /// ([`Service::deletions`]), with what a pending request waits for ([`Service::unrecorded`]).
     pub async fn deletion(
         &self,
         scope: ProjectScope,
@@ -451,6 +452,9 @@ impl Service {
         let project_id = scope.project_id();
         let repo = self.control.lifecycle();
         if let Some(found) = repo.request(project_id, id).await? {
+            let mut found = [found];
+            self.unrecorded(&mut found).await?;
+            let [found] = found;
             return Ok(Some(found));
         }
         if id != earlier_deletion_id(project_id) {
@@ -460,10 +464,11 @@ impl Service {
         self.held_purge(project_id, &newest).await
     }
 
-    /// The deletion requests of a project with a sequence number below `before`, newest first. While a live node runs
-    /// a version that cannot read a project deletion request, a deleted project has none (contract 13.4); its first
-    /// page then starts with that request in the form the leader makes it later, pending, with what it waits for as
-    /// its error.
+    /// The deletion requests of a project with a sequence number below `before`, newest first. While a node that
+    /// cannot read a project deletion request runs or reported within a day, a deleted project has none (contract
+    /// 13.4); its first page then starts with that request in the form the leader makes it later, pending, with what
+    /// it waits for as its error. A pending request that a running server of 0.1.4 or earlier has not recorded says so
+    /// ([`Service::unrecorded`]).
     pub async fn deletions(
         &self,
         scope: ProjectScope,
@@ -476,6 +481,7 @@ impl Service {
             .lifecycle()
             .list_requests(project_id, before, limit.clamp(1, MAX_DELETION_PAGE))
             .await?;
+        self.unrecorded(&mut listed).await?;
         if before.is_none()
             && let Some(held) = self.held_purge(project_id, &listed).await?
         {
@@ -484,10 +490,10 @@ impl Service {
         Ok(listed)
     }
 
-    /// The project deletion request of a deleted project that has none because a live node cannot read one ([`held`]),
-    /// in the form the server that holds the `lifecycle` lease makes it once none is live, with why it waits as its
-    /// error. `newest` is the project's newest requests: a project deletion request, once made, is the newest, since a
-    /// deleted project takes no other request.
+    /// The project deletion request of a deleted project that has none because a node that cannot read one runs or
+    /// reported within [`RECENT_WITHIN`] ([`held`]), in the form the server that holds the `lifecycle` lease makes it
+    /// once none does, with why it waits as its error. `newest` is the project's newest requests: a project deletion
+    /// request, once made, is the newest, since a deleted project takes no other request.
     async fn held_purge(
         &self,
         project_id: ProjectId,
@@ -508,8 +514,9 @@ impl Service {
         else {
             return Ok(None);
         };
-        let live = self.control.lifecycle().live_nodes(LIVE_WITHIN).await?;
-        Ok(held(&live).map(|why| DeletionRequest {
+        let recent = self.control.lifecycle().live_nodes(RECENT_WITHIN).await?;
+        let db_now = self.control.db_now().await?;
+        Ok(held(&recent, db_now).map(|why| DeletionRequest {
             error: Some(why),
             ..DeletionRequest::project(
                 earlier_deletion_id(project_id),
@@ -519,6 +526,60 @@ impl Service {
             )
         }))
     }
+
+    /// Sets, at read time and without storing it, the error of each of `listed` that is pending with none of its own
+    /// while a running server of 0.1.4 or earlier has not recorded it and the deployment holds a project deletion
+    /// request (contract 13.4). Such a server reads no deletion request once one of kind `project` exists, so it
+    /// records none, and the request waits for it until it is upgraded or stopped.
+    async fn unrecorded(&self, listed: &mut [DeletionRequest]) -> Result<(), ServiceError> {
+        let waiting = |request: &DeletionRequest| {
+            request.state == DeletionState::Pending && request.error.is_none()
+        };
+        if !listed.iter().any(waiting) {
+            return Ok(());
+        }
+        let repo = self.control.lifecycle();
+        let earlier: Vec<Node> = repo
+            .live_nodes(LIVE_WITHIN)
+            .await?
+            .into_iter()
+            .filter(|node| !node.reads_project_requests())
+            .collect();
+        if earlier.is_empty() || repo.project_requests().await?.is_empty() {
+            return Ok(());
+        }
+        for request in listed.iter_mut().filter(|request| waiting(request)) {
+            let acks = repo.acks(request.id).await?;
+            let unacked: Vec<&Node> = earlier
+                .iter()
+                .filter(|node| !acks.iter().any(|ack| ack.wal_epoch == node.wal_epoch))
+                .collect();
+            if !unacked.is_empty() {
+                request.error = Some(unrecorded_by(&unacked));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What a pending request waits for while the running servers `unacked` of 0.1.4 or earlier have not recorded it
+/// ([`Service::unrecorded`]): each by its WAL epoch and version, and what to do.
+fn unrecorded_by(unacked: &[&Node]) -> String {
+    let named: Vec<String> = unacked
+        .iter()
+        .map(|node| {
+            format!(
+                "the server with WAL epoch {} ({})",
+                node.wal_epoch, node.version
+            )
+        })
+        .collect();
+    let pronoun = if named.len() > 1 { "them" } else { "it" };
+    format!(
+        "waits for {} to record it, and a server of 0.1.4 or earlier cannot read deletion requests once a project \
+         deletion request exists: upgrade or stop {pronoun}, and the request goes on within about 90 seconds",
+        listed(&named)
+    )
 }
 
 #[cfg(test)]
@@ -610,6 +671,52 @@ mod tests {
         assert!(
             reason.contains("DELETE /api/v1/projects/{project_id}"),
             "{reason}"
+        );
+    }
+
+    /// Contract 13.4: a pending request that running servers of 0.1.4 or earlier have not recorded names each of them
+    /// and says to upgrade or stop it, or them.
+    #[test]
+    fn a_pending_request_names_each_earlier_server_that_has_not_recorded_it() {
+        let node = |n: u8, version: &str| Node {
+            wal_epoch: crucible_records::WalEpoch::from_bytes([n; 16]),
+            heartbeat_at: Timestamp::EPOCH,
+            version: version.to_owned(),
+            checkpoint_lsn: crucible_records::Lsn::ZERO,
+            address: String::new(),
+            node_clock: None,
+        };
+        let (one, two, three) = (node(1, "0.1.4"), node(2, "0.1.3"), node(3, "0.1.4"));
+        let epoch = |node: &Node| node.wal_epoch.to_string();
+        assert_eq!(
+            unrecorded_by(&[&one]),
+            format!(
+                "waits for the server with WAL epoch {} (0.1.4) to record it, and a server of 0.1.4 or earlier \
+                 cannot read deletion requests once a project deletion request exists: upgrade or stop it, and the \
+                 request goes on within about 90 seconds",
+                epoch(&one)
+            )
+        );
+        let both = unrecorded_by(&[&one, &two]);
+        assert!(
+            both.starts_with(&format!(
+                "waits for the server with WAL epoch {} (0.1.4) and the server with WAL epoch {} (0.1.3) to record it",
+                epoch(&one),
+                epoch(&two)
+            )),
+            "{both}"
+        );
+        assert!(both.contains("upgrade or stop them,"), "{both}");
+        let all = unrecorded_by(&[&one, &two, &three]);
+        assert!(
+            all.contains(&format!(
+                "WAL epoch {} (0.1.4), the server with WAL epoch {} (0.1.3) and the server with WAL epoch {} (0.1.4) \
+                 to record it",
+                epoch(&one),
+                epoch(&two),
+                epoch(&three)
+            )),
+            "{all}"
         );
     }
 

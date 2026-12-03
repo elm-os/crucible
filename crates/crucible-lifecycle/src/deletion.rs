@@ -16,8 +16,9 @@
 //!   write ([`write_horizon`]), every live node's clock is close to the database clock ([`clocks_agree`]) and every
 //!   project with rows there is deleted ([`Purges::kind`]);
 //! - a deleted project without a project deletion request, deleted before deleting a project made one or while a
-//!   node of an earlier version was live, gets one at the start of every run once no live node runs a version that
-//!   cannot read it ([`held`]), so an upgrade purges the projects deleted before it;
+//!   node of an earlier version ran or had reported within a day, gets one at the start of every run once no node
+//!   that cannot read it runs or reported within a day ([`held`]), so an upgrade purges the projects deleted before
+//!   it;
 //! - it is `applied` when every delete has finished, `verified` when every delete is verified after the mask
 //!   cycle, and `completed` once the places outside ClickHouse are accounted for: for a project deletion, once
 //!   its remaining objects and its control-plane rows are removed too ([`finish`]). A step of those that fails is
@@ -50,7 +51,7 @@ use crucible_records::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::actions::{self, Place, Shared, advance, planned};
+use crate::actions::{self, LANDED_AGAIN, Place, Shared, advance, planned};
 use crate::config::LifecycleConfig;
 use crate::detail::{Detail, subject_hash, subject_hex};
 use crate::partitions::{days_spanned, partition_window, partitions_of_days};
@@ -58,6 +59,7 @@ use crate::reach::{
     CONTROL_PLANE, EXPORT_FILES, MEDIA, OTHER_PLACES, Reach, final_reach, identity_reach,
     page_reach, project_reach,
 };
+use crate::sweep::with_note;
 
 /// The most pages of traces one run resolves for one request.
 const MAX_PAGES_PER_RUN: usize = 20;
@@ -115,11 +117,12 @@ pub struct Progress {
     /// For a project deletion: the last partition probed of the next table, when a run's probes ran out in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probed: Option<String>,
-    /// For a project deletion that has ended: how many purges the purge sweep planned after the end, one per
-    /// partition in which rows of the project landed after its purge.
+    /// For a project deletion that has ended: how many times a purge deleted rows of the project that reached the
+    /// telemetry store after the purge, one per partition each time. The deletion executor counts each purge of the
+    /// purge sweep as it finishes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub late: u32,
-    /// When the purge sweep last planned such a purge, in microseconds since the epoch.
+    /// When such a purge last deleted rows, in microseconds since the epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub late_at: Option<i64>,
     /// Whether every action of the request is planned.
@@ -1061,6 +1064,8 @@ impl Executor<'_> {
         }
         if request.state == DeletionState::Applied && all(|s| s == ActionState::Verified) {
             request.state = DeletionState::Verified;
+            // Rows of the project no longer land where its purges look.
+            request.error = with_note(request.error.as_deref(), LANDED_AGAIN, None);
         }
         if request.state == DeletionState::Verified {
             match finish(self.ctx, self.shared, &request, &mut progress).await {

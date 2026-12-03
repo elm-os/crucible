@@ -1751,7 +1751,11 @@ fn a_table_whose_probes_fail_holds_back_no_other_table() {
             node.sleep(Duration::from_secs(1)).await;
             waited += 1;
         }
-        assert_eq!(node.visible_in(TableId::TraceStats, project), 1, "the late frame landed");
+        assert_eq!(
+            node.visible_in(TableId::TraceStats, project),
+            1,
+            "the late frame landed"
+        );
         node.wait_until(done.id, SWEEP_EVERY + Duration::from_secs(120), |request| {
             request.error.is_some()
         })
@@ -1773,10 +1777,18 @@ fn a_table_whose_probes_fail_holds_back_no_other_table() {
                 .is_some_and(|error| error.contains("span_core") && error.contains("again")),
             "{recorded:?}"
         );
-        assert_eq!(node.visible(project), 1, "the late span_core row went without a probe");
+        assert_eq!(
+            node.visible(project),
+            1,
+            "the late span_core row went without a probe"
+        );
         *node.hooked.failing_table.lock().unwrap() = None;
         node.sleep(SWEEP_EVERY + Duration::from_secs(90)).await;
-        assert_eq!(node.visible(project), 0, "the late span_core row is still visible");
+        assert_eq!(
+            node.visible(project),
+            0,
+            "the late span_core row is still visible"
+        );
         let cleared = node.request(done.id).await;
         assert_eq!(cleared.error, None, "{cleared:?}");
     });
@@ -1836,7 +1848,10 @@ fn a_failed_project_deletion_is_not_finished_while_a_table_cannot_be_checked() {
         let held = node.request(request.id).await;
         assert_eq!(held.state, DeletionState::Failed, "{held:?}");
         assert_eq!(node.project_rows_gone(project).await, (false, false));
-        assert!(node.visible(project) > 0, "the refused rows of span_core went");
+        assert!(
+            node.visible(project) > 0,
+            "the refused rows of span_core went"
+        );
         *node.hooked.failing_table.lock().unwrap() = None;
         let done = node
             .wait_for(

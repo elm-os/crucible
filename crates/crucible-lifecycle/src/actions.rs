@@ -6,21 +6,27 @@
 //! call between two steps is idempotent, so a leader that stops anywhere leaves a row the next leader
 //! continues from. Mutations of one table and partition never overlap: the store names a mutation by its
 //! table and partition only (contract 8.9), so the next action of a pair waits for the one before it.
+//!
+//! A step of a purge of a project deletion also tells the request what happened, in the transaction that records the
+//! step ([`told`]): while the request is logged or applied, where rows of the project keep landing after its delete;
+//! once it has ended, each purge of rows that landed after it that deleted them, and one that was given up.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crucible_auth::stored_project_scope;
-use crucible_control::{ActionKind, ActionState, LifecycleAction, TxError};
+use crucible_control::{ActionKind, ActionState, DeletionRequest, LifecycleAction, TxError};
 use crucible_env::{MutationId, MutationStatus, StoreError, TelemetryStore};
 use crucible_jobs::{JobError, JobResult, LeaderCtx};
 use crucible_records::{
-    DeletionRequestId, PartitionId, ProjectId, ProjectScope, TableId, Timestamp, Uuid,
+    DeletionRequestId, DeletionState, PartitionId, ProjectId, ProjectScope, TableId, Timestamp,
+    Uuid,
 };
 
 use crate::config::LifecycleConfig;
-use crate::deletion::Purges;
+use crate::deletion::{Progress, Purges};
 use crate::detail::{self, Call, Detail};
+use crate::sweep::{next_pass_within, with_note};
 
 /// The most actions one run moves. The rest wait for the next run, 30 s later.
 const MAX_STEPS_PER_RUN: usize = 500;
@@ -96,6 +102,94 @@ pub(crate) async fn plan(
     Ok(new)
 }
 
+/// How the key of a purge that the purge sweep plans begins.
+const SWEPT: &str = "sweep:";
+/// How the note begins that a purge of a logged or applied project deletion leaves when it finds rows of the project
+/// again after its delete.
+pub(crate) const LANDED_AGAIN: &str = "rows of the project landed again in ";
+/// How the note begins that a purge of the purge sweep leaves on a completed project deletion when it is given up.
+const GIVEN_UP: &str = "the purge of rows of the project that landed after its purge, in ";
+
+/// What a step of a purge of a project deletion tells its request (contract 13.4).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Told {
+    /// The purge's delete finished: it deleted the rows it was planned for.
+    Ran,
+    /// The purge dropped its partition, which is verified as it returns.
+    Dropped,
+    /// The purge is verified after the mask cycle.
+    Verified,
+    /// The purge was given up after this many attempts, for this reason.
+    GivenUp(u32, String),
+    /// The purge's partition holds rows of its project again after its delete, and the purge runs again.
+    LandedAgain,
+}
+
+/// The request as `told` leaves it, by a step of its purge `action` at `now`; `None` when it does not change
+/// (contract 13.4). The purges that the purge sweep plans tell a request that has ended: each one that deleted rows
+/// counts one more late purge, at `now`; one given up leaves a completed request a note with the table, the
+/// partition, the attempts and why, which the next of them that is verified takes away. A purge that finds rows of
+/// its project again leaves a logged or applied request a note of where and when, in place of the one before; the
+/// executor takes it away when the request leaves `applied`.
+pub(crate) fn told(
+    request: &DeletionRequest,
+    action: &LifecycleAction,
+    told: &Told,
+    now: Timestamp,
+    config: &LifecycleConfig,
+) -> Option<DeletionRequest> {
+    let swept = action.key.starts_with(SWEPT);
+    let ended = matches!(
+        request.state,
+        DeletionState::Completed | DeletionState::Failed
+    );
+    let mut next = request.clone();
+    match told {
+        Told::Ran | Told::Dropped | Told::Verified if swept && ended => {
+            if matches!(told, Told::Ran | Told::Dropped) {
+                let mut progress = Progress::parse(&request.places);
+                progress.late = progress.late.saturating_add(1);
+                progress.late_at = Some(now.micros());
+                next.places = progress.to_text();
+            }
+            if matches!(told, Told::Dropped | Told::Verified) {
+                next.error = with_note(request.error.as_deref(), GIVEN_UP, None);
+            }
+        }
+        Told::GivenUp(attempts, why) if swept && request.state == DeletionState::Completed => {
+            let note = format!(
+                "{GIVEN_UP}{} partition {}, was given up after {attempts} attempts ({why}); the purge sweep purges \
+                 them again at its next pass, within {}",
+                action.table.name(),
+                action.partition,
+                next_pass_within(config, request.requested_at, now)
+            );
+            next.error = with_note(request.error.as_deref(), GIVEN_UP, Some(&note));
+        }
+        Told::LandedAgain
+            if matches!(
+                request.state,
+                DeletionState::Logged | DeletionState::Applied
+            ) =>
+        {
+            let note = format!(
+                "{LANDED_AGAIN}{} partition {} after its delete (last found at {now}), so the purge runs again at \
+                 each mask cycle until they stop; a server that cannot reach Postgres keeps accepting the keys it \
+                 last loaded, the project's revoked keys among them, under auth.pg_outage_mode = \"fail_open\" (the \
+                 default): check that every server reaches Postgres",
+                action.table.name(),
+                action.partition
+            );
+            next.error = with_note(request.error.as_deref(), LANDED_AGAIN, Some(&note));
+        }
+        _ => {}
+    }
+    (next != *request).then_some(DeletionRequest {
+        updated_at: now,
+        ..next
+    })
+}
+
 /// Whether the next action of the same table and partition may go on in this run.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Pair {
@@ -159,6 +253,34 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// One fenced transaction that writes `row`, a step of a purge of a project deletion, and what the step tells the
+    /// request ([`told`]), which it reads in the same transaction. A step that can tell the request nothing is written
+    /// alone.
+    async fn write_told(&mut self, row: LifecycleAction, said: Told) -> Result<(), JobError> {
+        let (Some(project_id), Some(request_id)) = (row.project_id, row.request_id) else {
+            return self.write(vec![row]).await;
+        };
+        if said != Told::LandedAgain && !row.key.starts_with(SWEPT) {
+            return self.write(vec![row]).await;
+        }
+        let (written, now, config) = (row.clone(), self.now(), self.shared.config);
+        self.ctx
+            .fenced(move |tx| {
+                Box::pin(async move {
+                    tx.lifecycle().update_action(&written).await?;
+                    if let Some(request) = tx.lifecycle().request(project_id, request_id).await?
+                        && let Some(next) = told(&request, &written, &said, now, &config)
+                    {
+                        tx.lifecycle().update_request(&next).await?;
+                    }
+                    Ok(())
+                })
+            })
+            .await?;
+        self.open.insert(row.id, row);
+        Ok(())
+    }
+
     fn next(&self, action: &LifecycleAction, state: ActionState) -> LifecycleAction {
         LifecycleAction {
             state,
@@ -191,14 +313,20 @@ impl Run<'_> {
             mutation: None,
             ..self.next(action, state)
         };
-        self.write(vec![row]).await?;
+        if given_up {
+            self.write_told(row, Told::GivenUp(attempts, why.to_owned()))
+                .await?;
+        } else {
+            self.write(vec![row]).await?;
+        }
         Ok(Pair::Free)
     }
 
     /// A purge whose partition holds rows of its project again after its delete ran and the mask removed what it
     /// deleted: those rows arrived after the delete, and a purge takes every row of its project whatever its arrival
     /// (contract 13.4), so it is planned again, with its attempts as they were. Rows that keep landing therefore keep
-    /// the purge going rather than give it up, and it is verified once a check finds the partition without them.
+    /// the purge going rather than give it up, and it is verified once a check finds the partition without them. A
+    /// logged or applied request says where they landed and when ([`told`]).
     async fn again(&mut self, action: &LifecycleAction) -> Result<Pair, JobError> {
         tracing::debug!(
             action = %action.key, table = action.table.name(), partition = %action.partition,
@@ -208,7 +336,7 @@ impl Run<'_> {
             mutation: None,
             ..self.next(action, ActionState::Planned)
         };
-        self.write(vec![row]).await?;
+        self.write_told(row, Told::LandedAgain).await?;
         Ok(Pair::Free)
     }
 
@@ -276,7 +404,7 @@ impl Run<'_> {
         match answer {
             Ok(None) => {
                 // A drop is whole when it returns: nothing is left to mask or to count.
-                self.write(vec![self.next(&issued, ActionState::Verified)])
+                self.write_told(self.next(&issued, ActionState::Verified), Told::Dropped)
                     .await?;
                 Ok(Pair::Free)
             }
@@ -300,7 +428,7 @@ impl Run<'_> {
         };
         match self.shared.telemetry.mutation_status(mutation).await {
             Ok(MutationStatus::Done) => {
-                self.write(vec![self.next(&named, ActionState::Done)])
+                self.write_told(self.next(&named, ActionState::Done), Told::Ran)
                     .await?;
                 Ok(Pair::Free)
             }
@@ -358,7 +486,7 @@ impl Run<'_> {
                 .await
             {
                 Ok(listed) if !listed.contains(&scope.project_id()) => {
-                    self.write(vec![self.next(action, ActionState::Verified)])
+                    self.write_told(self.next(action, ActionState::Verified), Told::Verified)
                         .await?;
                     Ok(Pair::Free)
                 }
@@ -398,7 +526,7 @@ impl Run<'_> {
             }
             (ActionKind::Mask, ActionState::Done, _) => self.masked(action).await,
             (ActionKind::Drop, ActionState::Done, _) => {
-                self.write(vec![self.next(action, ActionState::Verified)])
+                self.write_told(self.next(action, ActionState::Verified), Told::Verified)
                     .await?;
                 Ok(Pair::Free)
             }
