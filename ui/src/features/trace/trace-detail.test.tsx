@@ -160,6 +160,12 @@ const lagging = () =>
     meta: { as_of: "2026-11-17T14:00:05.000000Z", partial: false, consistency: "lagging" },
   });
 
+// The value of one fact in the trace header.
+function headerFact(label: string): string | null | undefined {
+  const facts = screen.getAllByRole("definition")[0]?.closest("dl") as HTMLElement;
+  return within(facts).getByText(label).nextElementSibling?.textContent;
+}
+
 function rows(): string[][] {
   return within(screen.getByRole("treegrid", { name: "Spans" }))
     .getAllByRole("row")
@@ -292,10 +298,7 @@ describe("the trace page", () => {
     );
     const { unmount } = renderPage();
     await screen.findByText("1 error");
-    const facts = () => within(screen.getAllByRole("definition")[0]?.closest("dl") as HTMLElement);
-    expect(facts().getByText("Service").nextElementSibling?.textContent).toBe(
-      "go-orders-service 1.4.2",
-    );
+    expect(headerFact("Service")).toBe("go-orders-service 1.4.2");
     unmount();
 
     fetchMock.mockResolvedValue(
@@ -305,7 +308,7 @@ describe("the trace page", () => {
     );
     renderPage();
     await screen.findByText("1 error");
-    expect(facts().getByText("Service").nextElementSibling?.textContent).toBe("go-orders-service");
+    expect(headerFact("Service")).toBe("go-orders-service");
   });
 
   test("without a trace name the header is titled with the root span's name alone", async () => {
