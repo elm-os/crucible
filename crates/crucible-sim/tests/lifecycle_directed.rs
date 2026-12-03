@@ -80,6 +80,9 @@ struct Hooked {
     failing_project: Arc<Mutex<Option<ProjectId>>>,
     /// A table whose partition list and probes fail.
     failing_table: Arc<Mutex<Option<TableId>>>,
+    /// A table whose probe of every row fails, as a probe that reads past many hidden rows runs into the read
+    /// deadline, while the probe of each of its partitions answers.
+    failing_whole: Arc<Mutex<Option<TableId>>>,
     /// A table and how many more of its deletes the server refuses outright.
     refused_deletes: Arc<Mutex<Option<(TableId, u32)>>>,
 }
@@ -217,7 +220,9 @@ impl TelemetryStore for Hooked {
         partition: Option<PartitionId>,
         project: ProjectId,
     ) -> Result<bool, StoreError> {
-        if self.fails() || self.probe_fails(table_id, Some(project)) {
+        let whole_fails =
+            partition.is_none() && *self.failing_whole.lock().unwrap() == Some(table_id);
+        if self.fails() || self.probe_fails(table_id, Some(project)) || whole_fails {
             return Err(StoreError::Unavailable("the read timed out".to_owned()));
         }
         self.ch.holds_project(table_id, partition, project).await
@@ -537,6 +542,7 @@ where
             refuse_wide: Arc::default(),
             failing_project: Arc::default(),
             failing_table: Arc::default(),
+            failing_whole: Arc::default(),
             refused_deletes: Arc::default(),
         };
         let stores = LeaderStores {
@@ -784,13 +790,18 @@ impl Node {
 
     /// The `span_core` rows of a project that reads still see.
     fn visible(&self, project: ProjectId) -> usize {
-        let at = table(TableId::SpanCore)
+        self.visible_in(TableId::SpanCore, project)
+    }
+
+    /// The rows of a project in `table_id` that reads still see.
+    fn visible_in(&self, table_id: TableId, project: ProjectId) -> usize {
+        let at = table(table_id)
             .columns
             .iter()
             .position(|column| column.name == "project_id")
             .unwrap();
         self.ch
-            .held_rows(TableId::SpanCore)
+            .held_rows(table_id)
             .iter()
             .filter(|(_, masked, cells)| !masked && cells[at] == Value::Uuid(project.uuid()))
             .count()
@@ -880,9 +891,20 @@ impl Node {
         state: DeletionState,
         limit: Duration,
     ) -> DeletionRequest {
+        self.wait_until(id, limit, |request| request.state == state)
+            .await
+    }
+
+    /// Waits up to `limit` for the request to satisfy `done`, looking every 30 s, and returns it as it then stands.
+    async fn wait_until(
+        &self,
+        id: crucible_records::DeletionRequestId,
+        limit: Duration,
+        done: impl Fn(&DeletionRequest) -> bool,
+    ) -> DeletionRequest {
         let mut waited = Duration::ZERO;
         let mut now = self.request(id).await;
-        while now.state != state && waited < limit {
+        while !done(&now) && waited < limit {
             self.sleep(Duration::from_secs(30)).await;
             waited += Duration::from_secs(30);
             now = self.request(id).await;
@@ -1357,6 +1379,7 @@ fn rows_that_keep_landing_never_fail_a_project_deletion() {
         node.plant_project_rows(project).await;
         let request = purge_of(&node, project, 0x27);
         node.mark_deleted(project, Some(request.clone())).await;
+        let mut landing = None;
         for minute in 0..360_u32 {
             let tag = 10 + u8::try_from(minute / 250).unwrap();
             let span = u8::try_from(minute % 250).unwrap();
@@ -1368,7 +1391,21 @@ fn rows_that_keep_landing_never_fail_a_project_deletion() {
                 DeletionState::Failed,
                 "after {minute} minutes of late rows: {now:?}"
             );
+            if now.state == DeletionState::Applied
+                && let Some(error) = now.error.filter(|error| error.contains("landed again"))
+            {
+                landing = Some(error);
+            }
         }
+        // While the request is applied and its purge runs again, it says where rows keep landing and why they may.
+        let landing = landing.expect("an applied request whose purge ran again says nothing");
+        assert!(
+            landing.contains(" partition ")
+                && landing.contains("last found at")
+                && landing.contains("auth.pg_outage_mode")
+                && crucible_lifecycle::project_reach().any(|table| landing.contains(table.name())),
+            "{landing}"
+        );
         let mut purges: BTreeMap<(TableId, PartitionId), usize> = BTreeMap::new();
         for action in node
             .pg
@@ -1389,6 +1426,7 @@ fn rows_that_keep_landing_never_fail_a_project_deletion() {
             )
             .await;
         assert_eq!(done.state, DeletionState::Completed, "{done:?}");
+        assert_eq!(done.error, None, "{done:?}");
         assert_eq!(node.project_rows_gone(project).await, (true, true));
         node.sleep(Duration::from_secs(2 * 1_800)).await;
         node.assert_purged(project);
@@ -1546,11 +1584,14 @@ fn the_sweep_removes_late_rows_from_the_tables_discovery_has_passed() {
     });
 }
 
-/// Contract 13.4: a server of 0.1.3 or earlier cannot read a deletion request of kind `project`, and one such row fails
-/// its every read of deletion requests. While a server that registered such a version is live, the server that holds
-/// the `lifecycle` lease makes no project deletion request, and the deleted project's list of deletion requests says
-/// what its purge waits for. Once that server is gone, the request is made under the id the list showed, and the
-/// purge completes.
+/// Contract 13.4: a server of 0.1.4 or earlier cannot read a deletion request of kind `project`, and one such row fails
+/// its every read of deletion requests. While a server that registered such a version is running, or reported within
+/// the last day (cut off from Postgres it may still be running, and stopped it may come back with what its WAL holds),
+/// the server that holds the `lifecycle` lease makes no project deletion request, and the deleted project's list of
+/// deletion requests says what its purge waits for: the server, as running or with its last report. A day after that
+/// server's last report, the request is made under the id the list showed, and the purge completes. The project is
+/// deleted as an earlier version deleted it, without a request, so the request that the upgrade makes for it waits
+/// behind the same gate.
 #[test]
 fn a_server_of_an_earlier_version_holds_project_deletions_until_it_is_gone() {
     directed_beside(
@@ -1559,7 +1600,7 @@ fn a_server_of_an_earlier_version_holds_project_deletions_until_it_is_gone() {
         |node, second| async move {
             let project = ProjectId::from_bytes(PROJECT);
             let second = second.unwrap();
-            let _old = second_node(&node, &second, "0.1.3");
+            let _old = second_node(&node, &second, "0.1.4");
             node.ingest(1, 0..2).await;
             node.sleep(Duration::from_secs(10)).await;
             node.mark_deleted(project, None).await;
@@ -1568,7 +1609,7 @@ fn a_server_of_an_earlier_version_holds_project_deletions_until_it_is_gone() {
             let made = repo.list_requests(project, None, 10).await.unwrap();
             assert!(
                 made.is_empty(),
-                "a project deletion request was made while a server of 0.1.3 runs: {made:?}"
+                "a project deletion request was made while a server of 0.1.4 runs: {made:?}"
             );
             let scope = scope(project).unwrap();
             let listed = node.service.deletions(scope, None, 10).await.unwrap();
@@ -1578,10 +1619,9 @@ fn a_server_of_an_earlier_version_holds_project_deletions_until_it_is_gone() {
                 (DeletionSelector::Project, DeletionState::Pending)
             );
             assert!(
-                listed[0]
-                    .error
-                    .as_deref()
-                    .is_some_and(|why| why.contains("(0.1.3)") && why.contains("Upgrade or stop")),
+                listed[0].error.as_deref().is_some_and(|why| {
+                    why.contains("(0.1.4) is running") && why.contains("Upgrade or stop")
+                }),
                 "{listed:?}"
             );
             let one = node.service.deletion(scope, listed[0].id).await.unwrap();
@@ -1589,6 +1629,22 @@ fn a_server_of_an_earlier_version_holds_project_deletions_until_it_is_gone() {
 
             second.stop().await;
             node.sleep(Duration::from_secs(120)).await;
+            let made = repo.list_requests(project, None, 10).await.unwrap();
+            assert!(
+                made.is_empty(),
+                "a project deletion request was made two minutes after a server of 0.1.4 stopped: {made:?}"
+            );
+            let stopped = node.service.deletions(scope, None, 10).await.unwrap();
+            assert_eq!(stopped.len(), 1, "{stopped:?}");
+            assert!(
+                stopped[0]
+                    .error
+                    .as_deref()
+                    .is_some_and(|why| why.contains("(0.1.4) last reported at")),
+                "{stopped:?}"
+            );
+
+            node.sleep(Duration::from_secs(86_400)).await;
             let made = repo.list_requests(project, None, 10).await.unwrap();
             assert_eq!(made.len(), 1, "{made:?}");
             assert_eq!(made[0].id, listed[0].id);
@@ -1601,6 +1657,43 @@ fn a_server_of_an_earlier_version_holds_project_deletions_until_it_is_gone() {
                 .await;
             assert_eq!(done.state, DeletionState::Completed, "{done:?}");
             node.assert_purged(project);
+        },
+    );
+}
+/// Contract 13.4: an upgraded server that keeps its data directory registers under the same WAL epoch, and its first
+/// report replaces the version that it registered before. A server of 0.1.4 holds a deleted project's purge; once it
+/// stops and starts again as a later version under the same epoch, the request is made within a minute, where a server
+/// that stopped without an upgrade holds the purge for a day
+/// (`a_server_of_an_earlier_version_holds_project_deletions_until_it_is_gone`).
+#[test]
+fn an_upgraded_server_stops_holding_the_purge_within_a_minute() {
+    directed_beside(
+        |_| {},
+        Some(0),
+        |node, second| async move {
+            let project = ProjectId::from_bytes(PROJECT);
+            let second = second.unwrap();
+            let _old = second_node(&node, &second, "0.1.4");
+            node.ingest(1, 0..2).await;
+            node.sleep(Duration::from_secs(10)).await;
+            node.mark_deleted(project, None).await;
+            node.sleep(Duration::from_secs(60)).await;
+            let repo = node.pg.lifecycle();
+            let held = repo.list_requests(project, None, 10).await.unwrap();
+            assert!(
+                held.is_empty(),
+                "a project deletion request was made while a server of 0.1.4 runs: {held:?}"
+            );
+            second.stop().await;
+            let _upgraded = second_node(&node, &node.host, "0.1.5+project-deletions");
+            node.sleep(Duration::from_secs(60)).await;
+            let made = repo.list_requests(project, None, 10).await.unwrap();
+            assert_eq!(
+                made.len(),
+                1,
+                "no project deletion request a minute after the server was upgraded: {made:?}"
+            );
+            assert_eq!(made[0].requested_by, EARLIER_DELETION_BY);
         },
     );
 }
@@ -1636,6 +1729,194 @@ fn a_server_clock_far_off_the_database_clock_makes_a_purge_delete_instead_of_dro
             );
         },
     );
+}
+
+/// Contract 13.4: a table whose probes fail holds back none of the project's other tables. A completed project
+/// deletion's late rows land in `span_core`, the first table the sweep looks at, and in the trace and minute rollups
+/// beside it, and every read of `span_core` fails. Within one sweep interval the rollups hold no visible row of the
+/// project; the request stays completed, counts one more failed attempt and names `span_core` in its error. Once the
+/// reads answer, the next pass removes the `span_core` row and the error goes.
+#[test]
+fn a_table_whose_probes_fail_holds_back_no_other_table() {
+    directed(|node| async move {
+        let project = ProjectId::from_bytes(PROJECT);
+        node.ingest(1, 0..2).await;
+        node.sleep(Duration::from_secs(2)).await;
+        let done = node.delete_and_purge(project, 0x2e).await;
+        *node.hooked.failing_table.lock().unwrap() = Some(TableId::SpanCore);
+        // A late frame: the shipper writes its span, its trace head, its trace statistics and its minute rollup.
+        node.ingest(4, 0..1).await;
+        let mut waited = 0;
+        while node.visible_in(TableId::TraceStats, project) == 0 && waited < 60 {
+            node.sleep(Duration::from_secs(1)).await;
+            waited += 1;
+        }
+        assert_eq!(node.visible_in(TableId::TraceStats, project), 1, "the late frame landed");
+        node.wait_until(done.id, SWEEP_EVERY + Duration::from_secs(120), |request| {
+            request.error.is_some()
+        })
+        .await;
+        // The executor sends what the pass planned at its next run.
+        node.sleep(Duration::from_secs(90)).await;
+        assert_eq!(
+            node.visible_in(TableId::TraceStats, project),
+            0,
+            "the late row of trace_stats is still visible"
+        );
+        let recorded = node.request(done.id).await;
+        assert_eq!(recorded.state, DeletionState::Completed, "{recorded:?}");
+        assert_eq!(recorded.attempts, done.attempts + 1, "{recorded:?}");
+        assert!(
+            recorded
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("span_core") && error.contains("again")),
+            "{recorded:?}"
+        );
+        assert_eq!(node.visible(project), 1, "the late span_core row went without a probe");
+        *node.hooked.failing_table.lock().unwrap() = None;
+        node.sleep(SWEEP_EVERY + Duration::from_secs(90)).await;
+        assert_eq!(node.visible(project), 0, "the late span_core row is still visible");
+        let cleared = node.request(done.id).await;
+        assert_eq!(cleared.error, None, "{cleared:?}");
+    });
+}
+
+/// Contract 13.4: a probe reads past the rows that a delete hides until the mask cycle removes them, so the probe of
+/// a large project's whole table can run out of time where the probe of one partition does not. When the probe of
+/// the whole table fails, the sweep probes each partition of the table instead: a late `span_core` row is purged at
+/// the next pass, and nothing is recorded on the request.
+#[test]
+fn a_table_whose_whole_table_probe_fails_is_probed_by_partition() {
+    directed(|node| async move {
+        let project = ProjectId::from_bytes(PROJECT);
+        node.ingest(1, 0..2).await;
+        node.sleep(Duration::from_secs(2)).await;
+        let done = node.delete_and_purge(project, 0x2d).await;
+        *node.hooked.failing_whole.lock().unwrap() = Some(TableId::SpanCore);
+        let now = node.host.env.clock.wall_now();
+        land_span(&node.ch, project, 37, now, 37).await;
+        node.sleep(SWEEP_EVERY + Duration::from_secs(90)).await;
+        assert_eq!(node.visible(project), 0, "the late row is still visible");
+        let after = node.request(done.id).await;
+        assert_eq!(
+            (after.error.as_deref(), after.attempts),
+            (None, done.attempts),
+            "{after:?}"
+        );
+    });
+}
+
+/// Contract 13.4: the purge sweep finishes a failed project deletion only on a pass that checked every table. The
+/// server refuses every delete of `span_core` until that purge is given up and the request fails, and then every read
+/// of `span_core` fails: the other tables are empty and their deletes are removed from storage, but the rows that
+/// `span_core` still holds cannot be seen. The request stays failed, and the project's objects and salt stay. Once the
+/// reads answer, the sweep purges those rows and the request completes.
+#[test]
+fn a_failed_project_deletion_is_not_finished_while_a_table_cannot_be_checked() {
+    directed(|node| async move {
+        let project = ProjectId::from_bytes(PROJECT);
+        node.ingest(1, 0..2).await;
+        node.sleep(Duration::from_secs(2)).await;
+        node.plant_project_rows(project).await;
+        *node.hooked.refused_deletes.lock().unwrap() = Some((TableId::SpanCore, 8));
+        let request = purge_of(&node, project, 0x2f);
+        node.mark_deleted(project, Some(request.clone())).await;
+        let failed = node
+            .wait_for(
+                request.id,
+                DeletionState::Failed,
+                Duration::from_secs(1_800),
+            )
+            .await;
+        assert_eq!(failed.state, DeletionState::Failed, "{failed:?}");
+        *node.hooked.failing_table.lock().unwrap() = Some(TableId::SpanCore);
+        node.sleep(2 * SWEEP_EVERY + Duration::from_secs(2 * 1_800 + 180))
+            .await;
+        let held = node.request(request.id).await;
+        assert_eq!(held.state, DeletionState::Failed, "{held:?}");
+        assert_eq!(node.project_rows_gone(project).await, (false, false));
+        assert!(node.visible(project) > 0, "the refused rows of span_core went");
+        *node.hooked.failing_table.lock().unwrap() = None;
+        let done = node
+            .wait_for(
+                request.id,
+                DeletionState::Completed,
+                Duration::from_secs(SWEEP_EVERY.as_secs() + 3 * 1_800),
+            )
+            .await;
+        assert_eq!(done.state, DeletionState::Completed, "{done:?}");
+        assert_eq!(node.project_rows_gone(project).await, (true, true));
+        node.assert_purged(project);
+    });
+}
+
+/// Contract 13.4: a purge of late rows that the store gives up on shows on the completed request. A late `span_core`
+/// row of a completed project deletion lands, and the server refuses the sweep's purge of it until that purge is
+/// given up: the request stays completed, counts no late purge, and its error names the table, the partition and the
+/// attempts. The sweep's next pass purges the row again, the request counts that late purge with its time, and once
+/// that purge is verified after the mask cycle, the error goes.
+#[test]
+fn a_late_purge_the_store_gives_up_on_shows_on_the_completed_request() {
+    directed(|node| async move {
+        let project = ProjectId::from_bytes(PROJECT);
+        node.ingest(1, 0..2).await;
+        node.sleep(Duration::from_secs(2)).await;
+        let done = node.delete_and_purge(project, 0x2c).await;
+        *node.hooked.refused_deletes.lock().unwrap() = Some((TableId::SpanCore, 8));
+        let start = node.host.env.clock.wall_now();
+        let partition = route(TableId::SpanCore, Granularity::Day, start).unwrap();
+        // One row of span_core only: a frame through the shipper would land rows in tables whose purges succeed.
+        land_span(&node.ch, project, 36, start, 36).await;
+        let given_up = node
+            .wait_until(done.id, SWEEP_EVERY + Duration::from_secs(600), |request| {
+                request
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("attempts"))
+            })
+            .await;
+        assert_eq!(given_up.state, DeletionState::Completed, "{given_up:?}");
+        assert_eq!(
+            Progress::parse(&given_up.places).late,
+            0,
+            "a late purge that was given up counts: {}",
+            given_up.places
+        );
+        let error = given_up.error.clone().unwrap_or_default();
+        assert!(
+            error.contains("span_core")
+                && error.contains(&partition.to_string())
+                && error.contains("8 attempts"),
+            "{given_up:?}"
+        );
+        assert_eq!(node.visible(project), 1, "the refused row went");
+
+        let purged = node
+            .wait_until(done.id, SWEEP_EVERY + Duration::from_secs(300), |request| {
+                Progress::parse(&request.places).late > 0
+            })
+            .await;
+        let progress = Progress::parse(&purged.places);
+        assert_eq!(
+            (progress.late, progress.late_at.is_some()),
+            (1, true),
+            "{}",
+            purged.places
+        );
+        assert_eq!(node.visible(project), 0, "the late row is still visible");
+        assert_eq!(purged.state, DeletionState::Completed, "{purged:?}");
+
+        let verified = node
+            .wait_until(done.id, Duration::from_secs(2 * 1_800 + 180), |request| {
+                request.error.is_none()
+            })
+            .await;
+        assert_eq!(verified.error, None, "{verified:?}");
+        assert_eq!(verified.state, DeletionState::Completed, "{verified:?}");
+        let open = node.pg.lifecycle().open_actions().await.unwrap();
+        assert!(open.is_empty(), "{open:?}");
+    });
 }
 
 #[test]

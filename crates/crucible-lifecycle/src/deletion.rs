@@ -1445,30 +1445,56 @@ mod tests {
         assert!(clocks_agree(&[off_by(None)], hour).is_err());
     }
 
-    /// Contract 13.4: a project deletion request is held while a live node registered a bare release number (0.1.3 or
-    /// earlier, or a release cut without project deletion requests), and the reason names each such node with its
-    /// version.
+    /// Contract 13.4: a project deletion request is held while a node that registered a bare release number (0.1.4 or
+    /// earlier, or a release cut without project deletion requests) is running or reported within a day, and the
+    /// reason names each such node with its version: as running while it reported within a minute, and otherwise with
+    /// the time of its last report. Nodes that read project deletion requests hold nothing.
     #[test]
     fn a_project_deletion_is_held_while_a_live_node_cannot_read_it() {
-        let running = |version: &str| Node {
+        let db_now = Timestamp::from_micros(10 * DAY);
+        let ago = |seconds: i64| db_now.saturating_add_micros(-seconds * 1_000_000);
+        let reported = |n: u8, version: &str, at: Timestamp| Node {
             version: version.to_owned(),
-            ..node(2)
+            heartbeat_at: at,
+            ..node(n)
         };
-        assert_eq!(held(&[]), None);
+        assert_eq!(held(&[], db_now), None);
         assert_eq!(
-            held(&[
-                running("0.1.4+project-deletions"),
-                running("0.1.3+project-deletions")
-            ]),
+            held(
+                &[
+                    reported(2, "0.1.5+project-deletions", ago(5)),
+                    reported(3, "0.1.4+project-deletions", ago(3_600))
+                ],
+                db_now
+            ),
             None
         );
-        let why = held(&[running("0.1.4+project-deletions"), running("0.1.2")]).unwrap();
+        let why = held(
+            &[
+                reported(2, "0.1.4", ago(5)),
+                reported(3, "0.1.3", ago(3_600)),
+                reported(4, "0.1.5+project-deletions", ago(5)),
+            ],
+            db_now,
+        )
+        .unwrap();
         assert!(
-            why.contains(&format!("{} (0.1.2)", node(2).wal_epoch)),
+            why.contains(&format!(
+                "the server with WAL epoch {} (0.1.4) is running",
+                node(2).wal_epoch
+            )),
             "{why}"
         );
-        assert!(why.contains("Upgrade or stop"), "{why}");
-        assert!(held(&[running("0.1.4")]).is_some());
+        assert!(
+            why.contains(&format!(
+                "the server with WAL epoch {} (0.1.3) last reported at {}",
+                node(3).wal_epoch,
+                ago(3_600)
+            )),
+            "{why}"
+        );
+        assert!(!why.contains(&node(4).wal_epoch.to_string()), "{why}");
+        assert!(why.contains("Upgrade or stop each one"), "{why}");
     }
 
     #[test]

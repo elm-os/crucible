@@ -428,6 +428,23 @@ describe("deletion requests", () => {
     expect(screen.queryByText(/raw text/)).toBeNull();
   });
 
+  test("a pending request that a server of an earlier version can't read says to upgrade it", async () => {
+    signIn();
+    serve({
+      [`GET ${RETENTION}`]: json(retention()),
+      [`GET ${REQUESTS}`]: json({
+        data: [request({ id: "d-8", state: "pending", verified: false, error: "raw text" })],
+        next_cursor: null,
+      }),
+    });
+    renderPage();
+    await screen.findByText(
+      "A server of an earlier version can't read this request. Ask an operator to upgrade or stop it, and the request goes on by itself.",
+    );
+    expect(screen.queryByText(/raw text/)).toBeNull();
+    expect(screen.queryByText(/The server tries again on its own/)).toBeNull();
+  });
+
   test("a completed project deletion says when it removed rows that arrived late", async () => {
     signIn();
     serve({
