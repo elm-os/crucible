@@ -6,9 +6,10 @@ import type { Span } from "@/api/generated/Span";
 import { EmptyState } from "@/components/empty-state";
 import { useLoadingPhase } from "@/components/section";
 import { SpanStatusLabel } from "@/components/status";
+import { Timestamp } from "@/components/timestamp";
 import { PayloadViewer } from "@/features/payload/payload-viewer";
 import { SpanMedia } from "@/features/payload/span-media";
-import { formatCost, formatCount, formatDuration, formatOffset, formatTime } from "@/lib/format";
+import { formatCost, formatCount, formatDuration, formatOffset } from "@/lib/format";
 import { useUrlParam } from "@/lib/url-state";
 import { TYPE_LABEL } from "./span-waterfall";
 import type { TraceNode, TraceTree } from "./trace-tree";
@@ -152,7 +153,7 @@ function SpanOverview({ node, tree }: { node: TraceNode; tree: TraceTree }) {
       </Field>
       <Field label="Level">{LEVEL_LABEL[span.level]}</Field>
       <Field label="Started">
-        {formatTime(span.start_time)}{" "}
+        <Timestamp iso={span.start_time} />{" "}
         <span className="text-ink-soft">({formatOffset(node.startUs - tree.startUs)})</span>
       </Field>
       <Field label="Duration">{formatDuration(span.duration_us)}</Field>

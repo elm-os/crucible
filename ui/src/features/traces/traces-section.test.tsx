@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { TraceListItem } from "@/api/generated/TraceListItem";
 import type { TraceListPage } from "@/api/generated/TraceListPage";
 import { createQueryClient } from "@/components/providers";
+import { ENDS_WITH_ZONE } from "@/test/render";
 import { TracesSection } from "./traces-section";
 
 vi.mock("next/navigation", () => import("@/test/navigation"));
@@ -160,6 +161,11 @@ describe("with the API answering", () => {
     expect(screen.getByText("12")).toBeTruthy();
     expect(screen.getByText("$0.0042")).toBeTruthy();
     expect(screen.queryByText(/may be missing/)).toBeNull();
+    // Started names its zone, and hovering it shows the time in UTC.
+    const started = document.querySelector("tbody time");
+    expect(started?.getAttribute("datetime")).toBe("2026-11-17T14:00:00.000Z");
+    expect(started?.getAttribute("title")).toBe("2026-11-17 14:00:00 UTC");
+    expect(started?.textContent).toMatch(ENDS_WITH_ZONE);
 
     const url = new URL(String(fetchMock.mock.calls[0]?.[0]), "http://localhost");
     expect(url.pathname).toBe("/api/v1/projects/p-1/traces");

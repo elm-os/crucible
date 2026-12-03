@@ -26,9 +26,10 @@ import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { Section, SectionFrame, useLoadingPhase } from "@/components/section";
 import { MetaNotice, TraceStatusLabel } from "@/components/status";
+import { Timestamp } from "@/components/timestamp";
 import { userHref } from "@/features/sessions/session-detail";
 import { sessionHref } from "@/features/sessions/sessions-section";
-import { formatCost, formatCount, formatDuration, formatTime } from "@/lib/format";
+import { formatCost, formatCount, formatDuration } from "@/lib/format";
 import { parseSpanId, parseTraceId } from "@/lib/ids";
 import { useProject } from "@/lib/project";
 import { useUrlParam } from "@/lib/url-state";
@@ -334,7 +335,9 @@ function TraceSummary({
         ) : null}
       </div>
       <dl className="flex flex-wrap gap-x-6 gap-y-1 text-data">
-        <Fact label="Started">{formatTime(summary.start_time)}</Fact>
+        <Fact label="Started">
+          <Timestamp iso={summary.start_time} />
+        </Fact>
         <Fact label="Duration">{formatDuration(summary.duration_us)}</Fact>
         <Fact label="Cost">{formatCost(summary.total_cost_usd)}</Fact>
         <Fact label="Tokens">{formatCount(summary.total_tokens)}</Fact>

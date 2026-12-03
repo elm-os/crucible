@@ -7,6 +7,7 @@ import type { SpanPage } from "@/api/generated/SpanPage";
 import type { TraceDetail as TraceDetailBody } from "@/api/generated/TraceDetail";
 import type { TraceSummary } from "@/api/generated/TraceSummary";
 import { createQueryClient } from "@/components/providers";
+import { ENDS_WITH_ZONE } from "@/test/render";
 import { TraceDetail } from "./trace-detail";
 
 vi.mock("next/navigation", () => import("@/test/navigation"));
@@ -211,6 +212,17 @@ describe("the trace page", () => {
     expect(errors.querySelector("svg")).toBeTruthy();
     expect(screen.getByText("$0.0042")).toBeTruthy();
     expect(screen.getByText("1,500")).toBeTruthy();
+  });
+
+  test("the header's start names its zone, and hovering it shows the time in UTC", async () => {
+    fetchMock.mockResolvedValue(json(detail()));
+    renderPage();
+    await screen.findByText("1 error");
+    const facts = screen.getAllByRole("definition")[0]?.closest("dl") as HTMLElement;
+    const started = facts.querySelector("time");
+    expect(started?.getAttribute("datetime")).toBe("2026-11-17T14:00:00.000Z");
+    expect(started?.getAttribute("title")).toBe("2026-11-17 14:00:00 UTC");
+    expect(started?.textContent).toMatch(ENDS_WITH_ZONE);
   });
 
   test("the header's cost and tokens are the server's, which counts an agent span that repeats its calls once", async () => {
@@ -570,5 +582,16 @@ describe("the span panel's payload tabs", () => {
       .find((url) => url.pathname.endsWith("/payload"));
     expect(payload?.pathname).toBe(`/api/v1/projects/p-1/spans/${TRACE}/00f067aa0ba902b9/payload`);
     expect(payload?.searchParams.get("field")).toBe("system_instructions");
+  });
+});
+
+describe("the span overview", () => {
+  test("the start names its zone, and hovering it shows the time in UTC", async () => {
+    const panel = await openSpan("00f067aa0ba902b9");
+    const started = panel.querySelector("dd time");
+    expect(started?.getAttribute("datetime")).toBe("2026-11-17T14:00:00.900Z");
+    expect(started?.getAttribute("title")).toBe("2026-11-17 14:00:00 UTC");
+    expect(started?.textContent).toMatch(ENDS_WITH_ZONE);
+    expect(overview(panel).get("Started")).toMatch(/\(\+900 ms\)$/);
   });
 });

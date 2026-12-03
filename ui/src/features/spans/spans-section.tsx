@@ -12,8 +12,9 @@ import { ListSkeleton } from "@/components/list-skeleton";
 import { LoadMore } from "@/components/load-more";
 import { Section } from "@/components/section";
 import { isWhole, MetaNotice, SpanStatusLabel } from "@/components/status";
+import { Timestamp } from "@/components/timestamp";
 import { FILTER_FIELDS, filterKey, hasFilters, useListFilters } from "@/lib/filters";
-import { formatCost, formatDuration, formatTime } from "@/lib/format";
+import { formatCost, formatDuration } from "@/lib/format";
 import { metaOf, rowsOf, usePagedList } from "@/lib/paged-list";
 import { useProject } from "@/lib/project";
 import { RANGE_PHRASE, useTimeRange } from "@/lib/time-range";
@@ -104,7 +105,9 @@ export function SpansSection() {
                         key={`${row.trace_id}/${row.span_id}`}
                         className="h-8 border-t border-ash-border"
                       >
-                        <td className="pe-4 whitespace-nowrap">{formatTime(row.start_time)}</td>
+                        <td className="pe-4 whitespace-nowrap">
+                          <Timestamp iso={row.start_time} />
+                        </td>
                         <td className="max-w-72 truncate pe-4">
                           <Link href={spanHref(project, row)}>{row.name || "Unnamed span"}</Link>
                         </td>

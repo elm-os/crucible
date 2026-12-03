@@ -16,8 +16,9 @@ import { AlertIcon } from "@/components/icons";
 import { LoadMore } from "@/components/load-more";
 import { Section } from "@/components/section";
 import { isWhole, MetaNotice, TraceStatusLabel } from "@/components/status";
+import { Timestamp } from "@/components/timestamp";
 import { FILTER_FIELDS, filterKey, hasFilters, useListFilters } from "@/lib/filters";
-import { formatCost, formatDuration, formatTime } from "@/lib/format";
+import { formatCost, formatDuration } from "@/lib/format";
 import { metaOf, rowsOf, usePagedList } from "@/lib/paged-list";
 import { useProject } from "@/lib/project";
 import { RANGE_PHRASE, type Range, useTimeRange } from "@/lib/time-range";
@@ -234,7 +235,9 @@ export function TracesTable({ rows, project }: { rows: TraceListItem[]; project:
         <tbody>
           {rows.map((row) => (
             <tr key={row.trace_id} className="h-8 border-t border-ash-border">
-              <td className="pe-4 whitespace-nowrap">{formatTime(row.start_time)}</td>
+              <td className="pe-4 whitespace-nowrap">
+                <Timestamp iso={row.start_time} />
+              </td>
               <td className="max-w-80 truncate pe-4">
                 <Link href={traceHref(project, row)}>
                   {row.trace_name || row.name || "Unnamed trace"}
