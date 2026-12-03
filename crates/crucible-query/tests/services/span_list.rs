@@ -47,7 +47,7 @@ fn spans(
 }
 
 fn ids(page: &SpanListPage) -> Vec<SpanId> {
-    page.data.iter().map(|span| span.span_id).collect()
+    page.data.iter().map(|span| span.summary.span_id).collect()
 }
 
 fn typed(mut entry: SpanEntry, kind: ObservationType) -> SpanEntry {
@@ -100,7 +100,7 @@ fn the_span_list_merges_the_store_and_the_index_newest_first() {
     // A first page sees it.
     let again = spans(&world, Filter::all(), 10, None);
     assert_eq!(again.data.len(), 5);
-    assert_eq!(again.data[4].span_id, span_id(30));
+    assert_eq!(again.data[4].summary.span_id, span_id(30));
 }
 
 #[test]
