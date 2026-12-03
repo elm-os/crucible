@@ -104,6 +104,10 @@ Internal dependency edges. A crate may depend only on the internal crates listed
 change (section 15). The graph is acyclic: pure crates never depend on `crucible-env`, and `crucible-env` depends
 only on pure crates. Dev-dependencies on `crucible-auth` (for `test_support`) are allowed everywhere; the minting
 path deals only in `crucible-records` types, so the dev-dependency cycle that cargo permits cannot mix types.
+`crucible-sim` depends on `crucible-store-clickhouse`, because `ChModel` refuses the reads the store would not send
+by the store's own renderer (section 8.3), while the store's unit tests run on the simulated `Env` through a
+dev-dependency on `crucible-sim`; they pass only `crucible-env` types to the simulation, so that cycle cannot mix
+types either (#224).
 
 | Crate | Internal dependencies |
 |---|---|
@@ -123,7 +127,7 @@ path deals only in `crucible-records` types, so the dev-dependency cycle that ca
 | `crucible-ui-assets` | `crucible-env` |
 | `crucible-api` | `crucible-env`, `crucible-records`, `crucible-plan`, `crucible-query`, `crucible-recent`, `crucible-auth`, `crucible-api-types`, `crucible-cursor`, `crucible-control` (identity and authorization), `crucible-sqlws`, `crucible-alerts`, `crucible-notify`, `crucible-export`, `crucible-lifecycle`, `crucible-media` |
 | `crucible-cursor` | `crucible-records` |
-| `crucible-config` | none (the only crate that reads the process environment) |
+| `crucible-config` | none (it reads the `CRUCIBLE_*` variables of the configuration. Two other crates read the process environment: the binary reads `RUST_LOG` for its log filter, through `tracing-subscriber`'s `EnvFilter` (#214), and the `CRUCIBLE_*` variables of `crucible proxy`, through `clap`; `crucible-env-prod` reads `PATH` and `PATHEXT` to find a child process's program (section 2.8)) |
 | `crucible-control` | `crucible-records` (`crucible-env` depends on it for the `ControlStore` trait, so it never depends on `crucible-env`) |
 | `crucible-control-pg` | `crucible-env`, `crucible-records`, `crucible-control` |
 | `crucible-fake-collector` | `crucible-env`, `crucible-env-prod`, `crucible-records`, `crucible-otlp`, `crucible-normalize` (it runs every export through the real normalizer) |
@@ -145,7 +149,8 @@ path deals only in `crucible-records` types, so the dev-dependency cycle that ca
 | `xtask` | `crucible-sim` (`cargo xtask sim`), `crucible-api-types` (`cargo xtask gen-ts`), `crucible-api` (`cargo xtask authz-matrix`) |
 
 Dev-dependency edges are allowed where a test needs another crate's test support (for example `crucible-query` on
-`crucible-recent` and `crucible-chfmt`, `crucible-recent` on `crucible-auth`). Test-only features (`test-support`,
+`crucible-recent` and `crucible-chfmt`, `crucible-recent` on `crucible-auth`, and `crucible-ingest` on
+`crucible-control` for the key rows of a key snapshot (#228)). Test-only features (`test-support`,
 `test-mutants`) only add constructors or hooks that stay inert unless a test harness configures them; release builds
 of the binary never enable them. A new crate adds its row here before its first code lands.
 
@@ -469,6 +474,7 @@ Decisions made while implementing the traits above; they bind every backend.
 | Agent statement slots (#142) | Each node holds its own `crucible_read_agent` reads to the 16 statements that identity may run at once (section 7.1): a read waits for one of 16 slots before it is sent and keeps it until its answer ends, and the wait counts against its Rust-side deadline. A read that finds no slot by its deadline ends with `query_timeout` and was never sent; one whose slot frees too late for the server to answer in time ends as the read deadline row says. A read that the server refuses with code 202 before any answer, because the reads of other nodes fill the identity's cap, is sent again after 50 ms, doubling to 1 s, within its deadline, and ends with `query_timeout` when the next wait would pass the deadline (#179) |
 | Metrics turns (#158) | Each server lets one project run at most `metrics.queries_per_project` metrics queries at once (`CRUCIBLE_METRICS_QUERIES_PER_PROJECT`, default 4): the reads of `POST metrics/query`, and so of every dashboard widget, for both sources. The others wait, oldest first, within the deadline of the query's class, and one that gets no turn by then ends as `query_timeout`, never as unavailable. A metrics query sends its statements one after another, so a turn is at most one statement in flight. Alert evaluation does not take turns |
 | Deletion drops (#144) | `crucible_shipper_deletion_drops_total{kind}` counts what stage B drops from the frames the shipper ships because a deletion request selects it (section 13.3), by `kind`: `span`, `mcp_operation` and `fact`. An MCP operation counts whether it went with its span or a deletion by user named it by its own identity. The rebuild of the retained prefix is not counted |
+| Ingest requests (#228) | `crucible_ingest_requests_total{outcome}` counts the OTLP export requests that ingest answers, over HTTP (`/v1/traces` and the compat ingest routes, on both HTTP listeners) and over gRPC, by `outcome`: `accepted`, `partial` (some spans rejected), or the refusal, here with its HTTP status: `unauthenticated` (401), `forbidden` (403: a known key without the `ingest` scope, section 11.3), `unsupported_media_type` (415), `payload_too_large` (413), `malformed` (400), `rate_limited` (429), `unavailable` (503) and `internal` (500). The 503 that the binary answers while ingest is closed (section 12.1) comes before ingest and is not counted |
 | Shutdown order (#114) | One signal reaches every task. The listeners finish their open requests, the jobs let a leader run end and release their leases (section 11.7), and the telemetry store's task stops the shipper, whose in-flight inserts are left in doubt for the next start to probe (section 5.5); every loop of the key feed, the SQL workspace and the project salts ends at the signal. The Postgres pools close after those tasks, because each may still need Postgres, and the WAL committer stops once no handle to the log is left. Whatever is still running after the 30 s grace is aborted |
 | Id state | `new_id` needs state for strict monotonicity, and statics are forbidden, so `Env` owns one `IdGen`; the free form is `new_id(&IdGen, &dyn Clock, &dyn Rng)`. Backward wall-clock steps and an exhausted random field keep ids increasing |
 | `AssetSource` | Not a field of `Env`: the router takes an `Arc<dyn AssetSource>`, and `manifest()` returns a reference to the source's manifest. A directory source (`--ui-dir`) reads its files once at startup |
@@ -1037,6 +1043,8 @@ allocation.
 | In-flight byte budget or per-project token bucket exceeded | 429 with `Retry-After` 1 to 5 s (jitter from `Rng`) | RESOURCE_EXHAUSTED with RetryInfo |
 | WAL over high-water, disk below floor, sync failing | 503 with `Retry-After` 5 to 30 s (scaled to the drain rate) | UNAVAILABLE with RetryInfo |
 | Key unknown while Postgres is unreachable (section 11.8) | 503 with `Retry-After` | UNAVAILABLE |
+| No key, a malformed credential, an unknown, revoked or expired key, a public key alone, or a Basic pair whose public key is not the secret key's (section 12.2) | 401 with `WWW-Authenticate: Bearer, Basic realm="crucible"` | UNAUTHENTICATED |
+| A known key without the `ingest` scope (section 11.3) | 403 with the refusal of section 11.3, without `WWW-Authenticate` (#228) | PERMISSION_DENIED |
 
 No accepted request is ever dropped silently. Un-normalized data beyond `normalize.cache_bytes` lives only on disk
 and is read back from the WAL in LSN order.
@@ -1856,12 +1864,16 @@ measure names the table's time column, and a `TimeSeries` uses it only for steps
 
 `Pred` is a closed AST: `And`, `Or`, `Not`, comparisons (`Eq`, `Ne`, `Lt`, `Le`, `Gt`, `Ge`) between a column from
 the table's column enum and a typed literal, `In`, `StartsWith`, array `HasAny`, `MetadataEq(key, value)`,
-`TextMatch` on `name`, and `InSet(column, aggregate)`: the column's value is among the ids that an `Aggregate`
-produces as its first group dimension, read over the plan's project and window like every table reference. `InSet`
-is a semi-join that can be negated and combined (a filter by a fact needs that, section 3.8); like `SemiJoin`, a set
-above `max_ids` is `query_too_broad`, and the renderer writes `IN (SELECT ...)` under one statement-wide
-`max_rows_in_set`. **`Pred` has no project variant.** The renderer adds `project_id = {scope}` to every table
-reference itself, and adds `project_id != nil` nowhere because a scope can never be nil.
+`TextMatch` on `name`, `ArrivedBefore { column, received_at, before }`, and `InSet(column, aggregate)`: the column's
+value is among the ids that an `Aggregate` produces as its first group dimension, read over the plan's project and
+window like every table reference. `InSet` is a semi-join that can be negated and combined (a filter by a fact needs
+that, section 3.8); like `SemiJoin`, a set above `max_ids` is `query_too_broad`, and the renderer writes
+`IN (SELECT ...)` under one statement-wide `max_rows_in_set`. `ArrivedBefore` holds for a row whose column value is
+one of the listed values and that arrived (`received_at`, a `DateTime64` column of the same table) before that
+value's instant; a value listed twice counts with its later instant. It is the form in which a read carries pending
+deletions (sections 13.4 and 13.6; #224). **`Pred` has no project variant.** The renderer adds
+`project_id = {scope}` to every table reference itself, and adds `project_id != nil` nowhere because a scope can
+never be nil.
 
 `BatchProbe { table, partition, epoch, batch_seq }` (section 5.5) is deliberately **not a `Node`**: it is the one
 read without a project predicate, so it is a separate type that no `QueryPlan` can contain, and it runs through
@@ -1913,8 +1925,21 @@ the source per server, and the main read takes the choice as a predicate.
 
 - SQL is sent with client-side binding disabled. **Every value is a server-side parameter** `{pN:Type}`; no value
   is ever formatted into SQL text.
-- **Identifiers come only from schema enums** (tables, columns, functions). SQL text depends on plan shape and on
-  list arity only; `In` lists are padded to the next power of two.
+- **Identifiers come only from schema enums** (tables, columns, functions). A value list is one array parameter
+  `{pN:Array(T)}`: an `In` or `HasAny` list, the keys of a lookup (`Array(Tuple(...))` for a key of several
+  columns), and the values and the instants of an `ArrivedBefore`. A list is split into several arrays, joined by
+  `OR`, only where the text of one array would pass 100 KiB (`FIELD_VALUE_BYTES`), so SQL text depends on plan shape
+  and on the number of those arrays only, never on a list's length. The token lists of a `TextSearch` are not
+  arrays: one scalar parameter per token, padded to the next power of two (#224).
+- A list counts toward `max_rows_in_set` as a set does, so a statement with a semi-join or an `InSet` sets
+  `max_rows_in_set` to the larger of its set cap and its longest `In` or `ArrivedBefore` list.
+- The store never sends the read of a plan whose request ClickHouse would refuse at its default request limits: a
+  request of more than 950 fields (`FIELD_BUDGET`: the statement text, the query id, the output format, each bound
+  value and each setting, under the default `http_max_fields` of 1,000), or with a field longer than 131,072 bytes
+  (`FIELD_VALUE_LIMIT`, the default `http_max_field_value_size`: a bound value, or the statement text when the
+  statement has values). Such a read fails as `query_too_broad`, with a warning in the log that names the plan and
+  the limit, and so does a read that the server refuses for too many form fields (code 1000), which is never
+  retried. `ChModel` renders each plan with the same renderer and refuses the same reads (#214, #224).
 - For each table the renderer computes the sort-key and partition predicates from the window (`start_minute`,
   `toDate`, `minute`, `day`), clamps `from` to the table's retention binding (so expired rows are hidden at once),
   and adds `received_at <= as_of` from the cursor on plain tables.
@@ -2024,7 +2049,7 @@ Each item has a contract here, a route in section 12 and owning crates. `crucibl
 | `partial: true` and `consistency: lagging` | The `meta` object of section 8.6 on every telemetry list and detail response | Gap tracking and the read barrier | `crucible-recent` (gap, barrier), `crucible-query` (meta) |
 | `data-bounds` | `GET projects/{id}/data-bounds` returns `{ spans: { first, last }, mcp: { client: { first, last }, server: { first, last } }, retention_horizon, max_window_days, server_time }`. `first` and `last` are null when the project has never had data. Rollup bounds have minute precision | Section 8.7 | `crucible-query`, `crucible-plan`, `crucible-recent` |
 | Filter-values lookup | `GET projects/{id}/filter-values?source=&field=&prefix=&from=&to=&limit=` returns `{ data: [{ value, count }], truncated }`. Fields come from the metrics registry; an unknown field is `validation_failed` | Section 8.7 | `crucible-plan` (registry), `crucible-query` |
-| Metrics schema and caps | `GET projects/{id}/metrics/schema` returns, per source (`spans`, `mcp_ops`, `traces`): measures (id, label, unit, allowed aggregations, additive flag, tier), dimensions (id, type, high-cardinality flag), filter fields and operators, granularities and limits. It is generated from the one registry the plan compiler uses. Caps on `metrics/query`: at most 500 buckets per series, at most 20 series (the remainder becomes an `other` series for additive measures, or is dropped with `truncated: true` for percentiles), at most 10,000 points in total. `auto` granularity picks the finest step that fits; an explicit step that does not fit returns `query_too_broad` with `suggested_granularity` | `TimeSeries` and `Aggregate` over the rollups or the core tier | `crucible-plan` (registry and compiler), `crucible-query` |
+| Metrics schema and caps | `GET projects/{id}/metrics/schema` returns, per source (`spans`, `mcp_ops`, `traces`): measures (id, label, unit, allowed aggregations, additive flag, tier), dimensions (id, type, high-cardinality flag), filter fields and operators, granularities and limits. It is generated from the one registry the plan compiler uses. Caps on `metrics/query`: at most 500 buckets per series, at most 20 series (the remainder becomes an `other` series for additive measures, or is dropped with `truncated: true` for percentiles), at most 10,000 points in total. An `in` condition of the filter takes 1 to 512 distinct values (`MAX_LIST`; a value repeated in one list counts once): more answer 422 `validation_failed` with an `errors` entry at `/filter`, code `too_many_values`, whose message gives the limit and the count and says to split the values into several `in` conditions joined by `or`; an empty list answers 422 `validation_failed` with code `invalid_value` at `/filter`. The schema's limits do not carry this cap (#229). `auto` granularity picks the finest step that fits; an explicit step that does not fit returns `query_too_broad` with `suggested_granularity` | `TimeSeries` and `Aggregate` over the rollups or the core tier | `crucible-plan` (registry and compiler), `crucible-query` |
 
 `MetricsQuery` v1: `source`; up to 4 measures with aggregation; up to 2 dimensions; the shared filter AST;
 `granularity` (`auto`, minute, 5 minutes, 15 minutes, hour, day, week); window; timezone; `top_n`; fill mode.
@@ -2627,6 +2652,24 @@ restart from page one.
 | `delete` | Deletion requests of kind trace, user and session |
 | `sql` | SQL workspace runs and the MCP server's SQL tool |
 
+A key the server knows that lacks the scope a request needs is refused with 403, never with the unknown-key 401,
+and the refusal says what to fix (#228):
+
+```text
+this key lacks the `<scope>` scope (it has: <has>); a project admin can make a key that has it with `crucible admin create-key --project <project> --scopes <has+scope>`, or with "scopes" in POST /api/v1/projects/{project_id}/api-keys
+```
+
+`<scope>` is the scope the request needs, `<has>` the key's scopes in the order of the table above, separated by
+`, ` (`none` for no scope), and `<has+scope>` the same with the needed scope added, separated by `,`; `<project>`
+and `{project_id}` stay as written. The REST API answers it as `forbidden` (section 11.6), `/mcp` and the compat
+media endpoint as `key_scope_missing` (section 12.3), OTLP over HTTP as 403 with a `google.rpc.Status` of code 7,
+and OTLP over gRPC as `PERMISSION_DENIED` (section 4.8). A key from the keys file always has `ingest`, `read` and
+`write`, so only a REST route that needs another scope refuses one, and its refusal says to set `postgres.url`
+(`CRUCIBLE_POSTGRES_URL`) for keys from the control plane. On a route whose permission no key has (saving a query
+needs `edit_content`), the refusal says that API keys never have that permission and to sign in as a project admin,
+or as a project member or admin, as the permission needs; without a control plane it adds that signing in needs
+one (`postgres.url`).
+
 A public key used as a Bearer token is accepted on `POST projects/{id}/feedback` only (body cap 16 KiB; that route
 alone answers cross-origin requests, without credentials; a project setting can turn it off). Settled in code
 (#117): the public key acts as its key pair, so it needs the pair's `write` scope and stops working when the pair
@@ -2924,6 +2967,7 @@ message, because a user writing SQL needs the engine's error. Guardrail errors a
 | `forbidden` | 403 | Role or scope too low |
 | `csrf_invalid` | 403 | Missing or wrong CSRF header |
 | `origin_invalid` | 403 | `Origin` or `Sec-Fetch-Site` check failed |
+| `key_scope_missing` | 403 | A valid API key lacks the scope the request needs, on `/mcp` and the compat media endpoint; `detail` names the scope, the scopes the key has and how to make a key with it (section 11.3). The REST API answers `forbidden` for the same case (#228) |
 | `not_found` | 404 | Unknown route or entity, or an entity the caller cannot see, or one that was deleted or expired |
 | `method_not_allowed` | 405 | |
 | `request_timeout` | 408 | The server-side request deadline passed |
@@ -2936,7 +2980,7 @@ message, because a user writing SQL needs the engine's error. Guardrail errors a
 | `token_invalid` | 422 | Reset, invitation or setup token invalid, expired or used |
 | `precondition_required` | 428 | A mutable resource was changed without `If-Match` |
 | `rate_limited` | 429 | With `Retry-After` and `retry_after_s` |
-| `query_too_broad` | 422 | Window above the project maximum, row or byte guardrail, too many ids, or a granularity that exceeds the caps; may carry `limit` and `suggested_granularity` |
+| `query_too_broad` | 422 | Window above the project maximum, row or byte guardrail, too many ids, a granularity that exceeds the caps, or a read too large for ClickHouse's default request limits (more than 950 fields or a field longer than 131,072 bytes, or a request the server refused for too many form fields; section 8.3); may carry `limit` and `suggested_granularity` |
 | `query_timeout` | 504 | Class time limit |
 | `query_memory_exceeded` | 422 | Class memory limit |
 | `cursor_invalid` | 400 | Tampered, expired, cross-project, or bound to other filters, sort or window |
@@ -2981,7 +3025,9 @@ message, because a user writing SQL needs the engine's error. Guardrail errors a
   returns the stored response; a different request under one key is `idempotency_key_reused`. For fact writes the
   principal is the author: a signed-in user writes facts as themselves (author kind `user`, capability
   `write_facts`), a key as the key, and idempotency keys are kept per author.
-- The Crucible MCP server at `/mcp` accepts control-plane keys only with the `read` scope, and answers 503 with
+- The Crucible MCP server at `/mcp` accepts control-plane keys only with the `read` scope: a known key without it
+  is refused with 403 `key_scope_missing` and the refusal of 11.3, without `WWW-Authenticate`, and an unknown,
+  revoked or expired key with 401 `unauthenticated` and `WWW-Authenticate: Bearer` (#228). It answers 503 with
   `Retry-After` when the control plane cannot check a key (the fail-open rule of 11.8 for unknown keys).
 - A 405 carries an `Allow` header built from the route's methods.
 - Fact-write idempotency keys live in the node's memory (at most 10,000, oldest dropped first, lost on restart); the
@@ -3290,9 +3336,14 @@ Stage B as built (#121):
 
 ### 13.6 Settled in code
 
-- Immediate hiding (13.5) is bounded per read: each read carries at most 128 trace ids and 32 user or session
-  requests, because ClickHouse caps a request at 1,000 parameters. Until the delete runs, reads hide MCP rows of a
-  deletion by user by `user_id` only, not by subject hash. A `Tombstone` record carries no issuer; anything that
+- Immediate hiding (13.5) is bounded per read (default; revisit): each read carries at most 128 trace ids
+  (`HIDDEN_TRACE_IDS`) and 32 user or session requests (`HIDDEN_REQUESTS`), the oldest requests first; of a trace
+  deletion that does not fit whole it carries the ids that fit, and what it does not carry stays readable until its
+  deletes run. The requests a read carries become one `ArrivedBefore` per kind of selector (traces, users,
+  sessions) on each table it reads that has the selector's column, or, on `trace_stats`, `session_rollup` and
+  `user_rollup`, which record no arrival time, an `In` by key alone; their values and instants are bound as array
+  parameters (sections 8.1 and 8.3; #224). Until the delete runs, reads hide MCP rows of a deletion by user by
+  `user_id` only, not by subject hash. A `Tombstone` record carries no issuer; anything that
   needs it reads the Postgres request.
 - Stage B applies deletion requests, and a node reads them before it ships (section 13.3; #121, #144). Requests are
   never pruned; the read covers the requests made after the arrival of the oldest frame stage B admits.
@@ -3376,6 +3427,7 @@ Media (#99), in the crate `crucible-media`:
 | Object key | The `<yyyy>/<mm>` of the key is that of the media id's own time, so an id's key never changes |
 | Collector | The `media-gc` leader job, with fenced writes, in order: uses whose target time is before their project's payload cut-off go (`payload_retention_days`, capped by `retention_days`, aligned to UTC days); pending objects asked for more than 24 h ago lose their row and uses, then the stored object; uploaded objects that no use refers to lose their row, then the stored object; once a week, the orphan scan pages through the deployment's prefix (its position is the job cursor) and deletes objects older than 48 h whose media id has no row. A row is deleted before its object; a crash in between leaves an orphan for the next scan |
 | Tokens | No Crucible media token exists: the span panel's Media tab lists a span's media through 14.2 step 7, which finds the dialect's references in the payload and adds the span's recorded uses. The compat endpoint serves both HTTP ingest listeners, with its wire shapes in `crucible-compat`; the dialect's media id is the first 22 characters of the URL-safe base64 of the SHA-256, and the object is found again by the hash range that the id fixes |
+| Keys (#228) | The compat media endpoint takes a key with the `ingest` scope to ask for an upload (`POST`) and to report one (`PATCH`), and with the `read` scope to read one (`GET`). A known key without that scope is refused with 403 `key_scope_missing` and the refusal of section 11.3; a key the server cannot check while the control plane is unreachable with 503 `control_plane_unavailable` and `Retry-After: 5`; any other refused credential (no key, a malformed one, an unknown, revoked or expired key) with 401 `unauthenticated`. The key is checked before the object store, so these answers come before `media_not_supported` |
 | Serving | The UI's CSP allows `img-src` and `media-src` from the object store's public origin. Types outside the inline-safe list download as attachments |
 
 ## 15. Change control
@@ -3419,3 +3471,6 @@ Media (#99), in the crate `crucible-media`:
 | v2 | 2026-11-21 | Settled in code by #179: agent reads refused with code 202 are sent again within their deadline (2.14, 7.1); the proxy's `max_bytes` ceiling and the oversized operation, and the scrubbers' guards (9.10); the export-object sweep as a `media_gc` leader job (11.7, 11.10) |
 | v2 | 2026-11-25 | Settled in code by #186: clustered ClickHouse with Keeper, through `clickhouse.cluster` in place of a flavour switch, with its startup refusals (5.8, 6.6); the distributed DDL settings (6.7); the REMOTE and `system.clusters` grants (7.1); the probe's majority and all-absent rule (5.5); lifecycle statements to one replica with reads of every replica (13.2); no `lagging` for replica lag (8.6) |
 | v2 | 2026-11-26 | Settled in code by #195: the single-server-table check on every replica that answers, and the refusal of a ledger of another ClickHouse (5.8, 6.6); one connection try in every read of every replica, and the setting in startup detection (5.8, 6.7) |
+| v2 | 2026-12-03 | Settled in code by #214 and #224: value lists bound as array parameters, the request limits of 950 fields and 131,072 bytes a field as `query_too_broad`, and `ChModel` refusing what the store does not send (8.3, 12.3); `Pred::ArrivedBefore` (8.1); the hiding bound without its ClickHouse reason, marked (default; revisit) (13.6); the `crucible-sim` to `crucible-store-clickhouse` edge with its dev-dependency cycle, and `RUST_LOG` with the other readers of the process environment (1.5) |
+| v2 | 2026-12-03 | Settled in code by #228. Additive: the problem code `key_scope_missing` (12.3), the `crucible_ingest_requests_total` row with its new `forbidden` outcome (2.14), and the dev-dependency edge `crucible-ingest` to `crucible-control` (1.5). Changes behaviour: a known key without the scope a request needs gets 403 with the scope it lacks, where it got the unknown-key 401, on `/mcp`, the compat media endpoint and ingest (4.8, 11.3, 12.5, 14.5); the REST API's `forbidden` for a key names the missing scope too (11.3) |
+| v2 | 2026-12-03 | Settled in code by #229: an `in` condition of a metrics filter takes 1 to 512 distinct values, refused with `too_many_values` or `invalid_value` at `/filter` (8.8) |
