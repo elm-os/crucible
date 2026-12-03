@@ -1604,7 +1604,7 @@ async fn a_signed_in_owner_makes_a_key_that_ingests_and_reads() {
         std::thread::sleep(Duration::from_millis(200));
     }
     // The MCP server's tools read: a read-only key reads the trace of step 5 through `/mcp`, and an
-    // ingest-only key is refused there.
+    // ingest-only key is refused there with the scope it lacks.
     let scoped = |scopes: Value| {
         let (status, _, made) = as_owner("POST", &keys, json!({"note": "mcp", "scopes": scopes}));
         assert_eq!(status, 201, "{made}");
@@ -1636,7 +1636,14 @@ async fn a_signed_in_owner_makes_a_key_that_ingests_and_reads() {
         b"{}",
     )
     .unwrap();
-    assert_eq!(status, 401, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
+    let problem: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem["code"], "key_scope_missing", "{problem}");
+    let detail = problem["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.starts_with("this key lacks the `read` scope (it has: ingest); "),
+        "{detail}"
+    );
 
     // 7. An export of the trace of step 5: created once under its Idempotency-Key, written by the export job,
     //    downloaded whole with its checksum, followed through the MCP server, and written again by
