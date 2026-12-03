@@ -155,6 +155,15 @@ impl TraceSpan {
         self.cut(SpanCoreCol::OutputTruncation)
     }
 
+    /// How long the span lasted, in microseconds: the stored `duration_us`, or for a span that only the recent
+    /// index holds, its end minus its start, which is how the store's value is computed.
+    pub(crate) fn duration_us(&self) -> u64 {
+        match self.core_value(SpanCoreCol::DurationUs) {
+            Some(Value::UInt(duration)) => *duration,
+            _ => lasted(&self.summary),
+        }
+    }
+
     fn cut(&self, column: SpanCoreCol) -> Option<bool> {
         match self.core_value(column)? {
             Value::Enum(value) => Some(*value == Truncation::CapExceeded.value()),
@@ -177,6 +186,12 @@ impl TraceSpan {
         let at = SpanCoreCol::ALL.iter().position(|c| *c == column)?;
         row.values().get(at)
     }
+}
+
+/// How long a span lasted, in microseconds: its end minus its start, and 0 for a span that ended before it
+/// started, as `duration_us` is stored.
+pub(crate) fn lasted(s: &SpanSummary) -> u64 {
+    u64::try_from(s.end_time.micros().saturating_sub(s.start_time.micros())).unwrap_or(0)
 }
 
 /// The store's merged `trace_stats` row of a trace.

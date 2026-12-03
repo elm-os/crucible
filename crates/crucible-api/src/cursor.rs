@@ -12,12 +12,12 @@
 
 use crucible_cursor::{
     Binding, Cursor, CursorError, CursorId, FilterHash, IdList, KeyRing, Kind, Position, Route,
-    Sort,
+    Sort, SpanListOrder,
 };
 use crucible_plan::Filter;
 use crucible_query::{
     ChildCursor, HeadCursor, IdCursor, McpOperationCursor, McpOperationsQuery, PageCursor,
-    SearchCursor, SearchQuery, SpanListCursor,
+    SearchCursor, SearchQuery, SpanListCursor, SpanOrder,
 };
 use crucible_records::{ProjectId, SpanId, TimeWindow, Timestamp, TraceId};
 
@@ -82,6 +82,65 @@ fn mcp_operation_filters(query: &McpOperationsQuery) -> FilterHash {
     FilterHash::of(&canonical)
 }
 
+/// The position of a span-list cursor, which the MCP server's `list_spans` shares. A list newest first with no
+/// least duration keeps the layout it had before the list took an order; any other carries its order and bound.
+pub fn span_list_position(cursor: &SpanListCursor) -> Position {
+    let (_, window, as_of, (order, min_duration_us), (duration_us, start, span)) = cursor.parts();
+    let order = match order {
+        SpanOrder::StartDesc if min_duration_us.is_none() => {
+            return Position::SpanPage {
+                window,
+                as_of,
+                last: (start, span),
+            };
+        }
+        SpanOrder::StartDesc => SpanListOrder::StartDesc,
+        SpanOrder::DurationDesc => SpanListOrder::DurationDesc,
+    };
+    Position::RankedSpanPage {
+        window,
+        as_of,
+        order,
+        min_duration_us: min_duration_us.unwrap_or(0),
+        last: (duration_us, start, span),
+    }
+}
+
+/// The span-list cursor of project `project_id` at `position`, when it is a page of the span list. A page in
+/// the layout from before the list took an order is newest first with no least duration.
+pub fn span_list_cursor(project_id: ProjectId, position: Position) -> Option<SpanListCursor> {
+    let (window, as_of, list, last) = match position {
+        Position::SpanPage {
+            window,
+            as_of,
+            last: (start, span),
+        } => (
+            window,
+            as_of,
+            (SpanOrder::StartDesc, None),
+            (0, start, span),
+        ),
+        Position::RankedSpanPage {
+            window,
+            as_of,
+            order,
+            min_duration_us,
+            last,
+        } => {
+            let order = match order {
+                SpanListOrder::StartDesc => SpanOrder::StartDesc,
+                SpanListOrder::DurationDesc => SpanOrder::DurationDesc,
+            };
+            let bound = (min_duration_us > 0).then_some(min_duration_us);
+            (window, as_of, (order, bound), last)
+        }
+        _ => return None,
+    };
+    Some(SpanListCursor::from_parts(
+        project_id, window, as_of, list, last,
+    ))
+}
+
 /// The cursors of one request: the node's key ring, the request's project and the instant it is served at.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Cursors<'a> {
@@ -140,12 +199,7 @@ impl Cursors<'_> {
 
     /// A span-list page cursor, bound to the list's filter.
     pub(crate) fn seal_span_page(&self, cursor: &SpanListCursor, filter: &Filter) -> String {
-        let (_, window, as_of, last) = cursor.parts();
-        let position = Position::SpanPage {
-            window,
-            as_of,
-            last,
-        };
+        let position = span_list_position(cursor);
         self.seal(list_filters(filter), TRACE_SORT, position)
     }
 
@@ -303,19 +357,7 @@ impl Cursors<'_> {
     ) -> Result<SpanListCursor, CursorError> {
         let list = (Route::SpanList, Kind::Page);
         let cursor = self.open(text, list, list_filters(filter), TRACE_SORT, Some(window))?;
-        match cursor.position {
-            Position::SpanPage {
-                window,
-                as_of,
-                last,
-            } => Ok(SpanListCursor::from_parts(
-                cursor.project_id,
-                window,
-                as_of,
-                last,
-            )),
-            _ => Err(CursorError::WrongKind),
-        }
+        span_list_cursor(cursor.project_id, cursor.position).ok_or(CursorError::WrongKind)
     }
 
     /// The page cursor of a request for a list keyed by a text id over `window`; `scope_id` is the user of
@@ -454,11 +496,26 @@ mod tests {
             let filtered_head = cursors.seal_head(&head, &by_user);
             prop_assert_eq!(cursors.open_head(&filtered_head, window, &all), Err(CursorError::FiltersChanged));
 
-            let spans = SpanListCursor::from_parts(project, window, as_of, (start, span));
+            let (newest, duration) = ((SpanOrder::StartDesc, None), lsn);
+            let spans = SpanListCursor::from_parts(project, window, as_of, newest, (0, start, span));
             let spans_text = cursors.seal_span_page(&spans, &by_user);
             prop_assert_eq!(cursors.open_span_page(&spans_text, window, &by_user), Ok(spans));
             prop_assert_eq!(cursors.open_span_page(&spans_text, window, &all), Err(CursorError::FiltersChanged));
             prop_assert_eq!(cursors.open_page(&spans_text, window, &by_user), Err(CursorError::WrongRoute));
+            // Newest first with no least duration keeps the layout from before the list took an order; any other
+            // span-list cursor carries its order and bound, which the span list checks.
+            let old_layout = Position::SpanPage { window, as_of, last: (start, span) };
+            prop_assert_eq!(span_list_position(&spans), old_layout);
+            for list in [
+                (SpanOrder::DurationDesc, None),
+                (SpanOrder::DurationDesc, Some(duration.max(1))),
+                (SpanOrder::StartDesc, Some(duration.max(1))),
+            ] {
+                let lead = if list.0 == SpanOrder::DurationDesc { duration } else { 0 };
+                let ranked = SpanListCursor::from_parts(project, window, as_of, list, (lead, start, span));
+                let text = cursors.seal_span_page(&ranked, &by_user);
+                prop_assert_eq!(cursors.open_span_page(&text, window, &by_user), Ok(ranked));
+            }
 
             // The lists keyed by a text id: each opens only as its own list, and the sessions of a user only for
             // that user.

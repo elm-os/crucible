@@ -62,6 +62,8 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 - A trace sent with its public flag set (`crucible.trace.public`, or the public flag of an instrumentation library
   that Crucible maps) shows Public turned on, on its trace page and in `GET traces/{trace_id}`, until someone sets
   the flag; the trace list and the facts route show only flags that someone set.
+- The MCP server's list_spans takes `order: "duration_desc"` to list the slowest spans first, and `min_duration_us`
+  to keep spans at least that long.
 
 ## [0.1.4] - 2026-12-03
 

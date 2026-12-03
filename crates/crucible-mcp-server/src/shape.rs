@@ -7,7 +7,7 @@
 use crucible_api_types::{Saturation, usd_from_nanos};
 use crucible_plan::Value;
 use crucible_query as query;
-use crucible_query::{SpanSource, TraceListItem, TraceSpan};
+use crucible_query::{SpanKey, SpanOrder, SpanSource, TraceListItem, TraceSpan};
 use crucible_records::{SpanId, Timestamp};
 use crucible_schema::{Column, SpanCoreCol};
 use rmcp::model::CallToolResult;
@@ -401,8 +401,8 @@ pub(crate) struct SpanListRow {
 }
 
 impl SpanListRow {
-    /// The rows of a page, each with the sort tuple that a cursor after it resumes from.
-    pub(crate) fn rows(page: &query::SpanListPage) -> Vec<((Timestamp, SpanId), Self)> {
+    /// The rows of a page of the list in `order`, each with the sort tuple that a cursor after it resumes from.
+    pub(crate) fn rows(page: &query::SpanListPage, order: SpanOrder) -> Vec<(SpanKey, Self)> {
         page.data
             .iter()
             .map(|span| {
@@ -434,7 +434,7 @@ impl SpanListRow {
                     total_tokens: s.u64(summary.total_tokens).get(),
                     saturated: s.saturated(),
                 };
-                ((summary.start_time, summary.span_id), row)
+                (query::span_key(order, span), row)
             })
             .collect()
     }

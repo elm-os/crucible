@@ -185,9 +185,8 @@ fn list_traces_shows_a_trace_with_several_parentless_spans_once() {
 }
 
 /// list_spans ranks spans by duration: `order: "duration_desc"` with the filter of tool spans lists the slowest
-/// tool calls first, ties newest first, and pages without repeats, from the store and the recent index alike.
-/// `min_duration_us` keeps the calls at least that long. A cursor continues only its own order, and an order
-/// other than the two is refused at `order`.
+/// tool calls first, ties newest first, and pages without repeats. `min_duration_us` keeps the calls at least that
+/// long. A cursor continues only its own order, and an order other than the two is refused at `order`.
 #[test]
 fn list_spans_ranks_tool_spans_by_latency() {
     run(|env| async move {
@@ -200,19 +199,17 @@ fn list_spans_ranks_tool_spans_by_latency() {
             world.set_stored_columns(&entry, vec![("duration_us", stored)]);
             entry
         };
-        let stored = vec![
+        // A filtered list reads the store, so every span is in it.
+        let spans = vec![
             call(&mut world, 1, at(-60), 3_000, ObservationType::Tool),
             call(&mut world, 2, at(-50), 9_000, ObservationType::Tool),
             call(&mut world, 3, at(-40), 5_000, ObservationType::Tool),
             call(&mut world, 4, at(-30), 20_000, ObservationType::Span),
-        ];
-        world.ack(stored);
-        world.settle();
-        let recent = vec![
             call(&mut world, 5, at(-20), 7_000, ObservationType::Tool),
             call(&mut world, 6, at(-5), 9_000, ObservationType::Tool),
         ];
-        world.ack(recent);
+        world.ack(spans);
+        world.settle();
         let mcp = mcp(&env, &world);
         let mut client = Client::modern(&mcp, &key(1));
         let tools = with(days(), "filter", json!({"observation_type": ["tool"]}));

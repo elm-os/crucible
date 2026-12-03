@@ -8,11 +8,12 @@ use crucible_auth::test_support::scope;
 use crucible_env::QueryError;
 use crucible_plan::test_support::query_plan;
 use crucible_plan::{
-    AggOutput, Aggregate, Caller, CmpOp, Direction, FieldRange, Fill, Having, Literal, Measure,
-    Node, PointLookup, Pred, QueryClass, QueryPlan, RetentionClamp, Row, Scan, SemiJoin, Step,
-    TextSearch, TimeSeries, TokenMode, TraceBounds, TraceListRequest, Value, child_counts,
-    data_bounds, span_children, spans_of_parents, trace_list, trace_page_stats, trace_root_starts,
-    trace_roots, trace_spans, trace_time_bounds,
+    AggOutput, Aggregate, Caller, CmpOp, Direction, FieldRange, Fill, Filter, Having, Literal,
+    Measure, Node, OrderedSpanListRequest, PointLookup, Pred, QueryClass, QueryPlan,
+    RetentionClamp, Row, Scan, SemiJoin, SpanOrder, Step, TextSearch, TimeSeries, TokenMode,
+    TraceBounds, TraceListRequest, Value, child_counts, data_bounds, ordered_span_list,
+    span_children, spans_of_parents, trace_list, trace_page_stats, trace_root_starts, trace_roots,
+    trace_spans, trace_time_bounds,
 };
 use crucible_records::{
     CivilDate, HeadKind, McpSide, ProjectId, ProjectScope, SpanId, TableId, TimeWindow, Timestamp,
@@ -33,6 +34,8 @@ const HOUR: i64 = 3_600_000_000;
 /// A string with every character the parameter text form escapes, and a few it must leave alone.
 const AWKWARD: &str =
     "tab\there, back\\slash, quote', line\nfeed, \r, nul\0, {p0:String}, ? and \u{e9}";
+/// How long each of the six spans of the fixture's trace lasted, in microseconds: three tie at the longest.
+const DURATIONS_US: [u64; 6] = [500, 900, 900, 100, 900, 300];
 
 fn at(micros: i64) -> Timestamp {
     T0.saturating_add_micros(micros)
@@ -120,6 +123,7 @@ async fn load(ctx: &Ctx) -> Result<Fixture> {
         .each("status_message", |row| {
             text(if row == 5 { AWKWARD } else { "" })
         })
+        .each("duration_us", |row| Value::UInt(DURATIONS_US[row]))
         .all("environment", text("prod"));
     insert(spans, T0).await?;
 
@@ -333,6 +337,45 @@ async fn endpoint_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
         &text(AWKWARD),
     )?;
 
+    // The span list the slowest first, ties newest first, of the spans that lasted at least 300 µs: a page of
+    // two (and the row that says another exists), then the page after the second, which falls inside the tie.
+    let slowest = |cursor| {
+        let request = OrderedSpanListRequest {
+            filter: Filter::all(),
+            limit: 2,
+            order: SpanOrder::DurationDesc,
+            min_duration_us: Some(300),
+            cursor,
+            as_of: at(10_000_000),
+        };
+        live(ordered_span_list(
+            scope,
+            window,
+            &clamp(),
+            session,
+            request,
+        )?)
+    };
+    let span_at = SpanCoreCol::ALL
+        .iter()
+        .position(|c| *c == SpanCoreCol::SpanId)
+        .context("span_id is a column")?;
+    let spans_of =
+        |rows: &[Row]| -> Vec<Value> { rows.iter().map(|r| r.values()[span_at].clone()).collect() };
+    let first = rows(ctx, slowest(None)?).await?;
+    same(
+        "the slowest spans first",
+        &spans_of(&first),
+        &vec![id8(SALT, 4), id8(SALT, 2), id8(SALT, 1)],
+    )?;
+    let after = Some((DURATIONS_US[2], at(2_000), span_id(2)));
+    let next = rows(ctx, slowest(after)?).await?;
+    same(
+        "the slowest spans after a page boundary inside a tie",
+        &spans_of(&next),
+        &vec![id8(SALT, 1), id8(SALT, 0), id8(SALT, 5)],
+    )?;
+
     let trace_of = |rows: &[Row]| -> Vec<Value> {
         let at = TraceHeadsCol::ALL
             .iter()
@@ -529,7 +572,7 @@ async fn endpoint_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
         &rows(ctx, live(empty.mcp)?).await?.len(),
         &0,
     )?;
-    Ok(20)
+    Ok(22)
 }
 
 async fn node_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
@@ -1080,8 +1123,9 @@ pub(crate) async fn reads(ctx: &Ctx) -> Result<String> {
         .await
         .context("statement shapes over merged model parts")?;
     Ok(format!(
-        "{endpoints} reads of the endpoint builders (trace bounds, trace spans, trace list, the earliest root \
-         heads of a page's traces, span children, data bounds), {nodes} reads over every node kind and predicate form and {shapes} reads over every \
+        "{endpoints} reads of the endpoint builders (trace bounds, trace spans, the span list the slowest first, \
+         trace list, the earliest root heads of a page's traces, span children, data bounds), {nodes} reads over \
+         every node kind and predicate form and {shapes} reads over every \
          rollup table and time-series step and {m2} reads of the milestone 2 builders (session and user lists and \
          details, user session counts, the sessions of a user, the span list under every filter field, the trace \
          list under conditions on its spans, search with snippets, the \

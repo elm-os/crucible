@@ -4,7 +4,8 @@
 //! They reuse the positions and canonical filter forms of the REST lists, so the codec needs no route of its own:
 //!
 //! - `list_traces` and `list_spans`: the page positions of the trace list and the span list, bound to the hash
-//!   of the list filter (the empty form without one).
+//!   of the list filter (the empty form without one). A span-list position carries the list's order and least
+//!   duration, as the REST codec writes it (`crucible_api::span_list_position`).
 //! - `list_sessions`, `list_users` and `list_user_sessions`: the id-page position of their list, bound to the
 //!   empty form, or for the sessions of a user to the bytes of the user id.
 //! - `get_span_children`: the span-children position, bound to the trace and the parent span (24 bytes).
@@ -12,6 +13,7 @@
 //!   to its own canonical form, `get_trace` followed by the trace id, so it opens for `get_trace` of that trace
 //!   only, and never as a children cursor.
 
+use crucible_api::{span_list_cursor, span_list_position};
 use crucible_cursor::{
     Binding, Cursor, CursorError, CursorId, FilterHash, IdList, KeyRing, Kind, Position, Route,
     Sort,
@@ -129,20 +131,10 @@ impl Cursors<'_> {
         }
     }
 
-    /// The cursor of the span-list page after `last`, for the list under `filter`.
-    pub(crate) fn seal_spans(
-        &self,
-        window: TimeWindow,
-        as_of: Timestamp,
-        last: (Timestamp, SpanId),
-        filter: &Filter,
-    ) -> String {
-        let position = Position::SpanPage {
-            window,
-            as_of,
-            last,
-        };
-        self.seal(list_filters(filter), TRACE_SORT, position)
+    /// The cursor of a span-list page, for the list under `filter`; it carries the list's order and least
+    /// duration, which the span list checks.
+    pub(crate) fn seal_spans(&self, cursor: &SpanListCursor, filter: &Filter) -> String {
+        self.seal(list_filters(filter), TRACE_SORT, span_list_position(cursor))
     }
 
     /// A span-list page cursor for a request over `window` under `filter`.
@@ -153,19 +145,8 @@ impl Cursors<'_> {
         filter: &Filter,
     ) -> Result<SpanListCursor, CursorError> {
         let filters = list_filters(filter);
-        match self.open(text, Route::SpanList, filters, TRACE_SORT, Some(window))? {
-            Position::SpanPage {
-                window,
-                as_of,
-                last,
-            } => Ok(SpanListCursor::from_parts(
-                self.project_id,
-                window,
-                as_of,
-                last,
-            )),
-            _ => Err(CursorError::WrongKind),
-        }
+        let position = self.open(text, Route::SpanList, filters, TRACE_SORT, Some(window))?;
+        span_list_cursor(self.project_id, position).ok_or(CursorError::WrongKind)
     }
 
     /// The cursor of the page of `list` after the row `(last_seen, id)`; `user_id` is the user of the sessions
@@ -282,6 +263,7 @@ impl Cursors<'_> {
 #[cfg(test)]
 mod tests {
     use crucible_cursor::{Kid, SigningKey};
+    use crucible_query::SpanOrder;
     use proptest::prelude::*;
 
     use super::*;
@@ -347,6 +329,7 @@ mod tests {
             from in 0i64..4_000_000_000_000_000,
             len in 1i64..100_000_000_000,
             start: i64,
+            duration: u64,
             id in "[a-z0-9-]{1,64}",
             user in "[a-z0-9@.]{1,64}",
             other_user in "[A-Z]{1,8}",
@@ -356,14 +339,31 @@ mod tests {
             let cursors = Cursors { ring: &ring, project_id: ProjectId::from_bytes(project), now };
             let window = TimeWindow::new(now, Timestamp::from_micros(from + len)).unwrap();
             let longer = TimeWindow::new(now, Timestamp::from_micros(from + len + 1)).unwrap();
-            let last = (Timestamp::from_micros(start), SpanId::from_bytes(span));
+            let last = (0, Timestamp::from_micros(start), SpanId::from_bytes(span));
             let errors = Filter::Level(vec![crucible_records::Level::Error]);
 
-            let spans = cursors.seal_spans(window, now, last, &errors);
-            prop_assert_eq!(cursors.open_spans(&spans, window, &errors).map(|c| c.parts().3), Ok(last));
+            let project_id = ProjectId::from_bytes(project);
+            let newest = (SpanOrder::StartDesc, None);
+            let page = SpanListCursor::from_parts(project_id, window, now, newest, last);
+            let spans = cursors.seal_spans(&page, &errors);
+            prop_assert_eq!(cursors.open_spans(&spans, window, &errors), Ok(page));
             prop_assert!(cursors.open_spans(&spans, window, &Filter::all()).is_err());
             prop_assert!(cursors.open_spans(&spans, longer, &errors).is_err());
             prop_assert!(cursors.open_traces(&spans, window, &errors).is_err());
+            // A cursor of the list the slowest first, or with a least duration, carries its order and bound for
+            // the span list to check.
+            for list in [
+                (SpanOrder::DurationDesc, None),
+                (SpanOrder::DurationDesc, Some(duration.max(1))),
+                (SpanOrder::StartDesc, Some(duration.max(1))),
+            ] {
+                let lead = if list.0 == SpanOrder::DurationDesc { duration } else { 0 };
+                let ranked =
+                    SpanListCursor::from_parts(project_id, window, now, list, (lead, last.1, last.2));
+                let text = cursors.seal_spans(&ranked, &errors);
+                prop_assert_eq!(cursors.open_spans(&text, window, &errors), Ok(ranked));
+                prop_assert!(cursors.open_spans(&text, window, &Filter::all()).is_err());
+            }
 
             let row = (Timestamp::from_micros(start), id.as_str());
             for list in [IdList::Sessions, IdList::Users] {
