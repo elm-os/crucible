@@ -149,7 +149,7 @@ export function DuplicateButton({
   });
   const error = duplicate.isError ? asUiError(duplicate.error) : null;
   return (
-    <div className="flex flex-col items-start gap-2">
+    <div className="flex max-w-prose flex-col items-start gap-2">
       <Button
         aria-label={`Duplicate ${dashboard.name}`}
         onClick={() => duplicate.mutate()}
