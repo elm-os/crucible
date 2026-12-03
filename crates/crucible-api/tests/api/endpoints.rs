@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
-use crate::world::{GRACE, NOW, World, failed_generation, span, trace};
+use crate::world::{GRACE, NOW, World, failed_generation, span, text, trace};
 use crate::{api, api_without_store, get, other_key, path, run, send, window};
 
 const SECOND: i64 = 1_000_000;
@@ -35,13 +35,22 @@ fn forget_settled(world: &mut World) {
     world.writer.maintain();
 }
 
-/// Trace 1 is served by the store only: root 10 with children 11 and 12 (a failed generation), and 13 under 11.
-/// Trace 2 is only in the recent index: root 20 and its child 21.
+/// Trace 1 is served by the store only: root 10 (sent by go-orders-service 1.4.2) with children 11 and 12 (a
+/// failed generation of the same service), and 13 under 11. Trace 2 is only in the recent index: root 20 and its
+/// child 21.
 fn two_traces() -> World {
     let mut world = World::new(100);
+    let root = span(1, 10, 0, ago(60));
+    world.set_stored_columns(
+        &root,
+        vec![
+            ("service_name", text("go-orders-service")),
+            ("service_version", text("1.4.2")),
+        ],
+    );
     let failed = failed_generation(&mut world, 1, 12, 10, ago(58));
     world.ack(vec![
-        span(1, 10, 0, ago(60)),
+        root,
         span(1, 11, 10, ago(59)),
         failed,
         span(1, 13, 11, ago(57)),
@@ -129,6 +138,15 @@ fn every_endpoint_answers_with_its_wire_shape() {
         assert_eq!(spans[0]["model_requested"], "");
         assert_eq!(spans[0]["finish_reasons"], json!([]));
         assert_eq!(spans[0]["completion_start_time"], Value::Null);
+        // The service that sent each span, and the head's in the summary.
+        assert_eq!(spans[0]["service_name"], "go-orders-service");
+        assert_eq!(spans[0]["service_version"], "1.4.2");
+        assert_eq!(spans[2]["service_name"], "go-orders-service");
+        assert_eq!(spans[1]["service_name"], "");
+        assert_eq!(spans[1]["service_version"], "");
+        let summary = &detail.body["summary"];
+        assert_eq!(summary["service_name"], "go-orders-service");
+        assert_eq!(summary["service_version"], "1.4.2");
         assert_whole(&detail.body);
         insta::assert_snapshot!("trace_detail", detail.pretty());
         // A trace only the recent index holds has none of it yet.
@@ -145,10 +163,14 @@ fn every_endpoint_answers_with_its_wire_shape() {
                 "prompt_version",
                 "version",
                 "completion_start_time",
+                "service_name",
+                "service_version",
             ] {
                 assert_eq!(span[field], Value::Null, "{field}: {span:#}");
             }
         }
+        assert_eq!(recent.body["summary"]["service_name"], "");
+        assert_eq!(recent.body["summary"]["service_version"], "");
         // `hint_time` is accepted in place of a window, and changes nothing.
         let hinted = path(1, &format!("/traces/{}?hint_time={}", trace(1), ago(60)));
         assert_eq!(get(&api, &hinted).await.body, detail.body);
@@ -174,6 +196,10 @@ fn every_endpoint_answers_with_its_wire_shape() {
         );
         assert_eq!(children.body["data"][1]["cost_source"], "calculated");
         assert_eq!(children.body["data"][1]["model_requested"], "gpt-4o-mini");
+        assert_eq!(
+            children.body["data"][1]["service_name"],
+            "go-orders-service"
+        );
         assert_whole(&children.body);
         insta::assert_snapshot!("span_children", children.pretty());
 

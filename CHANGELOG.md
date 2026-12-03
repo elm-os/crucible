@@ -18,6 +18,11 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   in the MCP tools get_trace, get_span_children, list_spans and search_spans. A generation that named only the
   request model has an empty `model` and its `model_requested`. Each field is empty when the span set none
   (`completion_start_time` is then null) and null while only the recent index holds the span.
+- Span rows name the service that sent the span as `service_name` and `service_version`, from its resource's
+  `service.name` and `service.version`: in `GET .../traces/{trace_id}`, its children pages, `GET .../spans` and
+  search hits, and in the MCP tools get_trace, get_span_children, list_spans and search_spans. They are empty when
+  the resource named none and null while only the recent index holds the span. The trace summary carries the head
+  span's `service_name` and `service_version`, empty until the store serves the head span.
 - The API reference says the MCP latency percentiles (`p50_us`, `p90_us`, `p99_us`) are estimates within 3.125% of
   the true value, so one can exceed the slowest call, and that exact values are in the SQL workspace.
 

@@ -124,6 +124,11 @@ pub(crate) struct SpanRow {
     parent_span_id: Option<String>,
     /// The span name.
     name: String,
+    /// The service that sent the span, from its resource's `service.name`; empty when the resource named none.
+    /// Null while the span is only in the recent index, or when it was left out to keep the result small.
+    service_name: Option<String>,
+    /// The version of that service, from `service.version`, null like `service_name`.
+    service_version: Option<String>,
     /// `span`, `generation`, `event`, `embedding`, `agent`, `tool`, `chain`, `retriever`, `evaluator` or
     /// `guardrail`.
     observation_type: &'static str,
@@ -143,7 +148,7 @@ pub(crate) struct SpanRow {
     /// The model that answered, for a generation.
     model: String,
     /// The model the request named, which prices a span whose provider reported no model; empty when none.
-    /// Null while the span is only in the recent index.
+    /// Null while the span is only in the recent index, or when it was left out to keep the result small.
     model_requested: Option<String>,
     /// The cost in USD.
     total_cost_usd: f64,
@@ -165,8 +170,8 @@ pub(crate) struct SpanRow {
     input_preview: Option<String>,
     /// The first 1,024 bytes of the output, null like `input_preview`.
     output_preview: Option<String>,
-    /// True when the previews and the status message were left out because the span alone came near the result
-    /// cap.
+    /// True when the previews, the status message, the requested model and the service were left out because the
+    /// span alone came near the result cap.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     previews_omitted: bool,
     /// True when a count above 2^53 - 1 was clamped there.
@@ -183,6 +188,8 @@ impl SpanRow {
             parent_span_id: (summary.parent_span_id != SpanId::ZERO)
                 .then(|| summary.parent_span_id.to_string()),
             name: summary.name.to_string(),
+            service_name: span.service_name().map(str::to_owned),
+            service_version: span.service_version().map(str::to_owned),
             observation_type: summary.observation_type.as_str(),
             start_time: summary.start_time.to_string(),
             end_time: summary.end_time.to_string(),
@@ -207,17 +214,21 @@ impl SpanRow {
         }
     }
 
-    /// Leaves the previews and the status message out.
+    /// Leaves out the text that only the store keeps: the previews, the status message, the requested model and
+    /// the service.
     pub(crate) fn lighten(&mut self) {
         self.input_preview = None;
         self.output_preview = None;
         self.status_message = None;
+        self.model_requested = None;
+        self.service_name = None;
+        self.service_version = None;
         self.previews_omitted = true;
     }
 
-    /// The largest span row: its name, status message, model, requested model and previews at the caps of
-    /// contract 3.1 and of the read (1,024, 1,024, 256, 256 and 1,024 bytes), all control characters, which JSON
-    /// escapes most.
+    /// The largest span row: its name, service name and version, status message, model, requested model and
+    /// previews at the caps of contract 3.1 and of the read (1,024, 256, 256, 1,024, 256, 256 and 1,024 bytes), all
+    /// control characters, which JSON escapes most.
     #[cfg(test)]
     pub(crate) fn at_caps() -> Self {
         let control = |bytes: usize| "\u{1}".repeat(bytes);
@@ -225,6 +236,8 @@ impl SpanRow {
             span_id: "000000000000000a".to_owned(),
             parent_span_id: Some("0000000000000001".to_owned()),
             name: control(1_024),
+            service_name: Some(control(256)),
+            service_version: Some(control(256)),
             observation_type: "generation",
             start_time: "2026-11-17T09:29:00.000000Z".to_owned(),
             end_time: "2026-11-17T09:29:01.250000Z".to_owned(),
@@ -345,6 +358,11 @@ pub(crate) struct SpanListRow {
     parent_span_id: Option<String>,
     /// The span name.
     name: String,
+    /// The service that sent the span, from its resource's `service.name`; empty when the resource named none.
+    /// Null while the span is only in the recent index.
+    service_name: Option<String>,
+    /// The version of that service, from `service.version`, null like `service_name`.
+    service_version: Option<String>,
     /// `span`, `generation`, `event`, `embedding`, `agent`, `tool`, `chain`, `retriever`, `evaluator` or
     /// `guardrail`.
     observation_type: &'static str,
@@ -396,6 +414,8 @@ impl SpanListRow {
                     parent_span_id: (summary.parent_span_id != SpanId::ZERO)
                         .then(|| summary.parent_span_id.to_string()),
                     name: summary.name.to_string(),
+                    service_name: span.service_name().map(str::to_owned),
+                    service_version: span.service_version().map(str::to_owned),
                     observation_type: summary.observation_type.as_str(),
                     start_time: summary.start_time.to_string(),
                     duration_us: s
@@ -615,6 +635,8 @@ mod tests {
             span_id: "000000000000000a".to_owned(),
             parent_span_id: Some("0000000000000001".to_owned()),
             name,
+            service_name: Some(String::new()),
+            service_version: Some(String::new()),
             observation_type: "generation",
             start_time: "2026-11-17T09:29:00.000000Z".to_owned(),
             end_time: "2026-11-17T09:29:01.250000Z".to_owned(),
@@ -645,6 +667,8 @@ mod tests {
             span_id: "000000000000000a".to_owned(),
             parent_span_id: Some("0000000000000001".to_owned()),
             name: control(1_024),
+            service_name: Some(control(256)),
+            service_version: Some(control(256)),
             observation_type: "generation",
             start_time: "2026-11-17T09:29:00.000000Z".to_owned(),
             duration_us: 1_250_000,
@@ -691,9 +715,12 @@ mod tests {
 
     #[test]
     fn a_row_at_the_field_caps_fits_a_result_on_its_own() {
-        // The caps of contract 3.1: a name of 1,024 bytes, models of 256 and previews of 1,024, and a status
-        // message read to 1,024 bytes.
-        let span = SpanRow::at_caps();
+        // The caps of contract 3.1: a name of 1,024 bytes, models and the service of 256 and previews of 1,024,
+        // and a status message read to 1,024 bytes. A span row at every cap is larger than a result; without what
+        // only the store keeps, it fits.
+        let mut span = SpanRow::at_caps();
+        assert_eq!(rows_per_result(&span), 0);
+        span.lighten();
         assert!(rows_per_result(&span) >= 1);
         // A list row has nothing to leave out, so it fits whole.
         assert!(rows_per_result(&list_row_at_caps()) >= 1);

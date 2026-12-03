@@ -67,6 +67,7 @@ fn search_finds_spans_by_their_words_and_their_metadata_entries() {
         assert_eq!(hit["span"]["status_message"], "");
         assert_eq!(hit["span"]["cost_source"], "none");
         assert_eq!(hit["span"]["model_requested"], "");
+        assert_eq!(hit["span"]["service_name"], "");
         let fragments = hit["matches"][0]["fragments"].as_array().unwrap();
         let marked: Vec<&Value> = fragments
             .iter()

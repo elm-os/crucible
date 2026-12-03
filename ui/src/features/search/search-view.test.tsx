@@ -41,6 +41,8 @@ function hit(spanId: string, name: string, fragments: [string, boolean][]): Sear
       span_id: spanId,
       parent_span_id: null,
       name,
+      service_name: "",
+      service_version: "",
       observation_type: "generation",
       start_time: "2026-11-17T14:00:00.000000Z",
       end_time: "2026-11-17T14:00:01.000000Z",

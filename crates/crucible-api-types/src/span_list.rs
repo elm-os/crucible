@@ -93,6 +93,14 @@ pub struct SpanListItem {
     pub parent_span_id: Option<String>,
     /// The span name.
     pub name: String,
+    /// The service that sent the span, from its resource's `service.name`; empty when the resource named none.
+    /// Null while only the recent index holds the span.
+    #[schema(required = true)]
+    pub service_name: Option<String>,
+    /// The version of that service, from `service.version`; empty when the resource named none. Null while only
+    /// the recent index holds the span.
+    #[schema(required = true)]
+    pub service_version: Option<String>,
     /// What the span observes.
     pub observation_type: ObservationType,
     /// The span start, the list's sort key.

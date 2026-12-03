@@ -53,13 +53,13 @@ pub(crate) struct Output {
 impl Tool for ListSpans {
     const NAME: &'static str = "list_spans";
     const DESCRIPTION: &'static str = "List the project's spans that started in the window [from, to), newest \
-        first, across traces: trace and span ids, name, observation type, status, the first 1,024 bytes of the \
-        status message, level, duration, model, requested model, environment, user, session, cost and where it \
-        came from, and tokens. `filter` narrows the list by environment, release, \
-        version, user, session, level, observation type, tags, metadata or name; each condition tests the \
-        span's own value. At most 50 spans and 64 KiB per call; pass `next_cursor` back as `cursor`, with the \
-        same window and filter, for more. Read a span's trace with get_trace, and its full input or output with \
-        get_span_payload.";
+        first, across traces: trace and span ids, name, the service that sent the span and its version, \
+        observation type, status, the first 1,024 bytes of the status message, level, duration, model, requested \
+        model, environment, user, session, cost and where it came from, and tokens. `filter` narrows the list by \
+        environment, release, version, user, session, level, observation type, tags, metadata or name; each \
+        condition tests the span's own value. At most 50 spans and 64 KiB per call; pass `next_cursor` back as \
+        `cursor`, with the same window and filter, for more. Read a span's trace with get_trace, and its full \
+        input or output with get_span_payload.";
     type Args = Args;
     type Output = Output;
 

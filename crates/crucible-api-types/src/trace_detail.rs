@@ -19,6 +19,14 @@ pub struct Span {
     pub parent_span_id: Option<String>,
     /// The span name.
     pub name: String,
+    /// The service that sent the span, from its resource's `service.name`; empty when the resource named none.
+    /// Null while only the recent index holds the span.
+    #[schema(required = true)]
+    pub service_name: Option<String>,
+    /// The version of that service, from `service.version`; empty when the resource named none. Null while only
+    /// the recent index holds the span.
+    #[schema(required = true)]
+    pub service_version: Option<String>,
     /// What the span observes.
     pub observation_type: ObservationType,
     /// The span start.
@@ -140,6 +148,10 @@ pub struct TraceSummary {
     pub environment: String,
     /// The head span's release; empty until the store serves the head span.
     pub release: String,
+    /// The service that sent the head span; empty until the store serves the head span.
+    pub service_name: String,
+    /// The version of that service; empty until the store serves the head span.
+    pub service_version: String,
     /// Whether a count above saturated at 2^53 - 1.
     pub saturated: bool,
 }

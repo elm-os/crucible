@@ -32,6 +32,8 @@ function span(
     span_id: id,
     parent_span_id: parent,
     name: `span ${id}`,
+    service_name: null,
+    service_version: null,
     observation_type: "span",
     start_time: at(startUs),
     end_time: at(startUs + duration),

@@ -48,6 +48,8 @@ expression: first.pretty()
         "prompt_version": "",
         "provider": "",
         "saturated": false,
+        "service_name": "",
+        "service_version": "",
         "span_id": "000000000000000a",
         "start_time": "2026-11-17T09:30:00.000000Z",
         "status_code": "ok",

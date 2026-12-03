@@ -49,13 +49,13 @@ pub(crate) struct Output {
 
 impl Tool for GetTrace {
     const NAME: &'static str = "get_trace";
-    const DESCRIPTION: &'static str = "Read one trace: its spans in start order with parent links, names, types, \
-        timing, status, the first 1,024 bytes of the status message, model, requested model, tokens, cost and \
-        where it came from, and the first 1,024 bytes of each span's input and output (never whole payloads). \
-        Read the exceptions a span recorded with get_span_payload, field `events`. At most 200 spans and 64 KiB \
-        per call; when `truncated` is true, pass `next_cursor` back as `cursor` for the next spans. Traces above \
-        5,000 spans come back `paged`: the root spans and their direct children, each with a child count; read \
-        deeper levels with get_span_children.";
+    const DESCRIPTION: &'static str = "Read one trace: its spans in start order with parent links, names, the \
+        service that sent each span and its version, types, timing, status, the first 1,024 bytes of the status \
+        message, model, requested model, tokens, cost and where it came from, and the first 1,024 bytes of each \
+        span's input and output (never whole payloads). Read the exceptions a span recorded with \
+        get_span_payload, field `events`. At most 200 spans and 64 KiB per call; when `truncated` is true, pass \
+        `next_cursor` back as `cursor` for the next spans. Traces above 5,000 spans come back `paged`: the root \
+        spans and their direct children, each with a child count; read deeper levels with get_span_children.";
     type Args = Args;
     type Output = Output;
 

@@ -82,6 +82,14 @@ environment: string,
  */
 release: string, 
 /**
+ * The service that sent the head span; empty until the store serves the head span.
+ */
+service_name: string, 
+/**
+ * The version of that service; empty until the store serves the head span.
+ */
+service_version: string, 
+/**
  * Whether a count above saturated at 2^53 - 1.
  */
 saturated: boolean, };

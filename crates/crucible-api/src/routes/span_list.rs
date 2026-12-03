@@ -100,6 +100,8 @@ fn span_page(
                     parent_span_id: (summary.parent_span_id != SpanId::ZERO)
                         .then(|| summary.parent_span_id.to_string()),
                     name: summary.name.to_string(),
+                    service_name: span.service_name().map(str::to_owned),
+                    service_version: span.service_version().map(str::to_owned),
                     observation_type: summary.observation_type.into(),
                     start_time: summary.start_time.to_string(),
                     duration_us: s.u64(micros_between(summary.start_time, summary.end_time)),

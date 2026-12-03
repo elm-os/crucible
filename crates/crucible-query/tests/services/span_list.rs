@@ -129,12 +129,18 @@ fn a_page_reads_the_columns_the_index_does_not_keep_from_the_stored_row() {
         (Some("disk quota exceeded"), Some(CostSource::Calculated))
     );
     assert_eq!(
+        (stored.service_name(), stored.service_version()),
+        (Some("go-orders-service"), Some("1.4.2"))
+    );
+    assert_eq!(
         (
             recent.model_requested(),
             recent.status_message(),
-            recent.cost_source()
+            recent.cost_source(),
+            recent.service_name(),
+            recent.service_version()
         ),
-        (None, None, None)
+        (None, None, None, None, None)
     );
 }
 

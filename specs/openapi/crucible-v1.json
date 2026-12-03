@@ -17667,6 +17667,8 @@
           "span_id",
           "parent_span_id",
           "name",
+          "service_name",
+          "service_version",
           "observation_type",
           "start_time",
           "end_time",
@@ -17831,6 +17833,20 @@
             "type": "boolean",
             "description": "Whether a count above saturated at 2^53 - 1."
           },
+          "service_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The service that sent the span, from its resource's `service.name`; empty when the resource named none.\nNull while only the recent index holds the span."
+          },
+          "service_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version of that service, from `service.version`; empty when the resource named none. Null while only\nthe recent index holds the span."
+          },
           "span_id": {
             "type": "string",
             "description": "16 lowercase hex characters."
@@ -17877,6 +17893,8 @@
           "span_id",
           "parent_span_id",
           "name",
+          "service_name",
+          "service_version",
           "observation_type",
           "start_time",
           "duration_us",
@@ -17946,6 +17964,20 @@
           "saturated": {
             "type": "boolean",
             "description": "Whether a count above saturated at 2^53 - 1."
+          },
+          "service_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The service that sent the span, from its resource's `service.name`; empty when the resource named none.\nNull while only the recent index holds the span."
+          },
+          "service_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version of that service, from `service.version`; empty when the resource named none. Null while only\nthe recent index holds the span."
           },
           "session_id": {
             "type": "string",
@@ -18946,6 +18978,8 @@
           "session_id",
           "environment",
           "release",
+          "service_name",
+          "service_version",
           "saturated"
         ],
         "properties": {
@@ -18988,6 +19022,14 @@
           "saturated": {
             "type": "boolean",
             "description": "Whether a count above saturated at 2^53 - 1."
+          },
+          "service_name": {
+            "type": "string",
+            "description": "The service that sent the head span; empty until the store serves the head span."
+          },
+          "service_version": {
+            "type": "string",
+            "description": "The version of that service; empty until the store serves the head span."
           },
           "session_id": {
             "type": "string",

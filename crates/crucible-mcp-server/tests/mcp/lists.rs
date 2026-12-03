@@ -85,6 +85,8 @@ fn the_list_tools_answer_with_their_shapes() {
         assert_eq!(data[5]["status_message"], "");
         assert_eq!(data[5]["cost_source"], "none");
         assert_eq!(data[5]["model_requested"], "");
+        assert_eq!(data[5]["service_name"], "");
+        assert_eq!(data[5]["service_version"], "");
         assert_eq!(spans["has_more"], false);
         assert_eq!(spans["truncated"], false);
         assert_eq!(spans["next_cursor"], Value::Null);
@@ -137,6 +139,8 @@ fn the_list_tools_answer_with_their_shapes() {
         assert_eq!(spans["data"][0]["status_message"], Value::Null);
         assert_eq!(spans["data"][0]["cost_source"], Value::Null);
         assert_eq!(spans["data"][0]["model_requested"], Value::Null);
+        assert_eq!(spans["data"][0]["service_name"], Value::Null);
+        assert_eq!(spans["data"][0]["service_version"], Value::Null);
     });
 }
 

@@ -846,6 +846,49 @@ fn the_mapped_generation_fields_come_from_the_stored_row() {
     assert_eq!(mapped(&children[0]), mapped(chat));
 }
 
+/// The service that sent a span, from its resource's `service.name` and `service.version`, is in its
+/// `span_core` row: span rows, children pages and the head the trace summary takes carry it, and a span only the
+/// index holds has none.
+#[test]
+fn the_service_comes_from_the_stored_row() {
+    let mut world = World::new(100);
+    let service = || {
+        vec![
+            ("service_name", text("go-orders-service")),
+            ("service_version", text("1.4.2")),
+        ]
+    };
+    let (root, child) = (
+        span(1, 10, 0, NOW),
+        span(1, 11, 10, NOW.saturating_add_micros(1)),
+    );
+    world.set_stored_columns(&root, service());
+    world.set_stored_columns(&child, service());
+    world.ack(vec![
+        root,
+        child,
+        span(1, 12, 10, NOW.saturating_add_micros(2)),
+    ]);
+    world.settle();
+    world.ack(vec![span(1, 13, 10, NOW.saturating_add_micros(3))]);
+
+    let found = detail(&world, 1).unwrap();
+    assert!(whole(&found));
+    fn of(s: &TraceSpan) -> (Option<&str>, Option<&str>) {
+        (s.service_name(), s.service_version())
+    }
+    let stored = (Some("go-orders-service"), Some("1.4.2"));
+    let services: Vec<_> = found.spans.iter().map(of).collect();
+    assert_eq!(
+        services,
+        [stored, stored, (Some(""), Some("")), (None, None)]
+    );
+    assert_eq!(found.head().map(of), Some(stored));
+    let children = children_of_root(&world);
+    let services: Vec<_> = children.iter().map(of).collect();
+    assert_eq!(services, [stored, (Some(""), Some("")), (None, None)]);
+}
+
 /// Above the inline limit the response holds the roots and their children only, so the summary takes the
 /// trace's merged `trace_stats` and the unconfirmed index entries, as the list's row does, and still leaves a
 /// usage aggregate out.

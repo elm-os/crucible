@@ -45,6 +45,8 @@ function span(fields: Partial<Span>): Span {
     span_id: "00f067aa0ba902b7",
     parent_span_id: null,
     name: "agent run",
+    service_name: null,
+    service_version: null,
     observation_type: "agent",
     start_time: "2026-11-17T14:00:00.000000Z",
     end_time: "2026-11-17T14:00:01.250000Z",
@@ -128,6 +130,8 @@ function summary(fields: Partial<TraceSummary> = {}): TraceSummary {
     session_id: "",
     environment: "default",
     release: "",
+    service_name: "",
+    service_version: "",
     saturated: false,
     ...fields,
   };

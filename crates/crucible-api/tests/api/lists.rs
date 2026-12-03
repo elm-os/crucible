@@ -139,6 +139,8 @@ fn the_span_list_and_the_trace_filters_answer_with_their_wire_shapes() {
         assert_eq!(spans.body["data"][0]["status_message"], "");
         assert_eq!(spans.body["data"][0]["cost_source"], "none");
         assert_eq!(spans.body["data"][0]["model_requested"], "");
+        assert_eq!(spans.body["data"][0]["service_name"], "");
+        assert_eq!(spans.body["data"][0]["service_version"], "");
         assert_whole(&spans.body);
         insta::assert_snapshot!("list_spans", spans.pretty());
 
@@ -180,6 +182,8 @@ fn the_span_list_and_the_trace_filters_answer_with_their_wire_shapes() {
         assert_eq!(spans.body["data"][0]["status_message"], Value::Null);
         assert_eq!(spans.body["data"][0]["cost_source"], Value::Null);
         assert_eq!(spans.body["data"][0]["model_requested"], Value::Null);
+        assert_eq!(spans.body["data"][0]["service_name"], Value::Null);
+        assert_eq!(spans.body["data"][0]["service_version"], Value::Null);
         assert_whole(&spans.body);
     });
 }

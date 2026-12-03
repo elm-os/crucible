@@ -59,6 +59,8 @@ function detail(traceFacts: TraceFacts): TraceDetail {
         span_id: "a000000000000001",
         parent_span_id: null,
         name: "root",
+        service_name: "",
+        service_version: "",
         observation_type: "agent",
         start_time: "2026-11-17T09:00:00.000000Z",
         end_time: "2026-11-17T09:00:01.000000Z",

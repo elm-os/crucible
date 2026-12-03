@@ -110,6 +110,18 @@ impl TraceSpan {
         self.text(SpanCoreCol::Version)
     }
 
+    /// The service that sent the span, from its resource's `service.name`; empty when the resource named none.
+    /// The recent index does not keep it, so a span that only the index holds has none.
+    pub fn service_name(&self) -> Option<&str> {
+        self.text(SpanCoreCol::ServiceName)
+    }
+
+    /// The version of the service that sent the span, from `service.version`, as
+    /// [`TraceSpan::service_name`] says of the service.
+    pub fn service_version(&self) -> Option<&str> {
+        self.text(SpanCoreCol::ServiceVersion)
+    }
+
     /// When the first output token arrived; none when the span did not say, and for a span that only the
     /// recent index holds, which does not keep it.
     pub fn completion_start_time(&self) -> Option<Timestamp> {

@@ -26,6 +26,16 @@ parent_span_id: string | null,
  */
 name: string, 
 /**
+ * The service that sent the span, from its resource's `service.name`; empty when the resource named none.
+ * Null while only the recent index holds the span.
+ */
+service_name: string | null, 
+/**
+ * The version of that service, from `service.version`; empty when the resource named none. Null while only
+ * the recent index holds the span.
+ */
+service_version: string | null, 
+/**
  * What the span observes.
  */
 observation_type: ObservationType, 

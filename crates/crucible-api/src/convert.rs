@@ -35,6 +35,8 @@ pub(crate) fn span(span: &query::TraceSpan) -> wire::Span {
         parent_span_id: (summary.parent_span_id != SpanId::ZERO)
             .then(|| summary.parent_span_id.to_string()),
         name: summary.name.to_string(),
+        service_name: span.service_name().map(str::to_owned),
+        service_version: span.service_version().map(str::to_owned),
         observation_type: summary.observation_type.into(),
         start_time: summary.start_time.to_string(),
         end_time: summary.end_time.to_string(),

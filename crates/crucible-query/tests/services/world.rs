@@ -100,7 +100,8 @@ pub fn text(value: &str) -> Value {
 /// A failed generation of project 1 that named only the request model, as [`span`] makes it, whose `span_core`
 /// row holds what the recent index does not keep: the status message "disk quota exceeded", a cost calculated
 /// from the price table, the requested model "gpt-4o-mini", the provider "openai", the finish reason "stop", the
-/// prompt "support-triage" version 3, the version "2.1.0" and a first token 120 ms after the start.
+/// prompt "support-triage" version 3, the version "2.1.0", a first token 120 ms after the start, and the service
+/// "go-orders-service" 1.4.2.
 pub fn failed_generation(
     world: &mut World,
     trace_n: u64,
@@ -127,6 +128,8 @@ pub fn failed_generation(
                 "completion_start_time",
                 Value::Time(start.saturating_add_micros(120_000)),
             ),
+            ("service_name", text("go-orders-service")),
+            ("service_version", text("1.4.2")),
         ],
     );
     entry

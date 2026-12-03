@@ -43,6 +43,8 @@ export function span(
     span_id: id,
     parent_span_id: parent,
     name: `span ${id}`,
+    service_name: null,
+    service_version: null,
     observation_type: "span",
     start_time: at(startUs),
     end_time: at(startUs + durationUs),
@@ -153,6 +155,8 @@ function traceSummary(spans: Span[], spanCount = spans.length): TraceSummary | n
     session_id: "",
     environment: "production",
     release: "",
+    service_name: "",
+    service_version: "",
     saturated: false,
   };
 }
@@ -703,6 +707,8 @@ export function spanListItem(fields: Partial<SpanListItem> = {}): SpanListItem {
     span_id: "a000000000000008",
     parent_span_id: "a000000000000001",
     name: "send_reply",
+    service_name: null,
+    service_version: null,
     observation_type: "tool",
     start_time: at(3_560_000),
     duration_us: 600_000,

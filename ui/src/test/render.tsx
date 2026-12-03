@@ -79,6 +79,8 @@ export function spanItem(fields: Partial<SpanListItem> = {}): SpanListItem {
     span_id: "a000000000000002",
     parent_span_id: "a000000000000001",
     name: "plan reply",
+    service_name: "",
+    service_version: "",
     observation_type: "generation",
     start_time: "2026-11-17T14:00:00.000000Z",
     duration_us: 900_000,

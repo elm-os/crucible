@@ -112,6 +112,8 @@ fn trace_summary(detail: &query::TraceDetail) -> Option<wire::TraceSummary> {
         session_id: summary.session_id.to_string(),
         environment: head.summary.environment.to_string(),
         release: head.release().unwrap_or_default().to_owned(),
+        service_name: head.service_name().unwrap_or_default().to_owned(),
+        service_version: head.service_version().unwrap_or_default().to_owned(),
         saturated: s.saturated(),
     })
 }

@@ -99,6 +99,10 @@ fn every_tool_answers_with_its_shape() {
         assert_eq!(spans[2]["model"], "");
         assert_eq!(spans[2]["model_requested"], "gpt-4o-mini");
         assert_eq!(spans[0]["model_requested"], "");
+        // The service that sent the span.
+        assert_eq!(spans[2]["service_name"], "go-orders-service");
+        assert_eq!(spans[2]["service_version"], "1.4.2");
+        assert_eq!(spans[0]["service_name"], "");
         assert_whole(&stored);
         insta::assert_snapshot!("get_trace", pretty(&stored));
 
@@ -112,6 +116,8 @@ fn every_tool_answers_with_its_shape() {
         assert!(spans.iter().all(|span| span["status_message"].is_null()));
         assert!(spans.iter().all(|span| span["cost_source"].is_null()));
         assert!(spans.iter().all(|span| span["model_requested"].is_null()));
+        assert!(spans.iter().all(|span| span["service_name"].is_null()));
+        assert!(spans.iter().all(|span| span["service_version"].is_null()));
 
         let children = client
             .output(
@@ -126,6 +132,7 @@ fn every_tool_answers_with_its_shape() {
         assert_eq!(data[1]["status_message"], "disk quota exceeded");
         assert_eq!(data[1]["cost_source"], "calculated");
         assert_eq!(data[1]["model_requested"], "gpt-4o-mini");
+        assert_eq!(data[1]["service_name"], "go-orders-service");
         assert_eq!(children["has_more"], false);
         assert_whole(&children);
         insta::assert_snapshot!("get_span_children", pretty(&children));
