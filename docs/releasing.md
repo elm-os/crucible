@@ -31,7 +31,8 @@ On a branch from `main`:
    package's file name, a Compose file at the release tag
    (`https://raw.githubusercontent.com/elm-os/crucible/vX.Y.Z/deploy/compose/...`), the image
    (`ghcr.io/elm-os/crucible:X.Y.Z`), the Rust git tag (`tag = "vX.Y.Z"`), the Go module (`sdk/go@vX.Y.Z` and
-   `sdk/go/vX.Y.Z`), or the words "release of Crucible X.Y.Z" or "version of Crucible X.Y.Z", with which the SDK
+   `sdk/go/vX.Y.Z`), the npm package (`@elm-os/crucible@X.Y.Z`), or the words "release of Crucible X.Y.Z" or
+   "version of Crucible X.Y.Z", with which the SDK
    guides and READMEs name the release they install. A reference that names another version on purpose, such as a
    placeholder or an upgrade note about an older release, goes on the `keep` list in `tools/release/sdk-version.mjs`.
    `CHANGELOG.md` and this page are never changed.
@@ -40,6 +41,14 @@ On a branch from `main`:
    checks that the two agree. Update the example `"server": {"version": ...}` in `docs/api/README.md`.
 3. **Write the release notes.** Move the entries under `## [Unreleased]` in `CHANGELOG.md` into a new
    `## [X.Y.Z] - YYYY-MM-DD` section. cargo-dist uses that section as the body of the GitHub release.
+
+   The notes never hold "Bearer" followed by a word, in any case. GitHub Actions masks that as a credential, and
+   `release.yml` passes cargo-dist's manifest, which holds the notes, from job to job as an output: the runner drops
+   an output that holds a masked value, so every build is skipped and the release fails, as the first Release run of
+   v0.1.4 did (run 47019872601). Reword such a line so that no word follows "Bearer", as #234 did ("however the key
+   is sent"). The `release-notes` workflow checks this on every pull request that changes `CHANGELOG.md`: it runs
+   `node tools/release/release-notes.mjs check`, which reads the `## [Unreleased]` section and the first version
+   section below it and names the line of each such phrase.
 4. **Update the supported versions** in `SECURITY.md` for a new minor version; it lists the supported release line.
 
 Open the pull request; it merges like any other once every required check passes. The `sdk-release` workflow runs on

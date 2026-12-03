@@ -70,8 +70,8 @@ impl Tool for ListMcpTools {
     const DESCRIPTION: &'static str = "List the MCP tools called on one side (`side`: client or server) in the \
         window [from, to), most calls first, then the tools a server listed but nobody called (`unused`): per \
         tool its server, calls, errors, error rate, calls the caller caused, latency p50, p90 and p99 in \
-        microseconds, request and response bytes and the hash of its latest schema. `server` narrows to one \
-        server; `source` and `include_caller_faults` work as in list_mcp_servers. At most 64 KiB per call; \
+        microseconds, request and response bytes and the hash of its latest schema. Percentiles are estimates \
+        within 3.125% of the true value. `server` narrows to one server; `source` and `include_caller_faults` work as in list_mcp_servers. At most 64 KiB per call; \
         a cut list says `truncated`. get_mcp_tool reads one tool over time.";
     type Args = Args;
     type Output = Output;
