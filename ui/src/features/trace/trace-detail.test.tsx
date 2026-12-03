@@ -281,6 +281,26 @@ describe("the trace page", () => {
     expect(screen.queryByText("Release")).toBeNull();
   });
 
+  test("the header reads a head that set no status as No error, and a warning-level head as Warning", async () => {
+    fetchMock.mockResolvedValue(
+      json(detail({ summary: summary({ error_count: 0, status_code: "unset" }) })),
+    );
+    const { unmount } = renderPage();
+    const unset = await screen.findByText("No error");
+    expect(unset.getAttribute("data-status")).toBe("unset");
+    expect(unset.getAttribute("title")).toBe("The span reported no status");
+    unmount();
+
+    fetchMock.mockResolvedValue(
+      json(detail({ summary: summary({ error_count: 0, status_code: "ok", level: "warning" }) })),
+    );
+    renderPage();
+    const warned = await screen.findByText("Warning");
+    expect(warned.getAttribute("data-status")).toBe("warning");
+    expect(warned.querySelector("svg")).toBeTruthy();
+    expect(screen.queryByText("OK")).toBeNull();
+  });
+
   test("choosing a span writes it to the URL and fills the span panel", async () => {
     fetchMock.mockResolvedValue(json(detail()));
     renderPage();
@@ -500,5 +520,33 @@ describe("the agent graph view", () => {
     expect(rows().map(([name]) => name)).toEqual(["Agent agent run", "Tool search tool Error"]);
     await act(async () => screen.getByRole("button", { name: "Show all spans" }).click());
     expect(rows()).toHaveLength(3);
+  });
+});
+
+// Opens the trace with one span chosen and returns the span panel.
+async function openSpan(spanId: string, body: TraceDetailBody = detail()): Promise<HTMLElement> {
+  window.history.replaceState(null, "", `/trace/?project=p-1&trace=${TRACE}&span=${spanId}`);
+  fetchMock.mockResolvedValue(json(body));
+  renderPage();
+  const panel = await screen.findByRole("region", { name: "Span" });
+  await within(panel).findByRole("tab", { name: "Overview" });
+  return panel;
+}
+
+// The overview's rows, label to value, as the panel shows them.
+function overview(panel: HTMLElement): Map<string, string> {
+  const labels = within(panel).getAllByRole("term");
+  return new Map(
+    labels.map((term) => [term.textContent ?? "", term.nextElementSibling?.textContent ?? ""]),
+  );
+}
+
+describe("the span panel", () => {
+  test("a span that set no status reads No error, and says why on hover", async () => {
+    const panel = await openSpan("00f067aa0ba902b9");
+    const status = within(panel).getByText("No error");
+    expect(status.getAttribute("data-status")).toBe("unset");
+    expect(status.getAttribute("title")).toBe("The span reported no status");
+    expect(overview(panel).get("Status")).toBe("No error");
   });
 });

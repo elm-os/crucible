@@ -11,7 +11,7 @@ import { FilterBar } from "@/components/filter-bar";
 import { ListSkeleton } from "@/components/list-skeleton";
 import { LoadMore } from "@/components/load-more";
 import { Section } from "@/components/section";
-import { isWhole, MetaNotice, StatusLabel } from "@/components/status";
+import { isWhole, MetaNotice, SpanStatusLabel } from "@/components/status";
 import { FILTER_FIELDS, filterKey, hasFilters, useListFilters } from "@/lib/filters";
 import { formatCost, formatDuration, formatTime } from "@/lib/format";
 import { metaOf, rowsOf, usePagedList } from "@/lib/paged-list";
@@ -117,11 +117,7 @@ export function SpansSection() {
                           {formatCost(row.total_cost_usd)}
                         </td>
                         <td className="whitespace-nowrap">
-                          {row.status_code === "error" || row.level === "error" ? (
-                            <StatusLabel status="error" label="Error" />
-                          ) : (
-                            <StatusLabel status="ok" label="OK" />
-                          )}
+                          <SpanStatusLabel status={row.status_code} level={row.level} />
                         </td>
                       </tr>
                     ))}

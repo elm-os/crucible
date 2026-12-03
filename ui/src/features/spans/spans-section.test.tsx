@@ -47,6 +47,43 @@ describe("spans", () => {
     expect(screen.getByRole("button", { name: "Remove filter Level: error" })).toBeTruthy();
   });
 
+  test("status: unset reads No error, a warning level Warning, ok OK, and an error status or level Error", async () => {
+    window.history.replaceState(null, "", "/spans/?project=p-1");
+    const rows = [
+      spanItem({ span_id: "a000000000000001", name: "unset", status_code: "unset" }),
+      spanItem({
+        span_id: "a000000000000002",
+        name: "warned unset",
+        status_code: "unset",
+        level: "warning",
+      }),
+      spanItem({ span_id: "a000000000000003", name: "warned ok", level: "warning" }),
+      spanItem({ span_id: "a000000000000004", name: "succeeded" }),
+      spanItem({ span_id: "a000000000000005", name: "failed", status_code: "error" }),
+      spanItem({ span_id: "a000000000000006", name: "error level", level: "error" }),
+      spanItem({
+        span_id: "a000000000000007",
+        name: "warned and failed",
+        status_code: "error",
+        level: "warning",
+      }),
+    ];
+    fetchMock.mockResolvedValue(json(page(rows)));
+    renderWithClient(<SpansSection />);
+    await screen.findByRole("link", { name: "unset" });
+    const statusOf = (name: string) => {
+      const cell = screen.getByRole("link", { name }).closest("tr")?.querySelector("[data-status]");
+      return [cell?.getAttribute("data-status"), cell?.textContent, cell?.getAttribute("title")];
+    };
+    expect(statusOf("unset")).toEqual(["unset", "No error", "The span reported no status"]);
+    expect(statusOf("warned unset")).toEqual(["warning", "Warning", null]);
+    expect(statusOf("warned ok")).toEqual(["warning", "Warning", null]);
+    expect(statusOf("succeeded")).toEqual(["ok", "OK", null]);
+    expect(statusOf("failed")).toEqual(["error", "Error", null]);
+    expect(statusOf("error level")).toEqual(["error", "Error", null]);
+    expect(statusOf("warned and failed")).toEqual(["error", "Error", null]);
+  });
+
   test("filters: adding and removing conditions rewrites the URL and refetches", async () => {
     window.history.replaceState(null, "", "/spans/?project=p-1");
     fetchMock.mockImplementation(async () => json(page([spanItem()])));

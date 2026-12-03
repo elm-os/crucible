@@ -5,15 +5,13 @@ import type { PayloadField } from "@/api/generated/PayloadField";
 import type { Span } from "@/api/generated/Span";
 import { EmptyState } from "@/components/empty-state";
 import { useLoadingPhase } from "@/components/section";
-import { StatusLabel } from "@/components/status";
+import { SpanStatusLabel } from "@/components/status";
 import { PayloadViewer } from "@/features/payload/payload-viewer";
 import { SpanMedia } from "@/features/payload/span-media";
 import { formatCost, formatCount, formatDuration, formatOffset, formatTime } from "@/lib/format";
 import { useUrlParam } from "@/lib/url-state";
 import { TYPE_LABEL } from "./span-waterfall";
 import type { TraceNode, TraceTree } from "./trace-tree";
-
-const STATUS_LABEL = { error: "Error", ok: "OK", unset: "Unset" } as const;
 
 const LEVEL_LABEL: Record<Level, string> = {
   debug: "Debug",
@@ -149,7 +147,7 @@ function SpanOverview({ node, tree }: { node: TraceNode; tree: TraceTree }) {
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-data">
       <Field label="Status">
-        <StatusLabel status={span.status_code} label={STATUS_LABEL[span.status_code]} />
+        <SpanStatusLabel status={span.status_code} />
       </Field>
       <Field label="Level">{LEVEL_LABEL[span.level]}</Field>
       <Field label="Started">

@@ -248,7 +248,11 @@ export function TracesTable({ rows, project }: { rows: TraceListItem[]; project:
                 {formatCost(row.total_cost_usd)}
               </td>
               <td className="whitespace-nowrap">
-                <TraceStatusLabel errors={row.error_count} status={row.status_code} />
+                <TraceStatusLabel
+                  errors={row.error_count}
+                  status={row.status_code}
+                  level={row.level}
+                />
               </td>
             </tr>
           ))}

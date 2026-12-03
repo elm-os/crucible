@@ -170,15 +170,45 @@ describe("with the API answering", () => {
     expect(to - from).toBe(7 * 24 * 60 * 60 * 1000);
   });
 
-  test("a trace without errors is OK, and an unnamed trace falls back to its head span", async () => {
+  test("a trace without errors whose head set no status reads No error, and an unnamed trace falls back to its head span", async () => {
     fetchMock.mockResolvedValue(
       json(page([item({ trace_name: "", total_cost_usd: 0, duration_us: 400 })])),
     );
     renderSection();
     expect(await screen.findByRole("link", { name: "POST /checkout" })).toBeTruthy();
-    expect(screen.getByText("OK").getAttribute("data-status")).toBe("ok");
+    const status = screen.getByText("No error");
+    expect(status.getAttribute("data-status")).toBe("unset");
+    expect(status.getAttribute("title")).toBe("The span reported no status");
+    expect(status.querySelector("svg")).toBeTruthy();
+    expect(screen.queryByText("OK")).toBeNull();
     expect(screen.getByText("$0")).toBeTruthy();
     expect(screen.getByText("<1 ms")).toBeTruthy();
+  });
+
+  test("a head that reported success reads OK, and a warning-level head without errors reads Warning", async () => {
+    fetchMock.mockResolvedValue(
+      json(
+        page([
+          item({ trace_id: "a".repeat(32), trace_name: "succeeded", status_code: "ok" }),
+          item({ trace_id: "b".repeat(32), trace_name: "warned", level: "warning" }),
+          item({
+            trace_id: "c".repeat(32),
+            trace_name: "warned and failed",
+            level: "warning",
+            error_count: 1,
+          }),
+        ]),
+      ),
+    );
+    renderSection();
+    await screen.findByRole("link", { name: "succeeded" });
+    const statusOf = (name: string) => {
+      const cell = screen.getByRole("link", { name }).closest("tr")?.querySelector("[data-status]");
+      return [cell?.getAttribute("data-status"), cell?.textContent, cell?.getAttribute("title")];
+    };
+    expect(statusOf("succeeded")).toEqual(["ok", "OK", null]);
+    expect(statusOf("warned")).toEqual(["warning", "Warning", null]);
+    expect(statusOf("warned and failed")).toEqual(["error", "1 error", null]);
   });
 
   test("a head span that failed without error-level spans still shows the error", async () => {

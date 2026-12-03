@@ -318,7 +318,11 @@ function TraceSummary({
       <div className="flex flex-col gap-0.5">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <p className="text-subheading font-medium break-all">{title}</p>
-          <TraceStatusLabel errors={summary.error_count} status={summary.status_code} />
+          <TraceStatusLabel
+            errors={summary.error_count}
+            status={summary.status_code}
+            level={summary.level}
+          />
         </div>
         {headName ? (
           <p data-head-span className="text-label break-all">
