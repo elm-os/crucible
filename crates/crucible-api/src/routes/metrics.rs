@@ -1,6 +1,8 @@
 //! Metrics (contract 8.8 and 12.6): `POST projects/{project_id}/metrics/query`, the series of a
 //! `MetricsQuery`, and `GET .../metrics/schema`, what the registry lets a query ask for and its caps.
 
+use std::collections::BTreeSet;
+
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
@@ -13,9 +15,9 @@ use crucible_api_types::{
     ProblemCode, Saturation, usd_from_nanos,
 };
 use crucible_plan::{
-    Aggregation, CaptureClass, DimensionId, Fill, Filter, FilterField, Granularity, MeasureId,
-    MetricsError, MetricsQuery, Source, SourceChoice, SourceSchema, Step, metrics_schema,
-    metrics_shape,
+    Aggregation, CaptureClass, DimensionId, Fill, Filter, FilterField, Granularity, MAX_LIST,
+    MeasureId, MetricsError, MetricsQuery, Source, SourceChoice, SourceSchema, Step,
+    metrics_schema, metrics_shape,
 };
 use crucible_query::{McpMetricsRequest, MetricValue, MetricsRequest};
 use crucible_records::{Level, McpSide, ObservationType, TimeWindow, Timestamp};
@@ -82,7 +84,8 @@ fn time(name: &str, text: &str, errors: &mut Vec<FieldError>) -> Option<Timestam
     time
 }
 
-/// A wire filter as the plan's filter, checked against the source's filter fields.
+/// A wire filter as the plan's filter, checked against the source's filter fields and the plan's lists: the plan
+/// reads the distinct values of an `in` condition as one list of 1 to [`MAX_LIST`] values.
 fn filter(
     node: &MetricsFilter,
     schema: &SourceSchema,
@@ -112,6 +115,24 @@ fn filter(
             let named = |message: &str, errors: &mut Vec<FieldError>| {
                 errors.push(field_error("filter", "invalid_value", message));
             };
+            let distinct = values.iter().collect::<BTreeSet<_>>().len();
+            if distinct == 0 {
+                let message = format!(
+                    "the `in` condition on `{field}` has no values; give it at least one value, or remove the \
+                     condition"
+                );
+                named(&message, errors);
+                return None;
+            }
+            if distinct > MAX_LIST {
+                let message = format!(
+                    "an `in` condition takes at most {MAX_LIST} distinct values, and the one on `{field}` holds \
+                     {distinct}; split the values into several `in` conditions joined by `or`, each of at most \
+                     {MAX_LIST} values"
+                );
+                errors.push(field_error("filter", "too_many_values", &message));
+                return None;
+            }
             match found {
                 FilterField::Text(text) => Some(Filter::Text(text, values.clone())),
                 FilterField::Level => {

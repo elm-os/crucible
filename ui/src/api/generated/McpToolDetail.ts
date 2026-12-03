@@ -30,7 +30,7 @@ request_bytes: SafeU64,
  */
 response_bytes: SafeU64, 
 /**
- * The bucket width of `series`: the finest that keeps the window under 500 buckets.
+ * The bucket width of `series`: the finest that splits the window into at most 200 buckets.
  */
 granularity: Granularity, 
 /**

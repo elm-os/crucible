@@ -1,14 +1,15 @@
 //! The metrics routes (contract 8.8 and 12.6): the schema, a query with its `other` series, `query_too_broad`
 //! with `suggested_granularity`, the problems of a query, and the filter-values lookup.
 
+use axum::Router;
 use axum::http::StatusCode;
-use crucible_plan::Value;
+use crucible_plan::{MAX_LIST, Value};
 use crucible_records::{Level, TableId, Timestamp};
 use serde_json::json;
 
 use crate::store::stored_row;
 use crate::world::{NOW, World, project};
-use crate::{api, get, path, post, run};
+use crate::{Reply, api, get, path, post, run};
 
 const MINUTE: i64 = 60_000_000;
 
@@ -142,6 +143,87 @@ fn queries_outside_the_registry_and_the_caps_are_refused() {
             json!({"filter": {"not": {"in": {"field": "environment", "values": ["dev"]}}}});
         let reply = post(&api, &path(1, "/metrics/query"), &query(filtered), &[]).await;
         assert_eq!(reply.status, StatusCode::OK, "{:#}", reply.body);
+    });
+}
+
+/// `n` distinct environments: the rollup's `prod` and `dev` first, then names no span has.
+fn environments(n: usize) -> Vec<String> {
+    ["prod", "dev"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain((2..n).map(|i| format!("env-{i}")))
+        .take(n)
+        .collect()
+}
+
+fn condition(field: &str, values: &[String]) -> serde_json::Value {
+    json!({"in": {"field": field, "values": values}})
+}
+
+async fn filtered(api: &Router, filter: serde_json::Value) -> Reply {
+    let body = query(json!({"filter": filter}));
+    post(api, &path(1, "/metrics/query"), &body, &[]).await
+}
+
+/// The spans an answer counts: the sum of its first series.
+fn spans(reply: &Reply) -> f64 {
+    reply.body["series"][0]["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["value"].as_f64().unwrap())
+        .sum()
+}
+
+/// An `in` condition is read with 1 to `MAX_LIST` distinct values, a repeated value counting once. A longer list
+/// and an empty one are the request's to change, wherever the condition sits in the filter; the same values split
+/// into conditions joined by `or` are read.
+#[test]
+fn an_in_condition_takes_one_to_512_distinct_values() {
+    run(|env| async move {
+        let world = rollup();
+        let api = api(&env, &world);
+        let mut repeated = environments(MAX_LIST);
+        repeated.extend(environments(100));
+        for values in [environments(MAX_LIST), repeated] {
+            let reply = filtered(&api, condition("environment", &values)).await;
+            assert_eq!(reply.status, StatusCode::OK, "{:#}", reply.body);
+            assert_eq!(spans(&reply), 10.0);
+        }
+
+        let long = environments(MAX_LIST + 1);
+        let prod = environments(1);
+        let not_long = json!({"not": condition("environment", &long)});
+        let nested = json!({"and": [condition("environment", &prod), not_long]});
+        for filter in [condition("environment", &long), nested] {
+            let reply = filtered(&api, filter).await;
+            reply.assert_problem(422, "validation_failed");
+            assert_eq!(reply.field_errors(), [("/filter", "too_many_values")]);
+            assert_eq!(
+                reply.body["errors"][0]["message"],
+                "an `in` condition takes at most 512 distinct values, and the one on `environment` holds 513; \
+                 split the values into several `in` conditions joined by `or`, each of at most 512 values"
+            );
+        }
+        let (first, second) = long.split_at(300);
+        let split =
+            json!({"or": [condition("environment", first), condition("environment", second)]});
+        let reply = filtered(&api, split).await;
+        assert_eq!(reply.status, StatusCode::OK, "{:#}", reply.body);
+        assert_eq!(spans(&reply), 10.0);
+
+        for field in ["environment", "level"] {
+            let reply = filtered(&api, condition(field, &[])).await;
+            reply.assert_problem(422, "validation_failed");
+            assert_eq!(reply.field_errors(), [("/filter", "invalid_value")]);
+            assert_eq!(
+                reply.body["errors"][0]["message"],
+                format!(
+                    "the `in` condition on `{field}` has no values; give it at least one value, or remove \
+                     the condition"
+                )
+            );
+        }
     });
 }
 
