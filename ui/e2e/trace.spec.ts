@@ -1,3 +1,5 @@
+import type { Locator } from "@playwright/test";
+import type { Span } from "../src/api/generated/Span";
 import type { TraceDetail } from "../src/api/generated/TraceDetail";
 import {
   AGENT_SPANS,
@@ -712,6 +714,102 @@ test.describe("trace detail: payload", () => {
     api.on(PAYLOAD_PATH, problem(404, "not_found"));
     await page.getByRole("tab", { name: "Output" }).click();
     await expect(page.getByText("This span's output isn't stored.")).toBeVisible();
+  });
+});
+
+// The value a description list gives for this term.
+function described(scope: Locator, term: string): Locator {
+  return scope
+    .getByRole("term")
+    .filter({ hasText: new RegExp(`^${term}$`) })
+    .locator("xpath=following-sibling::dd[1]");
+}
+
+// AGENT_SPANS with the fields given for some of them.
+function changed(fields: Record<string, Partial<Span>>): Span[] {
+  return AGENT_SPANS.map((s) => ({ ...s, ...fields[s.span_id] }));
+}
+
+test.describe("trace detail: span overview", () => {
+  const ROOT = "a000000000000001";
+  const PLAN = "a000000000000002";
+  const SEND = "a000000000000008";
+
+  test("a failed span's status message follows Status whole, and its button opens the Events tab", async ({
+    page,
+    api,
+  }) => {
+    const spans = changed({ [SEND]: { status_message: "disk quota exceeded\n  at write()" } });
+    api.on(TRACE_PATH, json(traceDetail({ spans })));
+    api.on(PAYLOAD_PATH, payload(""));
+    await page.goto(traceUrl({ span: SEND }));
+    const panel = page.getByRole("region", { name: "Span", exact: true });
+    const message = described(panel, "Message");
+    await expect(message).toContainText("Any exception the span recorded is in the Events tab.");
+    expect((await panel.getByRole("term").allTextContents()).slice(0, 3)).toEqual([
+      "Status",
+      "Message",
+      "Level",
+    ]);
+    // The browser keeps the message's line break and indentation.
+    expect(await message.locator("p").first().innerText()).toBe(
+      "disk quota exceeded\n  at write()",
+    );
+    await expectAccessible(page, "span overview with a status message");
+
+    await message.getByRole("button", { name: "Open the Events tab" }).click();
+    const events = panel.getByRole("tab", { name: "Events" });
+    await expect(events).toHaveAttribute("aria-selected", "true");
+    await expect(events).toBeFocused();
+    await expect(page).toHaveURL(/[?&]tab=events(&|$)/);
+    await expect(panel.getByText("No events were recorded.")).toBeVisible();
+  });
+
+  test("the System tab comes before Input and reads the span's system instructions", async ({
+    page,
+    api,
+  }) => {
+    api.on(TRACE_PATH, json(traceDetail()));
+    api.on(PAYLOAD_PATH, payload('[{"type": "text", "content": "Answer refund questions only."}]'));
+    await page.goto(traceUrl({ span: PLAN }));
+    const panel = page.getByRole("region", { name: "Span", exact: true });
+    await expect(panel.getByRole("tab")).toHaveText([
+      "Overview",
+      "System",
+      "Input",
+      "Output",
+      "Attributes",
+      "Events",
+      "Media",
+    ]);
+    await panel.getByRole("tab", { name: "System" }).click();
+    await expect(panel.getByRole("tree", { name: "System instructions" })).toBeVisible();
+    await expect(page).toHaveURL(/[?&]tab=system_instructions(&|$)/);
+    const read = api.calls.find((call) => PAYLOAD_PATH.test(call.split("?")[0] ?? ""));
+    expect(new URL(`http://localhost${read}`).searchParams.get("field")).toBe(
+      "system_instructions",
+    );
+    await expectAccessible(page, "span system instructions");
+  });
+
+  test("usage the price table could not price reads Not priced, and the service shows on the span and in the header", async ({
+    page,
+    api,
+  }) => {
+    const service = { service_name: "go-orders-service", service_version: "1.4.2" };
+    const spans = changed({
+      [ROOT]: service,
+      [PLAN]: { ...service, model: "gpt-x", cost_source: "none", total_cost_usd: 0 },
+    });
+    api.on(TRACE_PATH, json(traceDetail({ spans })));
+    await page.goto(traceUrl({ span: PLAN }));
+    await expect(described(page.locator("dl").first(), "Service")).toHaveText(
+      "go-orders-service 1.4.2",
+    );
+    const panel = page.getByRole("region", { name: "Span", exact: true });
+    await expect(described(panel, "Cost")).toHaveText("Not priced (model not in the price table)");
+    await expect(described(panel, "Service")).toHaveText("go-orders-service 1.4.2");
+    await expectAccessible(page, "span overview not priced");
   });
 });
 

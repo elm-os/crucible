@@ -71,6 +71,48 @@ test.describe("traces: recent traces", () => {
     await expectAccessible(page, "recent traces success");
   });
 
+  test("status: errors first, then Warning, OK for a head that reported success, and No error, with why on hover, for one that set no status", async ({
+    page,
+    api,
+  }) => {
+    api.on(
+      LIST_PATH,
+      json(
+        tracePage([
+          traceItem(),
+          traceItem({
+            trace_id: "a".repeat(32),
+            trace_name: "warned",
+            level: "warning",
+            error_count: 0,
+          }),
+          traceItem({ trace_id: "b".repeat(32), trace_name: "succeeded", error_count: 0 }),
+          traceItem({
+            trace_id: "c".repeat(32),
+            trace_name: "no status",
+            status_code: "unset",
+            error_count: 0,
+          }),
+        ]),
+      ),
+    );
+    await page.goto(LIST_URL);
+    const status = (name: string) =>
+      page
+        .getByRole("table")
+        .getByRole("row", { name: new RegExp(name) })
+        .locator("[data-status]");
+    await expect(status("support agent")).toHaveText("1 error");
+    await expect(status("warned")).toHaveText("Warning");
+    await expect(status("succeeded")).toHaveText("OK");
+    await expect(status("no status")).toHaveText("No error");
+    await expect(status("no status")).toHaveAttribute("title", "The span reported no status");
+    for (const name of ["support agent", "warned", "succeeded", "no status"]) {
+      await expect(status(name).locator("svg")).toHaveCount(1);
+    }
+    await expectAccessible(page, "recent traces status labels");
+  });
+
   test("error: a failed list is an in-section error whose retry refetches only the list", async ({
     page,
     api,
