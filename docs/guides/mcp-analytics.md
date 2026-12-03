@@ -41,8 +41,8 @@ the server side.
 
 A server's calls, errors and latency count every request and notification it handled, `initialize`, `tools/list`
 and `notifications/initialized` included; the Tools and Tool pages count `tools/call` only. A tool's response bytes
-are the sum of the sizes recorded for its calls, and a size that was not recorded counts as 0: a tool whose calls
-carry no sizes shows 0 on the Tools page, as do `request_bytes` and `response_bytes` in the API.
+are the sum of the sizes recorded for its calls: a tool whose calls carry no sizes shows **Not recorded** on the
+Tools page, while `request_bytes` and `response_bytes` in the API read 0.
 
 ## Percentiles
 
