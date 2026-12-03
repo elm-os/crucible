@@ -166,6 +166,7 @@ function SpanOverview({
   const childCount = Math.max(span.child_count ?? 0, node.children.length);
   const failed = span.status_code === "error";
   const message = span.status_message;
+  const cost = costOf(span);
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-data">
       <Field label="Status">
@@ -201,9 +202,7 @@ function SpanOverview({
           {formatCount(span.total_tokens)} total
         </Field>
       ) : null}
-      {span.total_cost_usd > 0 ? (
-        <Field label="Cost">{formatCost(span.total_cost_usd)}</Field>
-      ) : null}
+      {cost === null ? null : <Field label="Cost">{cost}</Field>}
       <Field label="Child spans">{formatCount(childCount)}</Field>
       <Field label="Span id">
         <span className="font-mono break-all">{span.span_id}</span>
@@ -217,6 +216,20 @@ function SpanOverview({
       </Field>
     </dl>
   );
+}
+
+// The cost and where it came from. A span only the recent index holds has no source, and one without
+// usage has nothing to price: those show a cost only when there is one.
+function costOf(span: Span): string | null {
+  const amount = formatCost(span.total_cost_usd);
+  if (span.cost_source === "calculated") return `${amount} (from the price table)`;
+  if (span.cost_source === "provided") return `${amount} (sent with the span)`;
+  if (span.cost_source === "none" && span.total_tokens > 0) {
+    return span.model || span.model_requested
+      ? "Not priced (model not in the price table)"
+      : "Not priced (no model named)";
+  }
+  return span.total_cost_usd > 0 ? amount : null;
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {

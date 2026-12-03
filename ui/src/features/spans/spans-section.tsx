@@ -117,7 +117,9 @@ export function SpansSection() {
                         </td>
                         <td className="max-w-40 truncate pe-4">{row.model || "None"}</td>
                         <td className="pe-4 whitespace-nowrap tabular-nums">
-                          {formatCost(row.total_cost_usd)}
+                          {row.cost_source === "none" && row.total_tokens > 0
+                            ? "Not priced"
+                            : formatCost(row.total_cost_usd)}
                         </td>
                         <td className="whitespace-nowrap">
                           <SpanStatusLabel status={row.status_code} level={row.level} />

@@ -28,6 +28,13 @@ afterEach(() => {
 
 const search = () => new URLSearchParams(window.location.search);
 
+/// The text of a column in the row whose link has this name.
+function cellOf(name: string, column: string): string {
+  const columns = screen.getAllByRole("columnheader").map((header) => header.textContent);
+  const row = screen.getByRole("link", { name }).closest("tr");
+  return row?.querySelectorAll("td")[columns.indexOf(column)]?.textContent ?? "";
+}
+
 // The status cell of the row whose link has this name: its state, its words and its tooltip.
 function statusOf(name: string) {
   const cell = screen.getByRole("link", { name }).closest("tr")?.querySelector("[data-status]");
@@ -97,6 +104,41 @@ describe("spans", () => {
     expect(statusOf("failed")).toEqual(["error", "Error", null]);
     expect(statusOf("error level")).toEqual(["error", "Error", null]);
     expect(statusOf("warned and failed")).toEqual(["error", "Error", null]);
+  });
+
+  test("cost: a span with usage the price table could not price reads Not priced; any other shows its amount", async () => {
+    window.history.replaceState(null, "", "/spans/?project=p-1");
+    const rows = [
+      spanItem({ span_id: "a000000000000001", name: "calculated", total_cost_usd: 0.00018 }),
+      spanItem({
+        span_id: "a000000000000002",
+        name: "provided",
+        cost_source: "provided",
+        total_cost_usd: 0.00018,
+      }),
+      spanItem({
+        span_id: "a000000000000003",
+        name: "not priced",
+        cost_source: "none",
+        total_cost_usd: 0,
+      }),
+      spanItem({
+        span_id: "a000000000000004",
+        name: "no usage",
+        cost_source: "none",
+        total_cost_usd: 0,
+        total_tokens: 0,
+      }),
+      spanItem({ span_id: "a000000000000005", name: "recent", cost_source: null }),
+    ];
+    fetchMock.mockResolvedValue(json(page(rows)));
+    renderWithClient(<SpansSection />);
+    await screen.findByRole("link", { name: "calculated" });
+    expect(cellOf("calculated", "Cost")).toBe("$0.00018");
+    expect(cellOf("provided", "Cost")).toBe("$0.00018");
+    expect(cellOf("not priced", "Cost")).toBe("Not priced");
+    expect(cellOf("no usage", "Cost")).toBe("$0");
+    expect(cellOf("recent", "Cost")).toBe("$0.0031");
   });
 
   test("filters: adding and removing conditions rewrites the URL and refetches", async () => {
