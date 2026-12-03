@@ -51,26 +51,30 @@ the spans list filters by both.
 Choosing a trace opens its page. Its header is titled with the trace name when one is set, else the head span's name, as
 in the trace list; when the two differ, a line names the head span: **Root span**, or **First span** while the root span
 has not arrived. The header shows the start, duration, cost, tokens and span count, the same numbers as the trace list,
-then the user and the session, each a link to its page, the environment and the release, each when set. The cost and
-tokens leave out a span whose child spans report usage, so an agent span that repeats its run's totals counts once. For
-a trace with more than 5,000 spans they still cover the whole trace. Below the header are three views of its spans.
+then the user and the session, each a link to its page, the environment, the release and the service of the head span,
+each when set. The cost and tokens leave out a span whose child spans report usage, so an agent span that repeats its
+run's totals counts once. For a trace with more than 5,000 spans they still cover the whole trace. Below the header are
+three views of its spans.
 
 - **The tree and timeline.** Each span on one row under its parent, with its type and a bar for its duration on
   the trace's timeline. A trace with more than 5,000 spans opens with its root spans and their direct children, and
   expanding a span loads its children.
 - **Agent graph.** The agents, tools and model calls of the trace as a graph, each linked to its place in the
   timeline.
-- **Span details.** Choosing a span opens its overview (status, level, model, tokens, cost, duration, its parent and
-  child spans, its id) and its input, output, attributes and events. Model conversations show as messages by role
-  (system, developer, user, assistant, tool); other JSON as a tree; text as text, labelled as cut at the size limit
-  only when the span reports the input or output cut. The **Media** tab shows the
-  images, audio, video and files the span references, when the server has object storage
-  ([media](media.md#in-the-span-panel)).
+- **Span details.** Choosing a span opens its tabs: **Overview**, **System** (its system instructions), **Input**,
+  **Output**, **Attributes**, **Events** and **Media**. The overview shows its status, its status message when it set
+  one, level, model, tokens, cost and where the cost came from, duration, its parent and child spans and its id, and,
+  each when set, the requested model (when it differs from the reported one), provider, finish reasons, prompt and
+  version, the span's version, time to first token and the service with its version. Model conversations show as
+  messages by role (system, developer, user, assistant, tool); other JSON as a tree; text as text, labelled as cut at
+  the size limit only when the span reports the input or output cut. The **Media** tab shows the images, audio, video
+  and files the span references, when the server has object storage ([media](media.md#in-the-span-panel)).
 
-The overview of a failed span shows its status and level. The trace views don't show a span's status message or the
-`service.name` of the service that sent it. The span rows of the REST API and the MCP server carry both:
-`status_message`, its first 1,024 bytes, and `service_name` with `service_version`. The SQL workspace has the whole
-message, up to 8 KiB, in the `status_message` column of `crucible_sql.spans` ([SQL workspace](sql-workspace.md)):
+The overview's **Message** row shows a span's whole status message, with its line breaks. On a failed span it adds
+**Open the Events tab**, for the exceptions the span recorded, also when the span set no message. The span rows of the
+REST API and the MCP server carry the message's first 1,024 bytes as `status_message`, and the service as `service_name`
+and `service_version`. The SQL workspace has the whole message too, up to 8 KiB, in the `status_message` column of
+`crucible_sql.spans` ([SQL workspace](sql-workspace.md)):
 
 ```sql
 SELECT start_time, service_name, name, status_message
@@ -89,8 +93,14 @@ The **Tags, flags and feedback** section of the trace page adds tags, the bookma
 
 ## Spans
 
-**Spans** lists every span that started in the time range, newest first, with its type, model, status, duration
-and cost, and takes the same filters as the traces list, type and metadata together included.
+**Spans** lists every span that started in the time range, newest first, with its name, service, type, model (the
+reported model, else the requested one marked "(requested)"), status, duration and cost (**Not priced** for token usage
+the server could not price), and takes the same filters as the traces list, type and metadata together included. Nothing
+filters by service.
+
+The status of a trace or a span reads **Error**, **Warning** (a warning level), **OK** (it reported success) or
+**No error** (it reported no status); a trace with failed spans reads their count, such as **2 errors**. Times
+shown to the second carry their time zone, and hovering a start time shows it in UTC.
 
 ## Sessions and users
 

@@ -30,7 +30,8 @@ few seconds; the page says when spans may still be arriving.
 ## Reading a payload
 
 A span's input, output, system instructions, tool definitions, tool calls, attributes and events are its payload
-fields. The span panel of the trace page shows them, and the API serves each one raw:
+fields. The span panel of the trace page shows all but the tool definitions and tool calls, and the API serves each
+one raw:
 `GET projects/{project_id}/spans/{trace_id}/{span_id}/payload?field=<field>&start_time=<start>`
 ([API](../api/README.md#payloads)). Byte ranges read part of a large field, and `download=1` saves it as a file.
 
