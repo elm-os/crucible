@@ -34,8 +34,8 @@ fn of(mut entry: SpanEntry, session: &str, user: &str) -> SpanEntry {
     entry
 }
 
-/// Three sessions: s1 (two traces of ada, one with a failed span), s2 (one trace of bob), s3 (one trace of
-/// ada).
+/// Three sessions: s1 (two traces of ada, one with a failed span of go-orders-service, priced by its requested
+/// model), s2 (one trace of bob), s3 (one trace of ada).
 fn three_sessions() -> World {
     let mut world = World::new(100);
     let mut failed = of(span(2, 21, 20, at(-50)), "s1", "ada");
@@ -43,7 +43,16 @@ fn three_sessions() -> World {
     failed.summary.level = Level::Error;
     world.set_stored_columns(
         &failed,
-        vec![("status_message", text("disk quota exceeded"))],
+        vec![
+            ("status_message", text("disk quota exceeded")),
+            (
+                "cost_source",
+                crucible_plan::Value::Enum(crucible_records::CostSource::Calculated.value()),
+            ),
+            ("model_requested", text("gpt-4o-mini")),
+            ("service_name", text("go-orders-service")),
+            ("service_version", text("1.4.2")),
+        ],
     );
     world.ack(vec![
         of(span(1, 10, 0, at(-60)), "s1", "ada"),
@@ -82,6 +91,11 @@ fn the_list_tools_answer_with_their_shapes() {
         // What only the store keeps: the failed span's status message, and an empty one on a span that set none.
         assert_eq!(data[2]["span_id"], "0000000000000015");
         assert_eq!(data[2]["status_message"], "disk quota exceeded");
+        assert_eq!(data[2]["cost_source"], "calculated");
+        assert_eq!(data[2]["model"], "");
+        assert_eq!(data[2]["model_requested"], "gpt-4o-mini");
+        assert_eq!(data[2]["service_name"], "go-orders-service");
+        assert_eq!(data[2]["service_version"], "1.4.2");
         assert_eq!(data[5]["status_message"], "");
         assert_eq!(data[5]["cost_source"], "none");
         assert_eq!(data[5]["model_requested"], "");

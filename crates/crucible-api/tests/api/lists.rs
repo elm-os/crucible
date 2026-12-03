@@ -37,8 +37,8 @@ fn of(mut entry: SpanEntry, session: &str, user: &str) -> SpanEntry {
     entry
 }
 
-/// Trace 1 (ada, session `s 1`, a root and a failed tool span), trace 2 (bob, `s2`, a generation), trace 3
-/// (ada, `s2`); all in the store.
+/// Trace 1 (ada, session `s 1`, a root and a failed tool span), trace 2 (bob, `s2`, a generation of
+/// go-orders-service priced by its requested model), trace 3 (ada, `s2`); all in the store.
 fn world() -> World {
     let mut world = World::new(100);
     let mut tool = of(span(1, 11, 10, ago(59)), "s 1", "ada");
@@ -49,6 +49,18 @@ fn world() -> World {
     world.ack(vec![of(span(1, 10, 0, ago(60)), "s 1", "ada"), tool]);
     let mut generation = of(span(2, 21, 20, ago(39)), "s2", "bob");
     generation.summary.observation_type = ObservationType::Generation;
+    world.set_stored_columns(
+        &generation,
+        vec![
+            (
+                "cost_source",
+                crucible_plan::Value::Enum(crucible_records::CostSource::Calculated.value()),
+            ),
+            ("model_requested", text("gpt-4o-mini")),
+            ("service_name", text("go-orders-service")),
+            ("service_version", text("1.4.2")),
+        ],
+    );
     world.ack(vec![of(span(2, 20, 0, ago(40)), "s2", "bob"), generation]);
     world.ack(vec![of(span(3, 30, 0, ago(20)), "s2", "ada")]);
     world.settle();
@@ -141,6 +153,13 @@ fn the_span_list_and_the_trace_filters_answer_with_their_wire_shapes() {
         assert_eq!(spans.body["data"][0]["model_requested"], "");
         assert_eq!(spans.body["data"][0]["service_name"], "");
         assert_eq!(spans.body["data"][0]["service_version"], "");
+        // The generation's columns that only the store keeps.
+        let generation = &spans.body["data"][1];
+        assert_eq!(generation["model"], "");
+        assert_eq!(generation["model_requested"], "gpt-4o-mini");
+        assert_eq!(generation["cost_source"], "calculated");
+        assert_eq!(generation["service_name"], "go-orders-service");
+        assert_eq!(generation["service_version"], "1.4.2");
         assert_whole(&spans.body);
         insta::assert_snapshot!("list_spans", spans.pretty());
 
