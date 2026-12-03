@@ -7,7 +7,7 @@ use crucible_records::{CaptureSource, ErrorClass, McpSide, TableId, Timestamp};
 use serde_json::{Value, json};
 
 use crate::store::stored_row;
-use crate::world::{NOW, World, project};
+use crate::world::{NOW, World, project, span};
 use crate::{Client, key, mcp, run};
 
 const MINUTE: i64 = 60_000_000;
@@ -102,6 +102,61 @@ fn world() -> World {
             ],
         );
         world.store.insert(TableId::McpToolInventory, row);
+    }
+    world
+}
+
+/// `api` captured by the SDK, with three deploys in the window, oldest first: `""` (the deploy of unknown version),
+/// `1.4.1` and `1.4.2`. `""` and `1.4.2` have server-side calls; `1.4.1` has client-side calls only.
+fn releases() -> World {
+    let world = World::new(10);
+    let project = Cell::Uuid(project(1).uuid());
+    for (side, deploy, count) in [
+        (McpSide::Server, "", 2u64),
+        (McpSide::Server, "1.4.2", 3),
+        (McpSide::Client, "1.4.1", 4),
+    ] {
+        let row = stored_row(
+            TableId::McpToolRollup,
+            &[
+                ("project_id", project.clone()),
+                ("side", Cell::Enum(side.value())),
+                ("minute", Cell::Time(ago(5))),
+                ("server_name", text("api")),
+                ("deploy_id", text(deploy)),
+                ("capture_source", Cell::Enum(CaptureSource::Sdk.value())),
+                ("method", text("tools/call")),
+                ("target_name", text("read")),
+                ("client_name", text("agent")),
+                ("error_class", Cell::Enum(ErrorClass::None.value())),
+                ("caller_fault", Cell::UInt(0)),
+                ("count", Cell::UInt(count)),
+                (
+                    "dur_hist",
+                    Cell::Tuple2(
+                        Box::new(Cell::Array(vec![Cell::UInt(100)])),
+                        Box::new(Cell::Array(vec![Cell::UInt(count)])),
+                    ),
+                ),
+                ("last_seen", Cell::Time(ago(5))),
+            ],
+        );
+        world.store.insert(TableId::McpToolRollup, row);
+    }
+    for (deploy, first) in [("", 50), ("1.4.1", 40), ("1.4.2", 30)] {
+        let row = stored_row(
+            TableId::McpDeploys,
+            &[
+                ("project_id", project.clone()),
+                ("server_name", text("api")),
+                ("deploy_id", text(deploy)),
+                ("server_version", text(deploy)),
+                ("capture_source", Cell::Enum(CaptureSource::Sdk.value())),
+                ("first_seen", Cell::Time(ago(first))),
+                ("last_seen", Cell::Time(ago(first - 10))),
+            ],
+        );
+        world.store.insert(TableId::McpDeploys, row);
     }
     world
 }
@@ -276,5 +331,92 @@ fn the_analytics_tools_refuse_bad_arguments_by_name() {
             hour(json!({ "from": NOW.saturating_add_micros(-31 * 1_440 * MINUTE).to_string() }));
         let problem = client.error("list_mcp_errors", wide).await;
         assert_eq!(problem["code"], "query_too_broad");
+    });
+}
+
+fn compare(server: &str, baseline: &str, candidate: &str) -> Value {
+    hour(json!({ "server": server, "baseline_deploy": baseline, "candidate_deploy": candidate }))
+}
+
+#[test]
+fn compare_mcp_deploys_refuses_a_deploy_the_server_did_not_run_in_the_window() {
+    run(|env| async move {
+        let world = releases();
+        let mcp = mcp(&env, &world);
+        let mut client = Client::modern(&mcp, &key(1));
+        let unknown = "server \"api\" has no deploy \"9.9.9\" in this window; its deploys in this window are \
+                       \"1.4.2\", \"1.4.1\" and \"\" (unknown version). Use one of them, or widen the window to \
+                       when \"9.9.9\" ran";
+        let problem = client
+            .error("compare_mcp_deploys", compare("api", "1.4.2", "9.9.9"))
+            .await;
+        assert_eq!(problem["code"], "validation_failed");
+        assert_eq!(
+            problem["errors"],
+            json!([{ "pointer": "/candidate_deploy", "code": "unknown", "message": unknown }])
+        );
+        let problem = client
+            .error("compare_mcp_deploys", compare("api", "9.9.9", "1.4.2"))
+            .await;
+        assert_eq!(
+            problem["errors"],
+            json!([{ "pointer": "/baseline_deploy", "code": "unknown", "message": unknown }])
+        );
+
+        let problem = client
+            .error("compare_mcp_deploys", compare("billing", "1.4.1", "1.4.2"))
+            .await;
+        let none = "server \"billing\" has no deploys in this window; widen the window, or check the name with \
+                    list_mcp_servers";
+        assert_eq!(
+            problem["errors"],
+            json!([{ "pointer": "/server", "code": "unknown", "message": none }])
+        );
+    });
+}
+
+#[test]
+fn compare_mcp_deploys_answers_for_a_known_deploy_without_calls() {
+    run(|env| async move {
+        let api = releases();
+        let router = mcp(&env, &api);
+        let mut client = Client::modern(&router, &key(1));
+        // A deploy of the server with no calls on the side read reads as one without calls.
+        let found = client
+            .output("compare_mcp_deploys", compare("api", "1.4.1", "1.4.2"))
+            .await;
+        assert_eq!(found["tools"][0]["baseline"]["calls"], 0);
+        assert_eq!(found["tools"][0]["candidate"]["calls"], 3);
+        // The empty id is the deploy of unknown version.
+        let found = client
+            .output("compare_mcp_deploys", compare("api", "", "1.4.2"))
+            .await;
+        assert_eq!(found["tools"][0]["baseline"]["calls"], 2);
+
+        // `files` has proxy calls of v2 only, and only the SDK recorded its deploys: v1 is still one of them.
+        let files = world();
+        let router = mcp(&env, &files);
+        let mut client = Client::modern(&router, &key(1));
+        let mut arguments = compare("files", "v1", "v2");
+        arguments["source"] = json!("proxy");
+        let found = client.output("compare_mcp_deploys", arguments).await;
+        assert_eq!(found["tools"][0]["baseline"]["calls"], 0);
+        assert_eq!(found["tools"][0]["candidate"]["calls"], 30);
+    });
+}
+
+#[test]
+fn compare_mcp_deploys_refuses_no_deploy_while_its_reads_lag() {
+    run(|env| async move {
+        // A frame acknowledged and not yet applied: the deploys read may trail, so a deploy it lacks may exist.
+        let mut world = releases();
+        world.ack_only(vec![span(1, 1, 0, ago(1))]);
+        let mcp = mcp(&env, &world);
+        let mut client = Client::modern(&mcp, &key(1));
+        let found = client
+            .output("compare_mcp_deploys", compare("api", "1.4.2", "9.9.9"))
+            .await;
+        assert_eq!(found["meta"]["consistency"], "lagging");
+        assert_eq!(found["tools"][0]["candidate"]["calls"], 0);
     });
 }

@@ -122,7 +122,7 @@ impl Tool for GetMcpTool {
         window [from, to): its calls, errors, error rate and latency p50, p90 and p99 in microseconds over the \
         window and per time bucket (the finest width that gives at most 200 buckets; empty buckets are left out), \
         calls per error class, the clients with the most calls, and the deploys of its servers, which mark where \
-        its latency may change. `server` picks the server when several have a tool of that name; `source` and \
+        its latency may change. Percentiles are estimates within 3.125% of the true value. `server` picks the server when several have a tool of that name; `source` and \
         `include_caller_faults` work as in list_mcp_servers. At most 64 KiB per call; a cut series says \
         `truncated`.";
     type Args = Args;
