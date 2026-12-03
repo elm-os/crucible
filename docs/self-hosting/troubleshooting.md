@@ -9,7 +9,7 @@ server gives and the fix.
 |---|---|
 | `required variable CLICKHOUSE_PASSWORD is missing a value: set CLICKHOUSE_PASSWORD in .env` (or `POSTGRES_PASSWORD`, `CRUCIBLE_MASTER_KEY`, `CRUCIBLE_CLICKHOUSE_URL`) | Make `.env` beside the Compose file, as in step 1 of the [quickstart](quickstart.md#1-get-the-compose-file-and-make-env) |
 | `container crucible-ready-1 is unhealthy` | The server has not answered `/readyz` with `ready` for a minute: it is down, or its startup checks fail. `curl -s http://127.0.0.1:8080/readyz` and `docker compose logs crucible` give the reason; once it answers `ready`, the `ready` service turns healthy at its next check, within 10 seconds |
-| `ghcr.io/elm-os/crucible:<tag>: not found`, `error from registry: denied`, or `pull access denied for <image>, repository does not exist` | `CRUCIBLE_IMAGE` names an image that is not published. Give a published image by its full reference, such as `ghcr.io/elm-os/crucible:0.1.3`, `ghcr.io/elm-os/crucible:0.1` or `ghcr.io/elm-os/crucible:latest`: a bare tag such as `0.1` names no Crucible image. Or build the image yourself ([quickstart](quickstart.md#building-the-image-from-source)) |
+| `ghcr.io/elm-os/crucible:<tag>: not found`, `error from registry: denied`, or `pull access denied for <image>, repository does not exist` | `CRUCIBLE_IMAGE` names an image that is not published. Give a published image by its full reference, such as `ghcr.io/elm-os/crucible:0.1.4`, `ghcr.io/elm-os/crucible:0.1` or `ghcr.io/elm-os/crucible:latest`: a bare tag such as `0.1` names no Crucible image. Or build the image yourself ([quickstart](quickstart.md#building-the-image-from-source)) |
 
 ## The configuration is refused
 

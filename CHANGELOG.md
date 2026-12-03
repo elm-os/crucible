@@ -4,9 +4,40 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 
 ## [Unreleased]
 
-- The server uses curve25519-dalek 5.1.0, which fixes RUSTSEC-2026-0620, a wrong result of scalar multiplication
-  in the library's AVX-512 backend. Crucible's builds never enabled that backend, so 0.1.3 was not affected. The
-  server also moves to pin-project-lite 0.2.19, since crates.io yanked versions 0.2.14 to 0.2.18.
+## [0.1.4] - 2026-12-03
+
+Exports of any size complete and long reads stay within ClickHouse's request limits, the trace page shows the
+trace's own totals and fields, charts are drawn at their real size, an API key without the scope a request needs is
+told which one and how to get it, and the web UI has a new sign-in page and plainer error messages.
+
+### Exports and long reads
+
+- Exports of 129 spans or more complete, over REST and MCP, in both formats. In 0.1.3 their payload lookups named a
+  whole page of spans in one request, which ClickHouse refused under its default `http_max_fields` of 1,000, so they
+  stayed `queued` and failed with `attempts_exhausted` after about 2.4 hours.
+- Every statement Crucible sends stays within ClickHouse's default `http_max_fields`: a read above 950 fields is
+  refused before it is sent with `query_too_broad`, and lists longer than 512 values are read 512 at a time.
+- The span list, the filtered trace list and search return their rows while deletions wait to be applied, and an
+  MCP read returns its rows for more than 128 servers of one capture source: each value list of a statement is one
+  ClickHouse parameter, so no request passes the default `http_max_fields` of 1,000. In 0.1.3 ClickHouse refused
+  these reads with long filters (a span list at its filter caps from 9 pending deletions) and with 129 servers.
+- An export of up to 10,000 `trace_ids` reads them 512 at a time. In 0.1.3 more than 512 ids failed the page read.
+- The trace list filter takes at most 256 values across its members; above that it answers 422
+  `validation_failed` with `too_many_values`.
+- ClickHouse's refusal of a request with too many fields (`Poco::Exception`, code 1000) is `query_too_broad` and is
+  not retried, so an export that meets it fails at once with that code, as exports already did on the other
+  guardrail refusals. In 0.1.3 it was `internal_error`.
+- `get_export`, over REST and MCP, reports `attempts`, `waited_secs` while the export is queued or running, and
+  `last_error`: what went wrong in the latest failed attempt, or why a failed export ended, and what to do.
+- An `in` condition of a metrics filter holds 1 to 512 distinct values. `POST .../metrics/query`, which runs each
+  dashboard widget, answers a longer list with 422 `validation_failed` and `too_many_values`, whose message says to
+  split the values into several `in` conditions joined by `or`, and an empty list with 422 `validation_failed` and
+  `invalid_value`; saving a dashboard widget whose query holds such a list is refused the same way. In 0.1.3 these
+  queries answered 500 `internal_error` (ClickHouse refused a list above 512 values under its default
+  `http_max_fields`), and dashboards saved such widgets.
+
+### API keys and ingest
+
 - A REST request whose API key lacks the scope that the route needs gets 403 `forbidden` with a message that names
   the missing scope, lists the scopes the key has, and gives the `crucible admin create-key --scopes` command and the
   `"scopes"` field of the API keys endpoint that make a key with it; a key on a route that no key may use is told to
@@ -27,25 +58,102 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 - A request on the gRPC ingest listener that is not gRPC, such as an export from an SDK whose OTLP protocol is
   `http/protobuf`, gets 415 with a message that names `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc` (or
   `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`) as the setting that sends gRPC. In 0.1.3 it named only the HTTP ingest listener.
-- The span list, the filtered trace list and search return their rows while deletions wait to be applied, and an
-  MCP read returns its rows for more than 128 servers of one capture source: each value list of a statement is one
-  ClickHouse parameter, so no request passes the default `http_max_fields` of 1,000. In 0.1.3 ClickHouse refused
-  these reads with long filters (a span list at its filter caps from 9 pending deletions) and with 129 servers.
-- With `clickhouse.cluster` set, a start refuses tables created for a single server on any replica that answers,
-  before any statement runs on the cluster, and names the replica, its tables and the fix. In 0.1.3 the check read
-  only the replica that `clickhouse.url` names, and the `ON CLUSTER` statements left another replica's
-  single-server tables as they were.
-- When the migrations ledger in Postgres records the step that creates Crucible's ClickHouse service users and
-  ClickHouse holds none of them, as with a new cluster given a single-server deployment's Postgres, `crucible
-  migrate` exits with 1 and a start stays not ready, both saying so and naming the fix: a Postgres database of its
-  own for the new ClickHouse, or an empty ledger. `crucible migrate` blamed the master key in 0.1.3, or reported the
-  migrations applied when no step had changed; a wrong master key keeps its own message.
-- On a cluster with a replica down, each read of every replica (the existence probe, the checks of a deletion and of
-  a partition drop, and the check before each migration step) tries the stopped replica once instead of three times,
-  so it waits for one connection attempt instead of three.
-- The docs at a release's tag install that release: the release pull request writes the new version into every
-  install command in the README, the docs and the SDK READMEs, and the SDK release workflow fails while one names
-  another version. At the tags v0.1.1 to v0.1.3 the install commands name the previous release.
+
+### Trace page and trace API
+
+- The trace page's header shows the same cost, tokens, duration and error count as the trace list: an agent span
+  that reports its run's total usage is no longer added on top of its model calls, and a large trace's header covers
+  the whole trace. In 0.1.3 the header added up the spans it had loaded.
+- The trace page is titled with the trace name when one is set, as the trace list names the trace, with the root
+  span's name below it, and its header shows the trace's user and session, each linked to its page, its environment
+  and its release. In 0.1.3 the page showed only the root span's name.
+- `GET /api/v1/projects/{project_id}/traces/{trace_id}` returns `summary`: the trace name, the head span's name,
+  status, level, environment and release, the trace's start, duration, span and error counts, user and session, and
+  its cost and token totals counted the way the trace list counts them, so a parent span that repeats its children's
+  usage is counted once. It covers the whole trace, also when the response is paged, and is null when the response
+  holds no span.
+- The spans of a trace, the children of a span and search hits carry `input_truncated` and `output_truncated`:
+  whether the span's input or output was cut at the size limit, null for a span that has not reached ClickHouse.
+- A trace list row's `error_count` counts a span with an error status and an explicit level other than `error` as
+  soon as the span is received. In 0.1.3 such a span counted only once ClickHouse stored it.
+- The span panel's Attributes and Events tabs say "No attributes were recorded.", "No events were recorded.",
+  "This span's attributes aren't stored." and "This span's events aren't stored.", in place of "was recorded" and
+  "isn't stored".
+- The span panel's Input and Output tabs say "The input was cut at the size limit, so it shows as text." only for a
+  field the span reports as cut, and label other text "Text". In 0.1.3 every text value carried a notice that it
+  might be JSON cut at the size limit.
+- The trace page's timeline fits its card beside the span panel: its columns follow the timeline's own width instead
+  of the window's. In 0.1.3 the Duration column was cut off in a window 1024 px wide.
+- The trace timeline gives span names three fifths of its width from 640 px up, so a name such as
+  `tools/call create_pull_request` shows in full at 1440 px; a name that is still cut, in the timeline or on an agent
+  graph node, shows in full on hover.
+- On the trace page, Add tag sits level with the New tag input, and the score form's fields line up at the top, with
+  Add score level with their inputs and the comment box one line tall until it is resized.
+
+### Charts
+
+- The web UI's charts are drawn at the size they are shown, so axis labels stay at the label size on a wide chart
+  and on a phone. A day or a week is drawn in hours and a month in days; bars have rounded ends, are at most 24 px
+  wide, and are added together into whole clock intervals (15 minutes, 30 minutes, an hour) when they would be too
+  thin; an empty bucket of a count is zero; and lines break where there is no data instead of drawing across it.
+- Hovering or focusing a chart shows each series' value for that bucket in a tooltip beside the pointer, and the arrow
+  keys, Home and End step through the buckets; the slider under each chart is gone. The duration axis reads in round
+  units ("20 s", "1 min").
+- An MCP tool's latency percentiles are drawn as one range per bucket, from p50 to p99 with p90 marked, which stays
+  readable when a bucket holds a few calls.
+- An MCP tool's series, on its MCP > Tools page and from `get_mcp_tool`, uses at most 200 buckets, so a day comes in
+  quarter hours where 0.1.3 drew 288 five-minute buckets; a week stays in hours.
+
+### Sign-in and web UI
+
+- The sign-in, setup, invitation and reset pages have a new layout: two rounded panels fill the window, the form on
+  the left, with icons in the email and password fields, and on wide screens a picture of Crucible on the right. On
+  the sign-in page, sign-in providers follow the password form under "Or continue with", and a line says how a new
+  person gets an invitation. Crucible shows the brand mark it shares with rightmodeler beside its name on these pages
+  and in the sidebar, and uses it as the browser tab icon.
+- Password and secret fields show and hide with an eye icon inside the field, level with the input, on the sign-in,
+  setup, invitation and reset pages, in the Connect dialog and in the sign-in provider forms. The toggle keeps its
+  name, such as "Show password", and reports its state with `aria-pressed`. In 0.1.3 the word "Show" ran past the
+  field's edge.
+- The web UI shows a request's code only beside an unexpected failure (a server fault, an unknown error, or an
+  answer that is not from Crucible), as "If this keeps happening, give your administrator this code" with a Copy
+  code button; a wrong password, a field to correct, a conflict, a missing permission or a rate limit shows none.
+  In 0.1.3 every error printed a bare "Reference" id.
+- An account menu holds who is signed in and Sign out, in place of the name and the Sign out button, so on a phone the
+  header takes two rows: the menu, the project and the account menu, then the time range and Feedback.
+- Dialogs keep their title and their actions in view: when a dialog is taller than the window, the fields between
+  them scroll. In 0.1.3 Cancel and Create rule of New alert rule sat below the dialog's edge at 1440 by 900. On a
+  phone, New alert rule and New dashboard keep a margin at both sides.
+- The Traces list pages: Load more traces reads the next traces, as the Spans, Sessions and Users lists do. 0.1.3
+  showed the newest 50 only.
+- The SQL page's schema browser keeps column names on one line, shows an enum column as `Enum8` with its values on
+  the line below, and gives the unit of the cost, duration and token columns. Result headers show the short type,
+  with the full type on hover.
+
+### Home
+
+- The Set up card on Home marks each step from the project's state: Create an API key is done once the project has
+  an active key, Send your first trace once spans arrive, Instrument an MCP server once MCP operations arrive on
+  either side, and Invite your team once the organization has a second member. A step the viewer's role can't do,
+  or that a server without a control plane doesn't offer, says who or what does it instead. In 0.1.3 every step
+  stayed "To do".
+- Each step to do on the Home Set up card links to where it is done: the project's API keys page, the Members page,
+  and the guides to sending traces and to instrumenting an MCP server.
+- The Home Set up card comes first on a project that has received no data, and it is hidden once every step is done
+  or is one the viewer can't do.
+- On Home, the sparklines of the five headline tiles sit level at the bottom of the tiles, also when a caption takes
+  two lines.
+
+### SDKs
+
+- The TypeScript SDK emits one process warning (code `CRUCIBLE_EXPORT`) when an export first fails, naming the traces
+  URL, the HTTP status and Crucible's message, for example the 401 for a key the server does not accept, or the
+  connection error; later failures count in `stats().failed` without another warning.
+- The Go SDK logs one line through the standard `log` package when an export first fails, with the traces URL, the
+  HTTP status and Crucible's message, or the connection error; later failures count in `CurrentStats().ExportFailed`.
+- The Rust SDK logs one `tracing` warning when an export first fails, with the traces URL and the exporter's error,
+  which names the HTTP status; later failures count in `stats().failed`. In 0.1.3 the Go and Rust SDKs said nothing
+  when exports on the background interval failed.
 - The TypeScript SDK's MCP wrapper records the tools that a `tools/list` result names (each tool's name and input and
   output schemas, as `crucible.mcp.tools`), so for servers on the TypeScript SDK MCP > Tools shows each tool's schema
   hash and the Unused tab lists the listed tools that nobody called. In 0.1.3 the tab stayed empty for them.
@@ -64,112 +172,96 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   "Error executing tool <name>".
 - The Python SDK cuts the error messages of MCP spans at 2 KiB on a character boundary, as the TypeScript, Go and
   Rust SDKs and the proxy do. 0.1.3 cut them at 8,192 characters.
-- The TypeScript SDK emits one process warning (code `CRUCIBLE_EXPORT`) when an export first fails, naming the traces
-  URL, the HTTP status and Crucible's message, for example the 401 for a key the server does not accept, or the
-  connection error; later failures count in `stats().failed` without another warning.
-- The Go SDK logs one line through the standard `log` package when an export first fails, with the traces URL, the
-  HTTP status and Crucible's message, or the connection error; later failures count in `CurrentStats().ExportFailed`.
-- The Rust SDK logs one `tracing` warning when an export first fails, with the traces URL and the exporter's error,
-  which names the HTTP status; later failures count in `stats().failed`. In 0.1.3 the Go and Rust SDKs said nothing
-  when exports on the background interval failed.
 - The Rust SDK's manifest declares `rust-version = "1.95"`, the minimum its README names, so cargo older than 1.95
   refuses the crate up front and names the version it needs. In 0.1.3 the build failed partway, with "use of
   unstable library feature `atomic_try_update`".
-- The Set up card on Home marks each step from the project's state: Create an API key is done once the project has
-  an active key, Send your first trace once spans arrive, Instrument an MCP server once MCP operations arrive on
-  either side, and Invite your team once the organization has a second member. A step the viewer's role can't do,
-  or that a server without a control plane doesn't offer, says who or what does it instead. In 0.1.3 every step
-  stayed "To do".
-- Each step to do on the Home Set up card links to where it is done: the project's API keys page, the Members page,
-  and the guides to sending traces and to instrumenting an MCP server.
-- The Home Set up card comes first on a project that has received no data, and it is hidden once every step is done
-  or is one the viewer can't do.
-- The web UI's charts are drawn at the size they are shown, so axis labels stay at the label size on a wide chart
-  and on a phone. A day or a week is drawn in hours and a month in days; bars have rounded ends, are at most 24 px
-  wide, and are added together into whole clock intervals (15 minutes, 30 minutes, an hour) when they would be too
-  thin; an empty bucket of a count is zero; and lines break where there is no data instead of drawing across it.
-- Hovering or focusing a chart shows each series' value for that bucket in a tooltip beside the pointer, and the arrow
-  keys, Home and End step through the buckets; the slider under each chart is gone. The duration axis reads in round
-  units ("20 s", "1 min").
-- An MCP tool's latency percentiles are drawn as one range per bucket, from p50 to p99 with p90 marked, which stays
-  readable when a bucket holds a few calls.
-- MCP time series use at most 200 buckets: a day in quarter hours and a week in hours. A day was 288 five-minute
-  buckets.
-- Password and secret fields show and hide with an eye icon inside the field, level with the input, on the sign-in,
-  setup, invitation and reset pages, in the Connect dialog and in the sign-in provider forms. The toggle keeps its
-  name, such as "Show password", and reports its state with `aria-pressed`. In 0.1.3 the word "Show" ran past the
-  field's edge.
-- On the trace page, Add tag sits level with the New tag input, and the score form's fields line up at the top, with
-  Add score level with their inputs and the comment box one line tall until it is resized.
-- On Home, the sparklines of the five headline tiles sit level at the bottom of the tiles, also when a caption takes
-  two lines.
-- The trace timeline gives span names three fifths of its width from 640 px up, so a name such as
-  `tools/call create_pull_request` shows in full at 1440 px; a name that is still cut, in the timeline or on an agent
-  graph node, shows in full on hover.
-- Dialogs keep their title and their actions in view: when a dialog is taller than the window, the fields between
-  them scroll. In 0.1.3 Cancel and Create rule of New alert rule sat below the dialog's edge at 1440 by 900. On a
-  phone, New alert rule and New dashboard keep a margin at both sides.
-- The Traces list pages: Load more traces reads the next traces, as the Spans, Sessions and Users lists do. 0.1.3
-  showed the newest 50 only.
-- An account menu holds who is signed in and Sign out, in place of the name and the Sign out button, so on a phone the
-  header takes two rows: the menu, the project and the account menu, then the time range and Feedback.
-- The SQL page's schema browser keeps column names on one line, shows an enum column as `Enum8` with its values on
-  the line below, and gives the unit of the cost, duration and token columns. Result headers show the short type,
-  with the full type on hover.
-- The web UI shows a request's code only beside an unexpected failure (a server fault, an unknown error, or an
-  answer that is not from Crucible), as "If this keeps happening, give your administrator this code" with a Copy
-  code button; a wrong password, a field to correct, a conflict, a missing permission or a rate limit shows none.
-  In 0.1.3 every error printed a bare "Reference" id.
-- The sign-in, setup, invitation and reset pages have a new layout: two rounded panels fill the window, the form on
-  the left, with icons in the email and password fields, and on wide screens a picture of Crucible on the right. On
-  the sign-in page, sign-in providers follow the password form under "Or continue with", and a line says how a new
-  person gets an invitation. Crucible shows the brand mark it shares with rightmodeler beside its name on these pages
-  and in the sidebar, and uses it as the browser tab icon.
-- Exports of 129 spans or more complete, over REST and MCP, in both formats. In 0.1.3 their payload lookups named a
-  whole page of spans in one request, which ClickHouse refused under its default `http_max_fields` of 1,000, so they
-  stayed `queued` and failed with `attempts_exhausted` after about 2.4 hours.
-- Every statement Crucible sends stays within ClickHouse's default `http_max_fields`: a read above 950 fields is
-  refused before it is sent with `query_too_broad`, and lists longer than 512 values are read 512 at a time.
-- An export of up to 10,000 `trace_ids` reads them 512 at a time. In 0.1.3 more than 512 ids failed the page read.
-- The trace list filter takes at most 256 values across its members; above that it answers 422
-  `validation_failed` with `too_many_values`.
-- ClickHouse's refusal of a request with too many fields (`Poco::Exception`, code 1000) is `query_too_broad` and is
-  not retried: an export that meets it, or another guardrail refusal, fails at once with its error code.
-- `get_export`, over REST and MCP, reports `attempts`, `waited_secs` while the export is queued or running, and
-  `last_error`: what went wrong in the latest failed attempt, or why a failed export ended, and what to do.
+
+### Clustered ClickHouse
+
+- With `clickhouse.cluster` set, a start refuses tables created for a single server on any replica that answers,
+  before any statement runs on the cluster, and names the replica, its tables and the fix. In 0.1.3 the check read
+  only the replica that `clickhouse.url` names, and the `ON CLUSTER` statements left another replica's
+  single-server tables as they were.
+- When the migrations ledger in Postgres records the step that creates Crucible's ClickHouse service users and
+  ClickHouse holds none of them, as with a new cluster given a single-server deployment's Postgres, `crucible
+  migrate` exits with 1 and a start stays not ready, both saying so and naming the fix: a Postgres database of its
+  own for the new ClickHouse, or an empty ledger. `crucible migrate` blamed the master key in 0.1.3, or reported the
+  migrations applied when no step had changed; a wrong master key keeps its own message.
+- On a cluster with a replica down, each read of every replica (the existence probe, the checks of a deletion and of
+  a partition drop, and the check before each migration step) tries the stopped replica once instead of three times,
+  so it waits for one connection attempt instead of three.
+
+### Logs
+
 - Failed attempts of exports, alert evaluations and notification deliveries are logged at warn with their reason.
   In 0.1.3 they were logged at debug, which the server never showed.
 - `RUST_LOG` filters the server's log, for example `RUST_LOG=info,crucible_jobs=debug`; unset, the log holds info
   and above. The Compose files pass it from the environment or `.env`.
-- `GET /api/v1/projects/{project_id}/traces/{trace_id}` returns `summary`: the trace name, the head span's name,
-  status, level, environment and release, the trace's start, duration, span and error counts, user and session, and
-  its cost and token totals counted the way the trace list counts them, so a parent span that repeats its children's
-  usage is counted once. It covers the whole trace, also when the response is paged, and is null when the response
-  holds no span.
-- The spans of a trace, the children of a span and search hits carry `input_truncated` and `output_truncated`:
-  whether the span's input or output was cut at the size limit, null for a span that has not reached ClickHouse.
-- A trace list row's `error_count` counts a span with an error status and an explicit level other than `error` as
-  soon as the span is received. In 0.1.3 such a span counted only once ClickHouse stored it.
-- The trace page's header shows the same cost, tokens, duration and error count as the trace list: an agent span
-  that reports its run's total usage is no longer added on top of its model calls, and a large trace's header covers
-  the whole trace. In 0.1.3 the header added up the spans it had loaded.
-- The trace page is titled with the trace name when one is set, as the trace list names the trace, with the root
-  span's name below it, and its header shows the trace's user and session, each linked to its page, its environment
-  and its release. In 0.1.3 the page showed only the root span's name.
-- The span panel's Attributes and Events tabs say "No attributes were recorded.", "No events were recorded.",
-  "This span's attributes aren't stored." and "This span's events aren't stored.", in place of "was recorded" and
-  "isn't stored".
-- The span panel's Input and Output tabs say "The input was cut at the size limit, so it shows as text." only for a
-  field the span reports as cut, and label other text "Text". In 0.1.3 every text value carried a notice that it
-  might be JSON cut at the size limit.
-- The trace page's timeline fits its card beside the span panel: its columns follow the timeline's own width instead
-  of the window's. In 0.1.3 the Duration column was cut off in a window 1024 px wide.
-- An `in` condition of a metrics filter holds 1 to 512 distinct values. `POST .../metrics/query`, which runs each
-  dashboard widget, answers a longer list with 422 `validation_failed` and `too_many_values`, whose message says to
-  split the values into several `in` conditions joined by `or`, and an empty list with 422 `validation_failed` and
-  `invalid_value`; saving a dashboard widget whose query holds such a list is refused the same way. In 0.1.3 these
-  queries answered 500 `internal_error` (ClickHouse refused a list above 512 values under its default
-  `http_max_fields`), and dashboards saved such widgets.
+
+### Releases
+
+- The docs at a release's tag install that release: the release pull request writes the new version into every
+  install command in the README, the docs and the SDK READMEs, and the SDK release workflow fails while one names
+  another version. At the tags v0.1.1 to v0.1.3 the install commands name the previous release.
+
+### Dependencies
+
+- The server uses curve25519-dalek 5.1.0, which fixes RUSTSEC-2026-0620, a wrong result of scalar multiplication
+  in the library's AVX-512 backend. Crucible's builds never enabled that backend, so 0.1.3 was not affected. The
+  server also moves to pin-project-lite 0.2.19, since crates.io yanked versions 0.2.14 to 0.2.18.
+
+### Upgrading
+
+- 0.1.4 adds one Postgres migration, V12, which adds the column `last_error` to the export jobs table without
+  rewriting any row. It adds no ClickHouse migration step and needs no new setting or grant. The first start with
+  `--migrate`, as the Compose files start Crucible, applies it, and so does `crucible migrate`. With a backup taken, a
+  deployment upgrades with the new image and a restart, as
+  [operations](https://github.com/elm-os/crucible/blob/v0.1.4/docs/self-hosting/operations.md#upgrades) describes.
+- Take a backup before the first 0.1.4 start, a trial start included, as
+  [operations](https://github.com/elm-os/crucible/blob/v0.1.4/docs/self-hosting/operations.md#backups) describes: with
+  Postgres, going back to 0.1.3 means restoring it. Once V12 is applied, 0.1.3 started with `--migrate` stays not
+  ready and its `crucible migrate` exits with 1, both naming the migration it does not know. A 0.1.4 start that stays
+  not ready has already applied V12 if Postgres answered it. Without Postgres there is no migration, and going back is
+  the 0.1.3 image and a restart.
+- The Compose files run `ghcr.io/elm-os/crucible:latest` unless `CRUCIBLE_IMAGE` names another image, so a deployment
+  that leaves it unset moves to 0.1.4 at its next `docker compose pull`. Take the backup first, or set
+  `CRUCIBLE_IMAGE` to a version to choose when to upgrade.
+- With several servers, apply V12 first, with 0.1.4's `crucible migrate` or by starting one server with `--migrate`,
+  and then replace each 0.1.3 server. A server started without `--migrate` waits for the ClickHouse steps but not for
+  V12: until V12 is applied, its export requests fail, its export job uses up the attempts of queued exports, and
+  deletion requests stop at their export step. A 0.1.3 server started with `--migrate` that restarts after V12 stays
+  not ready. On a cluster, run 0.1.4's `crucible migrate` first: it shows the refusal of a replica that holds
+  single-server tables before it applies anything.
+- `RUST_LOG`, which 0.1.3 ignored, now filters the server's log. Check that none is left in the server's environment,
+  such as a shell profile or a service definition, and keep `info` as the base level, for example
+  `RUST_LOG=info,crucible_jobs=debug`. `warn` hides the lines that report applied migrations and an open ingest, and
+  `error` also hides the first-run setup link, the reason a server is not ready and the lines that carry the codes the
+  web UI asks people to report.
+- Failed attempts of exports, alert evaluations and notification deliveries are logged at warn, so an alert on warn
+  lines of the server's log also sees attempts that a retry later completes.
+- Responses carry new fields: `summary` on a trace, `input_truncated` and `output_truncated` on spans, and `attempts`,
+  `waited_secs` and `last_error` on an export. A client generated from the 0.1.4 OpenAPI document expects them, so
+  upgrade the servers before such clients.
+- A trace list filter of more than 256 values across its members answers 422 `validation_failed` with
+  `too_many_values`, and a read that ClickHouse would refuse for its size answers 422 `query_too_broad`, not 500, and
+  is not retried. A script that sends such a filter has to split it. A dashboard widget whose filter holds more than
+  512 values in one `in` condition answers 422 when it runs, and its dashboard can't be saved until the list is split
+  into several `in` conditions joined by `or`; in 0.1.3 such a widget worked only where ClickHouse's `http_max_fields`
+  had been raised.
+- With 0.1.4 an export no longer needs the 0.1.3 workaround that raised ClickHouse's `http_max_fields`. Keep the
+  setting while you might go back to 0.1.3, and never set it below 1,000.
+- An export that 0.1.3 ended as failed with `attempts_exhausted` stays failed; create it again.
+- An MCP tool's series has at most 200 buckets, so a day comes in 15-minute buckets where 0.1.3 used five minutes: a
+  script that reads the series takes the bucket size from `granularity`.
+- The TypeScript and Python SDKs of 0.1.4 count MCP calls that the MCP SDK refuses, an unknown tool or arguments that
+  fail the tool's input schema, as caller faults, which tool error rates leave out unless caller faults are included.
+  A server's error rate can drop once its SDK is upgraded, so review the thresholds of MCP error-rate alert rules. The
+  Rust SDK needs Rust 1.95 or newer. SDKs of earlier releases keep working with 0.1.4.
+- A known API key without the scope a request needs gets 403 instead of 401 on `/mcp` and the compat media endpoint
+  (problem code `key_scope_missing`) and on OTLP ingest (a `google.rpc.Status` of code 7, `PERMISSION_DENIED` over
+  gRPC), and `crucible_ingest_requests_total` counts it under the new outcome `forbidden` instead of
+  `unauthenticated`. A script or alert that reads a 401 or that outcome as a missing scope needs the new ones.
+  Unknown, revoked and expired keys keep the 401.
 
 ## [0.1.3] - 2026-11-26
 
