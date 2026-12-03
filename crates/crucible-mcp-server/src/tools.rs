@@ -155,9 +155,10 @@ fn definition<T: Tool>() -> rmcp::model::Tool {
         )
 }
 
-/// Removes, at every depth, the formats schemars gives unsigned integers (`uint8` to `uint64`, and `uint`): standard
-/// JSON Schema validators do not know them, and some warn about each one they meet. Such an integer keeps
-/// `"type": "integer"` and `"minimum": 0`; an argument or field named `format` is an object and stays.
+/// Removes, at every depth, the formats schemars gives unsigned integers, which all start with `uint` (`uint8` to
+/// `uint128`, and `uint` for `usize`): standard JSON Schema validators do not know them, and some warn about each one
+/// they meet. Such an integer keeps `"type": "integer"` and `"minimum": 0`; an argument or field named `format` is an
+/// object and stays.
 fn drop_unsigned_formats(schema: &mut JsonObject) {
     let unsigned = schema
         .get("format")
