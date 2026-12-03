@@ -10,9 +10,10 @@ the session-based revisions and the stateless 2026-07-28 revision.
 Every request carries a project's secret key, with the `read` scope, as `Authorization: Bearer <secret key>`. The
 key decides the project; no tool takes a project argument.
 
-A key made in **Settings**, **API keys** has the scopes `ingest`, `read` and `write`, so it can also send traces and
-write tags, flags, scores and corrections. A key that can read and nothing else comes from the command line: from
-the folder that holds the Compose file, this prints the new key's `project_id`, `public_key` and `secret_key`:
+Give an agent a key that can read and nothing else: in **Settings**, **API keys**, choose **Create key** and leave
+only **Read** checked under **Scopes**. A key with the default scopes, `ingest`, `read` and `write`, can also send
+traces and write tags, flags, scores and corrections. From the command line, in the folder that holds the Compose
+file, this prints the new key's `project_id`, `public_key` and `secret_key`:
 
 ```sh
 docker compose exec crucible crucible admin create-key --project default --scopes read --note "coding agent"
@@ -117,11 +118,11 @@ session the server does not hold, such as one from before it restarted; the clie
 |---|---|
 | `get_data_bounds` | Where the project's data begins and ends: the first and last minute with spans and with MCP operations, the retention horizon, the widest window the list tools accept, and the server's time. Agents call it first to choose a window |
 | `list_traces` | Traces whose head span started in `[from, to)`, newest first, with name, status, duration, span and error counts, cost, tokens, user, session, environment, release and tags. `filter` narrows them as the REST trace list's filter parameters do. Up to 50 per call |
-| `list_spans` | Spans that started in `[from, to)` across traces, newest first, with trace and span ids, name, observation type, status, level, duration, model, environment, user, session, cost and tokens. `filter` takes the REST span list's filter parameters. Up to 50 per call |
+| `list_spans` | Spans that started in `[from, to)` across traces, newest first, with trace and span ids, name, observation type, status, level, duration, model, environment, user, session, cost and tokens, plus the first 1,024 bytes of the status message, the requested model, where the cost came from (`cost_source`) and the service and its version. `filter` takes the REST span list's filter parameters. Up to 50 per call |
 | `list_sessions` | Sessions whose spans fall on the window's UTC days, last seen first, with trace, span and error counts, cost, tokens and up to 8 user ids. Up to 50 per call |
 | `list_users` | Users whose spans fall on the window's UTC days, last seen first, with trace, session, span and error counts, cost and tokens. Up to 50 per call |
 | `list_user_sessions` | The sessions one user's traces in the window name, latest trace first, with the first and last trace start and the user's trace count. Up to 50 per call |
-| `get_trace` | One trace's spans in start order, with parent links, timing, status, model, tokens, cost and the first 1,024 bytes of each input and output. Up to 200 spans per call; traces above 5,000 spans come back paged: the root spans and their direct children |
+| `get_trace` | One trace's spans in start order, with parent links, timing, status, model, tokens, cost and the first 1,024 bytes of each input and output, plus the first 1,024 bytes of the status message, the requested model, `cost_source` and the service and its version. Up to 200 spans per call; traces above 5,000 spans come back paged: the root spans and their direct children |
 | `get_span_children` | The direct children of one span, for walking a paged trace. Up to 200 per call |
 | `get_span_payload` | One payload field of one span (input, output, system instructions, attributes, resource attributes, events, links, tool definitions or tool calls), up to 32 KiB of text per call, continued with `offset` |
 | `search_spans` | Spans whose input or output contain words, or whose metadata holds `key=value` entries, newest first, with highlighted fragments. Up to 20 hits per call |
