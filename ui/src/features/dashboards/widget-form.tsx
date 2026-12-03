@@ -250,7 +250,7 @@ export function WidgetForm({
           action={<Button onClick={() => schemaQuery.refetch()}>Retry the measures</Button>}
         />
       ) : (
-        <fieldset className="flex flex-col gap-4">
+        <fieldset className="flex min-w-0 flex-col gap-4">
           <legend className="mb-2 text-label font-medium text-ink-soft">Query</legend>
           {sources.length > 1 ? (
             <Field>

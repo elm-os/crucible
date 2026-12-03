@@ -234,9 +234,11 @@ export function WidgetFilters({
                       onClick={() =>
                         update(filterOf(withoutValue(conditions, c.field, c.negated, v)))
                       }
-                      className="max-w-full truncate text-data"
+                      className="max-w-full text-data"
                     >
-                      {text}
+                      <span className="truncate" title={text}>
+                        {text}
+                      </span>
                       <span aria-hidden="true"> ×</span>
                     </Button>
                   </li>
