@@ -25,6 +25,17 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   span's `service_name` and `service_version`, empty until the store serves the head span.
 - The API reference says the MCP latency percentiles (`p50_us`, `p90_us`, `p99_us`) are estimates within 3.125% of
   the true value, so one can exceed the slowest call, and that exact values are in the SQL workspace.
+- `compare_mcp_deploys` refuses a deploy that the server did not run in the window when that side has no calls:
+  the answer is `validation_failed` with an error of code `unknown` at `baseline_deploy` or `candidate_deploy`
+  whose message lists the server's deploys in the window, newest first and at most 10, and a server with no deploys
+  in the window gets the error at `server`. In 0.1.4 such a deploy read as one with 0 calls and null latency. The
+  REST compare endpoint still answers 0 calls for it.
+- The input and output schemas of the MCP server's tools leave out the `uint32` and `uint64` formats, which standard
+  JSON Schema validators do not know, so clients such as the official TypeScript MCP SDK logged a warning for each.
+  Unsigned integers keep `"type": "integer"` and `"minimum": 0`.
+- The descriptions of `list_mcp_servers`, `list_mcp_tools`, `get_mcp_tool` and `compare_mcp_deploys` say that
+  their latency percentiles are estimates within 3.125% of the true value, and the latency in their output schemas
+  adds that one can exceed the slowest call and that exact values are in the SQL workspace.
 
 ## [0.1.4] - 2026-12-03
 

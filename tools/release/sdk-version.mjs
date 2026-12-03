@@ -14,7 +14,8 @@
 //
 // An install reference is a place in README.md, sdk/*/README.md or docs/**/*.md that names a release: a download from
 // its GitHub release, an SDK package's file name, a raw file at its tag, its image, the Rust git tag, the Go module
-// version or tag, or the words "release of Crucible X.Y.Z" or "version of Crucible X.Y.Z". `keep` lists the references
+// version or tag, the npm package at a version (`@elm-os/crucible@X.Y.Z`), or the words "release of Crucible X.Y.Z"
+// or "version of Crucible X.Y.Z". `keep` lists the references
 // that name another version on purpose. docs/releasing.md and CHANGELOG.md are never changed.
 //
 // Tests: node --test tools/release/sdk-version.test.mjs
@@ -62,6 +63,7 @@ const references = [
   { pattern: String.raw`github\.com/elm-os/crucible/releases/download/v(${semver})/` },
   { pattern: String.raw`raw\.githubusercontent\.com/elm-os/crucible/v(${semver})/` },
   { pattern: String.raw`\belm-os-crucible-(${semver})\.tgz` },
+  { pattern: String.raw`@elm-os/crucible@(${semver})` },
   { pattern: String.raw`\bcrucible_sdk-(${pep440})-[\w.-]+\.whl`, python: true },
   { pattern: String.raw`\bcrucible_sdk-(${pep440})\.tar\.gz`, python: true },
   { pattern: String.raw`\bcrucible-sdk-(${semver})\.crate` },

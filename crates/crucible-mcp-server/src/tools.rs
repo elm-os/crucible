@@ -140,8 +140,12 @@ fn definition<T: Tool>() -> rmcp::model::Tool {
     // Every argument type is a struct, whose schema is an object; the empty object stands in for none.
     let input = schema_for_input::<T::Args>()
         .unwrap_or_else(|_| rmcp::handler::server::common::schema_for_empty_input());
+    let mut input = JsonObject::clone(&input);
+    drop_unsigned_formats(&mut input);
+    let mut output = JsonObject::clone(&schema_for_output::<T::Output>());
+    drop_unsigned_formats(&mut output);
     rmcp::model::Tool::new(T::NAME, T::DESCRIPTION, input)
-        .with_raw_output_schema(schema_for_output::<T::Output>())
+        .with_raw_output_schema(output.into())
         .with_annotations(
             ToolAnnotations::new()
                 .read_only(T::READ_ONLY)
@@ -149,6 +153,28 @@ fn definition<T: Tool>() -> rmcp::model::Tool {
                 .idempotent(T::READ_ONLY)
                 .open_world(false),
         )
+}
+
+/// Removes, at every depth, the formats schemars gives unsigned integers, which all start with `uint` (`uint8` to
+/// `uint128`, and `uint` for `usize`): standard JSON Schema validators do not know them, and some warn about each one
+/// they meet. Such an integer keeps `"type": "integer"` and `"minimum": 0`; an argument or field named `format` is an
+/// object and stays.
+fn drop_unsigned_formats(schema: &mut JsonObject) {
+    let unsigned = schema
+        .get("format")
+        .and_then(Value::as_str)
+        .is_some_and(|format| format.starts_with("uint"));
+    if unsigned {
+        schema.remove("format");
+    }
+    let mut values: Vec<&mut Value> = schema.values_mut().collect();
+    while let Some(value) = values.pop() {
+        match value {
+            Value::Object(object) => drop_unsigned_formats(object),
+            Value::Array(items) => values.extend(items.iter_mut()),
+            _ => {}
+        }
+    }
 }
 
 fn call<'a, T: Tool>(
@@ -278,7 +304,25 @@ pub(crate) fn check_window(window: TimeWindow, max_window_days: u32) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::json;
+
     use super::*;
+
+    /// Every value of a `format` keyword in the schema.
+    fn formats_in(schema: &Value, found: &mut BTreeSet<String>) {
+        match schema {
+            Value::Object(object) => {
+                if let Some(Value::String(format)) = object.get("format") {
+                    found.insert(format.clone());
+                }
+                object.values().for_each(|value| formats_in(value, found));
+            }
+            Value::Array(items) => items.iter().for_each(|value| formats_in(value, found)),
+            _ => {}
+        }
+    }
 
     #[test]
     fn the_registry_is_sorted_and_every_tool_has_object_schemas() {
@@ -287,12 +331,15 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(names, sorted);
+        let mut formats = BTreeSet::new();
         for entry in TOOLS {
             let tool = entry.definition();
             assert_eq!(tool.name, entry.name);
             assert_eq!(tool.input_schema["type"], "object", "{}", entry.name);
             let output = tool.output_schema.unwrap();
             assert_eq!(output["type"], "object", "{}", entry.name);
+            formats_in(&Value::Object((*tool.input_schema).clone()), &mut formats);
+            formats_in(&Value::Object((*output).clone()), &mut formats);
             let annotations = tool.annotations.unwrap();
             // Every tool reads; create_export alone starts work (an export job).
             assert_eq!(
@@ -302,5 +349,41 @@ mod tests {
             assert!(find(entry.name).is_some());
         }
         assert!(find("drop_project").is_none());
+        // Standard JSON Schema validators do not know the unsigned formats, and some warn on each one they meet.
+        let unsigned: Vec<&String> = formats.iter().filter(|f| f.starts_with("uint")).collect();
+        assert!(
+            unsigned.is_empty(),
+            "formats standard validators do not know: {unsigned:?}; every format: {formats:?}"
+        );
+        // An unsigned integer keeps its type and minimum; an argument named `format` is a property and stays.
+        let bounds = find("get_data_bounds")
+            .unwrap()
+            .definition()
+            .output_schema
+            .unwrap();
+        let days = &bounds["properties"]["max_window_days"];
+        assert_eq!(
+            (&days["type"], &days["minimum"]),
+            (&json!("integer"), &json!(0))
+        );
+        assert!(days.get("format").is_none(), "{days}");
+        let export = find("create_export").unwrap().definition();
+        assert!(export.input_schema["properties"]["format"].is_object());
+    }
+
+    #[test]
+    fn the_mcp_analytics_tools_say_their_percentiles_are_estimates() {
+        for name in [
+            "list_mcp_servers",
+            "list_mcp_tools",
+            "get_mcp_tool",
+            "compare_mcp_deploys",
+        ] {
+            let tool = find(name).unwrap().definition();
+            let description = tool.description.unwrap_or_default();
+            assert!(description.contains("3.125%"), "{name}: {description}");
+            let output = Value::Object((*tool.output_schema.unwrap()).clone());
+            assert!(output.to_string().contains("3.125%"), "{name}: {output}");
+        }
     }
 }

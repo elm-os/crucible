@@ -1,4 +1,4 @@
-// Tests for sdk-version.mjs. Run them with `node --test tools/release/`.
+// Tests for sdk-version.mjs. Run them with `node --test tools/release/sdk-version.test.mjs`.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -34,6 +34,8 @@ test("every kind of install reference is found with its version", () => {
       'pip install "crucible-sdk[mcp] @ https://github.com/elm-os/crucible/releases/download/v0.2.0-rc.1/crucible_sdk-0.2.0rc1-py3-none-any.whl"',
       ["0.2.0-rc.1", "python 0.2.0rc1"],
     ],
+    ["npm install @elm-os/crucible@0.1.3", ["0.1.3"]],
+    ["pnpm add @elm-os/crucible@0.2.0-rc.1", ["0.2.0-rc.1"]],
     ["the source distribution `crucible_sdk-0.1.3.tar.gz`", ["python 0.1.3"]],
     ["the crate `crucible-sdk-0.2.0-beta.2.crate`", ["0.2.0-beta.2"]],
     ["docker pull ghcr.io/elm-os/crucible:0.1.3", ["0.1.3"]],
@@ -65,6 +67,10 @@ test("versions of other projects, release lines and minimum versions are not ins
     "A version such as `v0.1.0` is tagged `0.1.0`, `0.1` and `latest`",
     "Verified with example-exporter 0.17.3 and example-instrumentation 0.1.81 (Python).",
     "npm install /path/to/elm-os-crucible-<version>.tgz",
+    'import { init } from "@elm-os/crucible";',
+    'import { instrument } from "@elm-os/crucible/mcp";',
+    "pnpm --filter @elm-os/crucible test",
+    "npm install @elm-os/crucible",
     "https://github.com/elm-os/crucible/releases/download/vX.Y.Z/elm-os-crucible-X.Y.Z.tgz",
   ];
   for (const line of lines) {
@@ -145,9 +151,16 @@ function docs(version, python) {
   };
 }
 
-// A guide that installs the TypeScript package of a release.
+// A guide that installs the TypeScript package of a release from npm, and from the release's tarball.
 function typescriptGuide(version) {
-  return `## Install\n\nnpm install https://github.com/elm-os/crucible/releases/download/v${version}/elm-os-crucible-${version}.tgz\n`;
+  return [
+    "## Install",
+    "",
+    `npm install @elm-os/crucible@${version}`,
+    "",
+    `npm install https://github.com/elm-os/crucible/releases/download/v${version}/elm-os-crucible-${version}.tgz`,
+    "",
+  ].join("\n");
 }
 
 // Files that keep the versions they name: a minimum version, the release steps' examples and the history of releases.
@@ -187,14 +200,21 @@ test("set moves the docs' install references to each new version and check accep
   assert.match(
     failed.stderr,
     new RegExp(
-      `^docs/guides/sdk-typescript\\.md:3: github\\.com/elm-os/crucible/releases/download/v0\\.0\\.9/ names 0\\.0\\.9, expected ${expected}$`,
+      `^docs/guides/sdk-typescript\\.md:3: @elm-os/crucible@0\\.0\\.9 names 0\\.0\\.9, expected ${expected}$`,
       "m",
     ),
   );
   assert.match(
     failed.stderr,
     new RegExp(
-      `^docs/guides/sdk-typescript\\.md:3: elm-os-crucible-0\\.0\\.9\\.tgz names 0\\.0\\.9, expected ${expected}$`,
+      `^docs/guides/sdk-typescript\\.md:5: github\\.com/elm-os/crucible/releases/download/v0\\.0\\.9/ names 0\\.0\\.9, expected ${expected}$`,
+      "m",
+    ),
+  );
+  assert.match(
+    failed.stderr,
+    new RegExp(
+      `^docs/guides/sdk-typescript\\.md:5: elm-os-crucible-0\\.0\\.9\\.tgz names 0\\.0\\.9, expected ${expected}$`,
       "m",
     ),
   );

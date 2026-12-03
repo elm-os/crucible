@@ -23,6 +23,8 @@ concurrency:
 
 env:
   QUINT_VERSION: "0.33.1"
+  # The Rust evaluator that Quint QUINT_VERSION runs (QUINT_EVALUATOR_VERSION in its dist/src/rust/binaryManager.js).
+  QUINT_EVALUATOR_VERSION: "v0.7.1"
   THREADS: "4"
 
 jobs:
@@ -42,6 +44,27 @@ jobs:
           java-version: 21
       - name: Install Quint
         run: npm install -g "@informalsystems/quint@${QUINT_VERSION}"
+      # Quint fetches its Rust evaluator from api.github.com without a token, and runs failed on the rate limit that
+      # shared runners exhaust. ~/.quint keeps the evaluator, and Apalache once `verify` downloads it, between runs;
+      # on a miss the evaluator is fetched with the run's token before any check needs it.
+      - name: Cache the evaluator and Apalache
+        id: quint-home
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.quint
+          key: quint-${{ runner.os }}-${{ env.QUINT_VERSION }}
+      - name: Fetch the Rust evaluator
+        if: steps.quint-home.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: quint_evaluator-x86_64-unknown-linux-gnu.tar.gz
+        run: |
+          dir="$HOME/.quint/rust-evaluator-$QUINT_EVALUATOR_VERSION"
+          mkdir -p "$dir"
+          gh release download "evaluator/$QUINT_EVALUATOR_VERSION" --repo quint-co/quint --pattern "$ASSET" \
+            --dir "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/$ASSET" -C "$dir"
+          chmod +x "$dir/quint_evaluator"
       - name: Typecheck
         run: sh specs/check.sh typecheck
       - name: Simulate the contract (no violation, every witness reached)
