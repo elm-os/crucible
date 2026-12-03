@@ -200,7 +200,7 @@ keys after 5 seconds.
 - **Every late purge is counted, and one that was given up shows.** `late_purges` counts the purges that deleted
   rows. A purge of late rows that ClickHouse refuses until it runs out of attempts leaves the completed request an
   `error` that names the table, the partition and the attempts; the sweep purges those rows again at its next pass,
-  and the error goes once a later purge of the request is verified.
+  and the error goes once a later purge of that table and partition is verified.
 - **A failed project deletion still finishes.** If a step of the purge ran out of attempts, the request is `failed`,
   says which step, and the sweep keeps checking the project. Once a pass checks every table, no table holds a row of
   it and the rows its deletes hid are removed from storage, at the mask cycle after the last of them, the sweep

@@ -128,9 +128,10 @@ pub(crate) enum Told {
 /// The request as `told` leaves it, by a step of its purge `action` at `now`; `None` when it does not change
 /// (contract 13.4). The purges that the purge sweep plans tell a request that has ended: each one that deleted rows
 /// counts one more late purge, at `now`; one given up leaves a completed request a note with the table, the
-/// partition, the attempts and why, which the next of them that is verified takes away. A purge that finds rows of
-/// its project again leaves a logged or applied request a note of where and when, in place of the one before; the
-/// executor takes it away when the request leaves `applied`.
+/// partition, the attempts and why, which a later purge of that table and partition takes away once it is verified,
+/// so the note stays while the partition can still hold the rows. A purge that finds rows of its project again
+/// leaves a logged or applied request a note of where and when, in place of the one before; the executor takes it
+/// away when the request leaves `applied`.
 pub(crate) fn told(
     request: &DeletionRequest,
     action: &LifecycleAction,
@@ -152,7 +153,17 @@ pub(crate) fn told(
                 progress.late_at = Some(now.micros());
                 next.places = progress.to_text();
             }
-            if matches!(told, Told::Dropped | Told::Verified) {
+            let there = format!(
+                "{GIVEN_UP}{} partition {},",
+                action.table.name(),
+                action.partition
+            );
+            if matches!(told, Told::Dropped | Told::Verified)
+                && request
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains(&there))
+            {
                 next.error = with_note(request.error.as_deref(), GIVEN_UP, None);
             }
         }
@@ -587,4 +598,213 @@ pub(crate) async fn advance(ctx: &LeaderCtx, shared: &Shared) -> JobResult {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crucible_records::ProjectId;
+
+    use super::*;
+
+    fn request(state: DeletionState, error: Option<&str>) -> DeletionRequest {
+        DeletionRequest {
+            state,
+            error: error.map(str::to_owned),
+            ..DeletionRequest::project(
+                DeletionRequestId::from_bytes([2; 16]),
+                ProjectId::from_bytes([1; 16]),
+                Timestamp::from_micros(86_400_000_000),
+                "user:test".to_owned(),
+            )
+        }
+    }
+
+    fn purge(key: &str, table: TableId, partition: &str) -> LifecycleAction {
+        planned(
+            Uuid::from_bytes([3; 16]),
+            Timestamp::EPOCH,
+            key.to_owned(),
+            ActionKind::Delete,
+            Place {
+                table,
+                partition: PartitionId::parse(partition).unwrap(),
+                project_id: Some(ProjectId::from_bytes([1; 16])),
+                request_id: Some(DeletionRequestId::from_bytes([2; 16])),
+            },
+            &Detail::Purge,
+        )
+    }
+
+    /// Contract 13.4: a purge of the purge sweep counts on a request that has ended once it deleted rows; one given up
+    /// leaves a completed request a note that a later purge of the same table and partition takes away once it is
+    /// verified, and no other purge does; nothing of it touches an open request or a purge of the deletion itself.
+    #[test]
+    fn a_late_purge_tells_its_ended_request_what_it_did() {
+        let config = LifecycleConfig::default();
+        let now = Timestamp::from_micros(2 * 86_400_000_000);
+        let swept = purge(
+            "sweep:r:span_core:20270115:7",
+            TableId::SpanCore,
+            "20270115",
+        );
+        let completed = request(DeletionState::Completed, None);
+        let ran = told(&completed, &swept, &Told::Ran, now, &config).unwrap();
+        let progress = Progress::parse(&ran.places);
+        assert_eq!((progress.late, progress.late_at), (1, Some(now.micros())));
+        assert_eq!(ran.updated_at, now);
+        assert!(
+            told(
+                &request(DeletionState::Failed, None),
+                &swept,
+                &Told::Ran,
+                now,
+                &config
+            )
+            .is_some()
+        );
+        assert_eq!(
+            told(
+                &request(DeletionState::Applied, None),
+                &swept,
+                &Told::Ran,
+                now,
+                &config
+            ),
+            None
+        );
+        let own = purge(
+            "deletion:r:purge:span_core:20270115",
+            TableId::SpanCore,
+            "20270115",
+        );
+        assert_eq!(told(&completed, &own, &Told::Ran, now, &config), None);
+
+        let why = "the telemetry store refused the statement (code 241): memory limit exceeded"
+            .to_owned();
+        let noted = told(
+            &completed,
+            &swept,
+            &Told::GivenUp(8, why.clone()),
+            now,
+            &config,
+        )
+        .unwrap();
+        assert_eq!(
+            noted.error.as_deref(),
+            Some(
+                "the purge of rows of the project that landed after its purge, in span_core partition 20270115, was \
+                 given up after 8 attempts (the telemetry store refused the statement (code 241): memory limit \
+                 exceeded); the purge sweep purges them again at its next pass, within 1 h"
+            )
+        );
+        let failed = request(
+            DeletionState::Failed,
+            Some("the delete on span_core partition 20270114 was given up"),
+        );
+        assert_eq!(
+            told(&failed, &swept, &Told::GivenUp(8, why), now, &config),
+            None
+        );
+
+        let other = purge(
+            "sweep:r:trace_stats:20270115:7",
+            TableId::TraceStats,
+            "20270115",
+        );
+        let ran_elsewhere = told(&noted, &other, &Told::Verified, now, &config);
+        assert_eq!(
+            ran_elsewhere, None,
+            "a purge of another table took the note away"
+        );
+        let elsewhere = purge(
+            "sweep:r:span_core:20270116:8",
+            TableId::SpanCore,
+            "20270116",
+        );
+        assert_eq!(
+            told(&noted, &elsewhere, &Told::Verified, now, &config),
+            None
+        );
+        let again = purge(
+            "sweep:r:span_core:20270115:8",
+            TableId::SpanCore,
+            "20270115",
+        );
+        assert_eq!(
+            told(&noted, &again, &Told::Verified, now, &config)
+                .unwrap()
+                .error,
+            None
+        );
+        let dropped = told(&noted, &again, &Told::Dropped, now, &config).unwrap();
+        assert_eq!(
+            (dropped.error, Progress::parse(&dropped.places).late),
+            (None, 1)
+        );
+    }
+
+    /// Contract 13.4: a purge that finds rows of its project again leaves a logged or applied request a note of where
+    /// and when, in place of the one before and in front of the sweep's part, and leaves a request that has ended as
+    /// it is.
+    #[test]
+    fn rows_that_land_again_are_named_on_an_open_request_only() {
+        let config = LifecycleConfig::default();
+        let now = Timestamp::from_micros(2 * 86_400_000_000);
+        let own = purge(
+            "deletion:r:purge:span_core:20270115",
+            TableId::SpanCore,
+            "20270115",
+        );
+        let applied = told(
+            &request(DeletionState::Applied, None),
+            &own,
+            &Told::LandedAgain,
+            now,
+            &config,
+        )
+        .unwrap();
+        let note = applied.error.clone().unwrap();
+        assert!(
+            note.starts_with(&format!(
+                "rows of the project landed again in span_core partition 20270115 after its delete (last found at {now})"
+            )) && note.ends_with("check that every server reaches Postgres"),
+            "{note}"
+        );
+        let sweep = "the purge sweep could not check trace_stats (x) and purged what the project's other tables held; \
+                     it checks again at its next pass, within 1 h";
+        let swept = request(DeletionState::Logged, Some(&format!("{note}; {sweep}")));
+        let later = Timestamp::from_micros(3 * 86_400_000_000);
+        let other = purge(
+            "deletion:r:purge:trace_stats:20270116",
+            TableId::TraceStats,
+            "20270116",
+        );
+        let replaced = told(&swept, &other, &Told::LandedAgain, later, &config)
+            .unwrap()
+            .error
+            .unwrap();
+        assert!(
+            replaced
+                .starts_with("rows of the project landed again in trace_stats partition 20270116")
+                && replaced.ends_with(sweep)
+                && !replaced.contains("span_core"),
+            "{replaced}"
+        );
+        for ended in [
+            DeletionState::Completed,
+            DeletionState::Failed,
+            DeletionState::Verified,
+        ] {
+            assert_eq!(
+                told(
+                    &request(ended, None),
+                    &own,
+                    &Told::LandedAgain,
+                    now,
+                    &config
+                ),
+                None
+            );
+        }
+    }
 }

@@ -1934,6 +1934,75 @@ fn a_late_purge_the_store_gives_up_on_shows_on_the_completed_request() {
     });
 }
 
+/// Contract 13.4: the note of a late purge that was given up stays while its partition still holds the rows. A late
+/// frame lands in `span_core` and in the rollups beside it, and the server refuses the sweep's purge of `span_core`
+/// until it is given up. The purges of the rollups run, count as late purges and are verified at the next mask cycle,
+/// before the sweep's next pass, while the `span_core` row is still visible: the request still names `span_core` and
+/// the attempts.
+#[test]
+fn a_late_purge_given_up_stays_on_the_request_while_its_rows_are_visible() {
+    directed(|node| async move {
+        let project = ProjectId::from_bytes(PROJECT);
+        node.ingest(1, 0..2).await;
+        node.sleep(Duration::from_secs(2)).await;
+        let done = node.delete_and_purge(project, 0x31).await;
+        *node.hooked.refused_deletes.lock().unwrap() = Some((TableId::SpanCore, 16));
+        // A late frame: the shipper writes its span, its trace head, its trace statistics and its minute rollup.
+        node.ingest(5, 0..1).await;
+        let mut waited = 0;
+        while node.visible_in(TableId::TraceStats, project) == 0 && waited < 60 {
+            node.sleep(Duration::from_secs(1)).await;
+            waited += 1;
+        }
+        assert_eq!(node.visible(project), 1, "the late frame landed");
+        let given_up = node
+            .wait_until(done.id, SWEEP_EVERY + Duration::from_secs(600), |request| {
+                request
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("attempts"))
+            })
+            .await;
+        assert!(
+            given_up
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("span_core")),
+            "{given_up:?}"
+        );
+        // The purges of the other tables are verified at the next mask cycle, before the sweep's next pass.
+        let mut waited = Duration::ZERO;
+        loop {
+            let actions = node.pg.lifecycle().request_actions(done.id).await.unwrap();
+            let others: Vec<_> = actions
+                .iter()
+                .filter(|action| {
+                    action.key.starts_with("sweep:") && action.table != TableId::SpanCore
+                })
+                .collect();
+            if !others.is_empty()
+                && others
+                    .iter()
+                    .all(|action| action.state == ActionState::Verified)
+            {
+                break;
+            }
+            assert!(waited < Duration::from_secs(2 * 1_800), "{actions:?}");
+            node.sleep(Duration::from_secs(30)).await;
+            waited += Duration::from_secs(30);
+        }
+        let now = node.request(done.id).await;
+        assert_eq!(node.visible(project), 1, "the refused row went");
+        assert!(Progress::parse(&now.places).late >= 3, "{}", now.places);
+        assert!(
+            now.error
+                .as_deref()
+                .is_some_and(|error| error.contains("span_core") && error.contains("attempts")),
+            "the note went while its rows are still visible: {now:?}"
+        );
+    });
+}
+
 #[test]
 fn a_deletion_by_trace_completes_over_the_real_wal_and_shipper() {
     directed(|node| async move {
