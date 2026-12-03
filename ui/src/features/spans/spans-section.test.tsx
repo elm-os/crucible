@@ -28,7 +28,7 @@ afterEach(() => {
 
 const search = () => new URLSearchParams(window.location.search);
 
-/// The text of a column in the row whose link has this name.
+// The text of a column in the row whose link has this name.
 function cellOf(name: string, column: string): string {
   const columns = screen.getAllByRole("columnheader").map((header) => header.textContent);
   const row = screen.getByRole("link", { name }).closest("tr");
