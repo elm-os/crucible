@@ -15,6 +15,7 @@ spans_of_parents                   20       26
 trace_list                         19       25
 trace_list since                   17       23
 trace_page_stats                   15       16
+trace_root_starts                  17       23
 trace_roots                        20       26
 trace_spans                        19       25
 trace_time_bounds                  15       16

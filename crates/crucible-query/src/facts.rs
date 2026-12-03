@@ -583,7 +583,6 @@ impl Read<'_> {
         ids.dedup();
         let facts = self.page_facts(&ids, trace_window(first, last)?).await?;
         for item in items {
-            // A trace with several roots is listed once per root, each row with the trace's facts.
             let found = facts.get(&item.head.trace_id).cloned().unwrap_or_default();
             item.facts = TraceFacts {
                 tags: found.effective_tags(&item.head.tags),

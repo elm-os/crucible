@@ -43,8 +43,8 @@ use crucible_plan::{
     mcp_sessions, mcp_tool_clients, mcp_tool_series, mcp_tools, mcp_user, mcp_user_errors,
     mcp_users, metrics_other, metrics_ranking, metrics_series, metrics_totals, payload_range,
     search, search_spans, session_detail, session_list, span_bodies, span_children, span_list,
-    spans_of_parents, trace_list, trace_page_stats, trace_roots, trace_spans, trace_time_bounds,
-    user_detail, user_list, user_session_counts, user_sessions,
+    spans_of_parents, trace_list, trace_page_stats, trace_root_starts, trace_roots, trace_spans,
+    trace_time_bounds, user_detail, user_list, user_session_counts, user_sessions,
 };
 use crucible_records::{
     CaptureSource, CivilDate, ErrorClass, Level, Lsn, McpSide, ObservationType, PartitionId,
@@ -292,6 +292,10 @@ fn trace_plans_fit_one_request() {
         budget.plan(
             "trace_page_stats",
             trace_page_stats(s, hour(), &c, caller, &ids),
+        );
+        budget.plan(
+            "trace_root_starts",
+            trace_root_starts(s, hour(), &c, caller, &ids, T0),
         );
         let parents: Vec<SpanId> = (0..MAX_LIST).map(span).collect();
         budget.plan(
@@ -962,6 +966,10 @@ proptest! {
         budget.plan(
             "trace_page_stats",
             trace_page_stats(s, hour(), &c, Caller::Session, &ids),
+        );
+        budget.plan(
+            "trace_root_starts",
+            trace_root_starts(s, hour(), &c, Caller::Session, &ids, T0),
         );
         budget.plan(
             "child_counts",

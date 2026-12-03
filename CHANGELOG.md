@@ -57,6 +57,8 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   `PATCH /api/v1/projects/{project_id}/api-keys/{key_id}` and the key's version in `If-Match`. Apps that use the key
   gain or lose those permissions within seconds. A key that changed since the list loaded refreshes the list, and
   the dialog shows the key's stored scopes and says to check them and save again.
+- The trace list, its live tail and the MCP server's list_traces show a trace whose spans include several without a
+  parent once, headed by the earliest of them, as the trace page is; filters on head fields test that span.
 
 ## [0.1.4] - 2026-12-03
 

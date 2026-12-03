@@ -18,8 +18,8 @@ use crucible_plan::{
     TokenMode, TraceBounds, TraceListRequest, UserListRequest, UserSessionsRequest, child_counts,
     data_bounds, filtered_trace_list, metrics_other, metrics_ranking, metrics_series,
     payload_range, search, search_spans, session_detail, session_list, span_children, span_list,
-    spans_of_parents, trace_list, trace_page_stats, trace_roots, trace_spans, trace_time_bounds,
-    user_detail, user_list, user_session_counts, user_sessions,
+    spans_of_parents, trace_list, trace_page_stats, trace_root_starts, trace_roots, trace_spans,
+    trace_time_bounds, user_detail, user_list, user_session_counts, user_sessions,
 };
 use crucible_records::{
     CivilDate, Lsn, PartitionId, ProjectId, ProjectScope, SpanId, TableId, TimeWindow, Timestamp,
@@ -178,6 +178,23 @@ fn m1_trace_page_stats() {
         &clamp(),
         Caller::Session,
         &traces,
+    ));
+    insta::assert_snapshot!(rendered(&plan));
+}
+
+/// The earliest root head of each of a page's traces: the root heads of the window that arrived by the page's
+/// `as_of`, the ids bound as one array.
+#[test]
+fn list_reads_trace_root_starts() {
+    let traces = [trace(), TraceId::from_bytes([0xa2; 16])];
+    let as_of = T0.saturating_add_micros(60_000_000);
+    let plan = live(trace_root_starts(
+        project(),
+        window(),
+        &clamp(),
+        Caller::Session,
+        &traces,
+        as_of,
     ));
     insta::assert_snapshot!(rendered(&plan));
 }

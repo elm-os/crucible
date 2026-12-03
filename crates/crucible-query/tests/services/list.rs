@@ -412,10 +412,7 @@ impl HiddenSource for Deleting {
 #[test]
 fn a_hidden_parentless_span_does_not_head_its_trace() {
     let mut world = World::new(100);
-    world.service = world
-        .service
-        .clone()
-        .with_hidden(Arc::new(Deleting("ada")));
+    world.service = world.service.clone().with_hidden(Arc::new(Deleting("ada")));
     let [a, b, c, u] = parentless();
     world.ack(vec![named(a, "", "ada"), b, c, u]);
     assert_eq!(

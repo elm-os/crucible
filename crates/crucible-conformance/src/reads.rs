@@ -11,12 +11,12 @@ use crucible_plan::{
     AggOutput, Aggregate, Caller, CmpOp, Direction, FieldRange, Fill, Having, Literal, Measure,
     Node, PointLookup, Pred, QueryClass, QueryPlan, RetentionClamp, Row, Scan, SemiJoin, Step,
     TextSearch, TimeSeries, TokenMode, TraceBounds, TraceListRequest, Value, child_counts,
-    data_bounds, span_children, spans_of_parents, trace_list, trace_page_stats, trace_roots,
-    trace_spans, trace_time_bounds,
+    data_bounds, span_children, spans_of_parents, trace_list, trace_page_stats, trace_root_starts,
+    trace_roots, trace_spans, trace_time_bounds,
 };
 use crucible_records::{
-    CivilDate, McpSide, ProjectId, ProjectScope, SpanId, TableId, TimeWindow, Timestamp, TraceId,
-    Uuid, WalEpoch,
+    CivilDate, HeadKind, McpSide, ProjectId, ProjectScope, SpanId, TableId, TimeWindow, Timestamp,
+    TraceId, Uuid, WalEpoch,
 };
 use crucible_schema::{
     Column, ColumnRef, FactTagsCol, McpDeploysCol, McpToolInventoryCol, RetentionSettings,
@@ -142,6 +142,26 @@ async fn load(ctx: &Ctx) -> Result<Fixture> {
         .each("name", |row| text(&format!("Trace {row}")))
         .all("wal_epoch", uuid(epoch.uuid()));
     insert(heads, T0).await?;
+
+    // Trace 3: a provisional head, then three spans without a parent, all received after the instant the trace
+    // list reads below are as of, and a fourth that started first and arrived last.
+    let parentless = [
+        (50_000, 20_000_000, HeadKind::Provisional),
+        (500_000, 20_000_000, HeadKind::Root),
+        (1_500_000, 20_000_000, HeadKind::Root),
+        (2_500_000, 21_000_000, HeadKind::Root),
+        (100_000, 30_000_000, HeadKind::Root),
+    ];
+    let roots = Rows::new(TableId::TraceHeads, parentless.len())
+        .all("project_id", uuid(project.uuid()))
+        .each("start_time", |row| Value::Time(at(parentless[row].0)))
+        .each("received_at", |row| Value::Time(at(parentless[row].1)))
+        .each("head_kind", |row| Value::Enum(parentless[row].2.value()))
+        .all("trace_id", trace_bytes(3))
+        .all("trace_hash", Value::UInt(u64::from(trace(3).trace_hash())))
+        .each("span_id", |row| id8(SALT, 10 + row))
+        .all("wal_epoch", uuid(epoch.uuid()));
+    insert(roots, T0).await?;
 
     // Two partial rows of one trace in two blocks, so the read merges them.
     let day = Value::Date(T0.date());
@@ -356,6 +376,33 @@ async fn endpoint_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
         &vec![trace_bytes(2)],
     )?;
 
+    // The earliest root head of each trace of a page, among the heads that arrived by the page's `as_of`: the
+    // root of trace 0, the earliest of trace 3's spans without a parent (its provisional head does not count),
+    // then the one that arrived last; an unknown trace has no row.
+    let root_starts = |as_of: Timestamp| {
+        let traces = [trace(0), trace(3), trace(9)];
+        live(trace_root_starts(
+            scope,
+            window,
+            &clamp(),
+            session,
+            &traces,
+            as_of,
+        )?)
+    };
+    for (as_of, trace_3) in [(at(25_000_000), at(500_000)), (at(40_000_000), at(100_000))] {
+        let mut starts = values(&rows(ctx, root_starts(as_of)?).await?);
+        starts.sort_by_key(|row| format!("{row:?}"));
+        same(
+            "the earliest root head of each trace",
+            &starts,
+            &vec![
+                vec![trace_bytes(0), Value::Time(T0)],
+                vec![trace_bytes(3), Value::Time(trace_3)],
+            ],
+        )?;
+    }
+
     let bounds = TraceBounds {
         trace_id: trace(0),
         min_start: T0,
@@ -482,7 +529,7 @@ async fn endpoint_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
         &rows(ctx, live(empty.mcp)?).await?.len(),
         &0,
     )?;
-    Ok(18)
+    Ok(20)
 }
 
 async fn node_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
@@ -1033,8 +1080,8 @@ pub(crate) async fn reads(ctx: &Ctx) -> Result<String> {
         .await
         .context("statement shapes over merged model parts")?;
     Ok(format!(
-        "{endpoints} reads of the endpoint builders (trace bounds, trace spans, trace list, span children, \
-         data bounds), {nodes} reads over every node kind and predicate form and {shapes} reads over every \
+        "{endpoints} reads of the endpoint builders (trace bounds, trace spans, trace list, the earliest root \
+         heads of a page's traces, span children, data bounds), {nodes} reads over every node kind and predicate form and {shapes} reads over every \
          rollup table and time-series step and {m2} reads of the milestone 2 builders (session and user lists and \
          details, user session counts, the sessions of a user, the span list under every filter field, the trace \
          list under conditions on its spans, search with snippets, the \
