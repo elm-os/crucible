@@ -82,6 +82,14 @@ The job fails when either differs from what is committed, or when a generated ty
 route permissions, `cargo xtask authz-matrix` regenerates
 [docs/architecture/authz-matrix.md](docs/architecture/authz-matrix.md), which a test compares.
 
+The model tables of [docs/guides/priced-models.md](docs/guides/priced-models.md) are generated from
+`crates/crucible-normalize/data/prices.json`. After changing the price table, rewrite them with Python 3.11 or
+newer; the job runs the same tool with `--check`:
+
+```sh
+python3 -I tools/docs/priced-models.py
+```
+
 ### Kani proofs (`kani` job)
 
 The `kani` job runs `cargo kani -p <crate>` for every crate with a `kani::proof`, when a pull request changes Rust
@@ -114,8 +122,13 @@ node tools/policy/policy.mjs files
 node tools/policy/policy.mjs selftest
 ```
 
-The `policy` job also checks every commit message in the pull request, its title, its body and its branch name. To
-check a title and body before opening a pull request:
+The `policy` job also checks every commit message in the pull request, its title, its body and its branch name. It
+checks each commit's identity too: the author must be one of the identities in `commit_authors` in
+`policy/naming-rules.json`, and the committer that identity or GitHub's web-flow committer,
+`GitHub <noreply@github.com>`. A `Co-authored-by` trailer is refused in commit messages, the title and the body.
+Both rules hold because a squash merge credits every commit author and co-author of a pull request as a
+contributor. A refusal names the commit and the command that fixes it. To check a title and body before opening a
+pull request:
 
 ```sh
 printf '%s\n\n%s\n' "$TITLE" "$BODY" | node tools/policy/policy.mjs text

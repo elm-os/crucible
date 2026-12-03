@@ -17,11 +17,12 @@ import { type ReactNode, useState } from "react";
 import type { UiError } from "@/api/errors";
 import type { SqlResult } from "@/api/generated/SqlResult";
 import { EmptyState } from "@/components/empty-state";
+import { ErrorCode } from "@/components/error-code";
 import { AlertIcon, UnsetIcon } from "@/components/icons";
 import { ConnectTrigger } from "@/components/shell/connect-dialog";
 import { formatCount, formatDuration } from "@/lib/format";
 import { currentPath, loginHref } from "@/lib/next-path";
-import { formatBytes, formatCell, isNumericType, MAX_ROWS, PAGE_ROWS } from "./cells";
+import { formatBytes, formatCell, isNumericType, MAX_ROWS, PAGE_ROWS, shortType } from "./cells";
 import { SqlError } from "./errors";
 
 export type RunState =
@@ -96,20 +97,16 @@ export function SqlErrorCard({
           {onGoTo ? <Button onClick={() => onGoTo(line, column)}>Go to line {line}</Button> : null}
         </div>
       ) : null}
-      {error.action === "sign_in" || children || error.requestId !== null ? (
+      {error.action === "sign_in" || children ? (
         <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
           {error.kind === "signed_out" ? (
             <Link href={loginHref(currentPath()) as Route}>Sign in</Link>
           ) : null}
           {error.kind === "unauthenticated" ? <ConnectTrigger>Connect</ConnectTrigger> : null}
           {children}
-          {error.requestId !== null ? (
-            <p className="text-label text-ink-soft">
-              Reference <span className="font-mono select-all">{error.requestId}</span>
-            </p>
-          ) : null}
         </div>
       ) : null}
+      <ErrorCode code={error.reference} />
     </div>
   );
 }
@@ -195,8 +192,11 @@ function ResultGrid({ result }: { result: SqlResult }) {
                       className={`border-b border-ash-border px-3 py-1.5 font-medium whitespace-nowrap ${numeric[index] ? "text-end" : "text-start"}`}
                     >
                       {column.name}
-                      <span className="block font-mono text-label font-normal text-ink-soft">
-                        {column.type}
+                      <span
+                        className="block font-mono text-label font-normal text-ink-soft"
+                        title={column.type}
+                      >
+                        {shortType(column.type)}
                       </span>
                     </th>
                   ))}

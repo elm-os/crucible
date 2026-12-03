@@ -11,11 +11,14 @@ use crucible_query::{
 };
 use crucible_recent::{Frame, QuarantineReach, QuarantinedPair, SpanEntry};
 use crucible_records::{
-    Level, Lsn, ObservationType, PartitionId, SpanId, TableId, TimeWindow, Timestamp, TraceId,
+    CostSource, Level, Lsn, ObservationType, PartitionId, SpanId, TableId, TimeWindow, Timestamp,
+    TraceId,
 };
 
 use crate::store::stored_row;
-use crate::world::{DAY, NOW, World, ctx, project, run, scoped, span, span_id, trace};
+use crate::world::{
+    DAY, NOW, World, ctx, failed_generation, project, run, scoped, span, span_id, trace,
+};
 
 const MS: i64 = 1_000;
 
@@ -47,7 +50,7 @@ fn spans(
 }
 
 fn ids(page: &SpanListPage) -> Vec<SpanId> {
-    page.data.iter().map(|span| span.span_id).collect()
+    page.data.iter().map(|span| span.summary.span_id).collect()
 }
 
 fn typed(mut entry: SpanEntry, kind: ObservationType) -> SpanEntry {
@@ -100,7 +103,45 @@ fn the_span_list_merges_the_store_and_the_index_newest_first() {
     // A first page sees it.
     let again = spans(&world, Filter::all(), 10, None);
     assert_eq!(again.data.len(), 5);
-    assert_eq!(again.data[4].span_id, span_id(30));
+    assert_eq!(again.data[4].summary.span_id, span_id(30));
+}
+
+/// A page keeps each stored span's `span_core` row, so it reads the columns the index does not keep; a span
+/// that only the index holds has none of them.
+#[test]
+fn a_page_reads_the_columns_the_index_does_not_keep_from_the_stored_row() {
+    let mut world = World::new(100);
+    let failed = failed_generation(&mut world, 1, 10, 0, at(-30));
+    world.ack(vec![failed]);
+    world.settle();
+    world.ack(vec![span(2, 20, 0, at(-20))]);
+
+    let page = spans(&world, Filter::all(), 10, None);
+    assert_eq!(ids(&page), [span_id(20), span_id(10)]);
+    let (recent, stored) = (&page.data[0], &page.data[1]);
+    // A generation that named only the request model.
+    assert_eq!(
+        (&*stored.summary.model, stored.model_requested()),
+        ("", Some("gpt-4o-mini"))
+    );
+    assert_eq!(
+        (stored.status_message(), stored.cost_source()),
+        (Some("disk quota exceeded"), Some(CostSource::Calculated))
+    );
+    assert_eq!(
+        (stored.service_name(), stored.service_version()),
+        (Some("go-orders-service"), Some("1.4.2"))
+    );
+    assert_eq!(
+        (
+            recent.model_requested(),
+            recent.status_message(),
+            recent.cost_source(),
+            recent.service_name(),
+            recent.service_version()
+        ),
+        (None, None, None, None, None)
+    );
 }
 
 #[test]

@@ -1,5 +1,7 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import { test as base, expect, type Page, type Request, type Route } from "@playwright/test";
+import type { DataBounds } from "../src/api/generated/DataBounds";
+import type { OrgMember } from "../src/api/generated/OrgMember";
 import type { SavedQuery } from "../src/api/generated/SavedQuery";
 import type { SessionInfo } from "../src/api/generated/SessionInfo";
 import type { SessionItem } from "../src/api/generated/SessionItem";
@@ -14,6 +16,7 @@ import type { SqlSchema } from "../src/api/generated/SqlSchema";
 import type { TraceDetail } from "../src/api/generated/TraceDetail";
 import type { TraceListItem } from "../src/api/generated/TraceListItem";
 import type { TraceListPage } from "../src/api/generated/TraceListPage";
+import type { TraceSummary } from "../src/api/generated/TraceSummary";
 import type { UserItem } from "../src/api/generated/UserItem";
 import type { UserSessionItem } from "../src/api/generated/UserSessionItem";
 
@@ -40,19 +43,32 @@ export function span(
     span_id: id,
     parent_span_id: parent,
     name: `span ${id}`,
+    service_name: null,
+    service_version: null,
     observation_type: "span",
     start_time: at(startUs),
     end_time: at(startUs + durationUs),
     duration_us: durationUs,
+    completion_start_time: null,
     status_code: "ok",
+    status_message: null,
     level: "default",
     model: "",
+    model_requested: null,
+    provider: null,
+    finish_reasons: null,
+    prompt_name: null,
+    prompt_version: null,
+    version: null,
     total_cost_usd: 0,
+    cost_source: null,
     input_tokens: 0,
     output_tokens: 0,
     total_tokens: 0,
     child_count: null,
     io_shape: null,
+    input_truncated: null,
+    output_truncated: null,
     saturated: false,
     ...fields,
   };
@@ -105,12 +121,53 @@ export const AGENT_SPANS: Span[] = [
   }),
 ];
 
+function micros(iso: string): number {
+  const [seconds = "", fraction = "0"] = iso.slice(0, -1).split(".");
+  return Date.parse(`${seconds}Z`) * 1_000 + Number(fraction.padEnd(6, "0"));
+}
+
+// The summary the server sends for these spans when none of them repeats its children's usage: the head
+// span's fields and the totals of every span.
+function traceSummary(spans: Span[], spanCount = spans.length): TraceSummary | null {
+  const head = spans.find((s) => s.parent_span_id === null) ?? spans[0];
+  if (!head) return null;
+  const sum = (field: (s: Span) => number) => spans.reduce((total, s) => total + field(s), 0);
+  const start = Math.min(...spans.map((s) => micros(s.start_time)));
+  const end = Math.max(...spans.map((s) => micros(s.end_time)));
+  return {
+    name: head.name,
+    trace_name: "",
+    head_kind: head.parent_span_id === null ? "root" : "provisional",
+    start_time: spans.reduce(
+      (first, s) => (s.start_time < first ? s.start_time : first),
+      head.start_time,
+    ),
+    duration_us: end - start,
+    status_code: head.status_code,
+    level: head.level,
+    span_count: spanCount,
+    error_count: spans.filter((s) => s.status_code === "error" || s.level === "error").length,
+    total_cost_usd: sum((s) => s.total_cost_usd),
+    input_tokens: sum((s) => s.input_tokens),
+    output_tokens: sum((s) => s.output_tokens),
+    total_tokens: sum((s) => s.total_tokens),
+    user_id: "",
+    session_id: "",
+    environment: "production",
+    release: "",
+    service_name: "",
+    service_version: "",
+    saturated: false,
+  };
+}
+
 export function traceDetail(fields: Partial<TraceDetail> = {}): TraceDetail {
   const spans = fields.spans ?? AGENT_SPANS;
   return {
     trace_id: TRACE,
     span_count: spans.length,
     paged: false,
+    summary: traceSummary(spans, fields.span_count),
     spans,
     facts: { tags: [], bookmarked: false, public: null, scores: [], correction: null },
     meta: { as_of: AS_OF, partial: false, consistency: "strong" },
@@ -274,6 +331,29 @@ export function measuresOf(route: Route): string[] {
   const body = route.request().postDataJSON() as { measures: { measure: string }[] };
   return body.measures.map((m) => m.measure);
 }
+
+export const BOUNDS_PATH = new RegExp(`/projects/${PROJECT}/data-bounds$`);
+
+const seenRange = (seen = false) =>
+  seen
+    ? { first: "2026-11-17T13:00:00.000000Z", last: "2026-11-17T13:55:00.000000Z" }
+    : { first: null, last: null };
+
+// The first and last minute with data, null where there is none: a project nobody has sent anything to
+// unless a kind of data is marked seen.
+export function dataBounds(
+  fields: { spans?: boolean; client?: boolean; server?: boolean } = {},
+): DataBounds {
+  return {
+    spans: seenRange(fields.spans),
+    mcp: { client: seenRange(fields.client), server: seenRange(fields.server) },
+    retention_horizon: null,
+    max_window_days: 30,
+    server_time: AS_OF,
+    meta: { as_of: AS_OF, partial: false, consistency: "strong" },
+  };
+}
+
 export const CHILDREN_PATH = new RegExp(`/projects/${PROJECT}/traces/${TRACE}/spans$`);
 export const LIST_PATH = new RegExp(`/projects/${PROJECT}/traces$`);
 export const PROVIDERS_PATH = /\/api\/v1\/auth\/providers$/;
@@ -348,12 +428,23 @@ export function projectList(session: SessionInfo = sessionInfo()) {
 }
 
 // The server has a control plane, and this browser holds a session. Signed in, Crucible opens on home, whose
-// tiles and charts read metrics: they get an empty answer unless a test sets its own. Settings opens on the
-// project page, which reads the project list.
+// tiles and charts read metrics: they get an empty answer unless a test sets its own. Its set-up steps read
+// a new project: no data, no keys and the signed-in user as the only member. Settings opens on the project
+// page, which reads the project list.
 export function signedIn(api: Api, session: SessionInfo = sessionInfo()): void {
+  const self: OrgMember = {
+    user_id: session.user.id,
+    email: session.user.email,
+    name: session.user.name,
+    role: session.org.role,
+    status: "active",
+  };
   api.on(PROVIDERS_PATH, json(signInOptions()));
   api.on(SESSION_PATH, json(session));
   api.on(/\/projects\/[^/]+\/metrics\/query$/, json(metrics([])));
+  api.on(/\/projects\/[^/]+\/data-bounds$/, json(dataBounds()));
+  api.on(/\/projects\/[^/]+\/api-keys$/, json({ data: [] }));
+  api.on(/\/api\/v1\/org\/members$/, json({ data: [self] }));
   api.on(PROJECTS_PATH, json(projectList(session)));
 }
 
@@ -616,16 +707,21 @@ export function spanListItem(fields: Partial<SpanListItem> = {}): SpanListItem {
     span_id: "a000000000000008",
     parent_span_id: "a000000000000001",
     name: "send_reply",
+    service_name: null,
+    service_version: null,
     observation_type: "tool",
     start_time: at(3_560_000),
     duration_us: 600_000,
     status_code: "error",
+    status_message: null,
     level: "error",
     model: "",
+    model_requested: null,
     environment: "production",
     user_id: USER,
     session_id: SESSION,
     total_cost_usd: 0,
+    cost_source: null,
     total_tokens: 0,
     saturated: false,
     ...fields,

@@ -53,24 +53,38 @@ function detail(traceFacts: TraceFacts): TraceDetail {
     trace_id: TRACE,
     span_count: 1,
     paged: false,
+    summary: null,
     spans: [
       {
         span_id: "a000000000000001",
         parent_span_id: null,
         name: "root",
+        service_name: "",
+        service_version: "",
         observation_type: "agent",
         start_time: "2026-11-17T09:00:00.000000Z",
         end_time: "2026-11-17T09:00:01.000000Z",
         duration_us: 1_000_000,
+        completion_start_time: null,
         status_code: "ok",
+        status_message: "",
         level: "default",
         model: "",
+        model_requested: "",
+        provider: "",
+        finish_reasons: [],
+        prompt_name: "",
+        prompt_version: "",
+        version: "",
         total_cost_usd: 0,
+        cost_source: "none",
         input_tokens: 0,
         output_tokens: 0,
         total_tokens: 0,
         child_count: null,
         io_shape: "raw",
+        input_truncated: false,
+        output_truncated: false,
         saturated: false,
       },
     ],
@@ -171,7 +185,9 @@ describe("the facts of a trace", () => {
     await act(async () => bookmark.click());
     const alert = await screen.findByRole("alert");
     expect(within(alert).getByText(/Couldn't save the flag/)).toBeTruthy();
-    expect(within(alert).getByText("Reference r-7")).toBeTruthy();
+    expect(within(alert).getByText("r-7")).toBeTruthy();
+    expect(within(alert).getByText(/give your administrator this code/)).toBeTruthy();
+    expect(within(alert).queryByText(/Reference/)).toBeNull();
   });
 
   test("scores show with their comments", async () => {

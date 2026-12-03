@@ -76,7 +76,28 @@ rows, so an export made while a request is still `pending` or `logged` can inclu
 
 ## Deleting a project
 
-An org owner or admin deletes a project with `DELETE /api/v1/projects/{project_id}`. Deleting a project guarantees:
+An org owner or admin deletes a project with `DELETE /api/v1/projects/{project_id}`, signed in: the request carries
+the session cookie, the session's CSRF token as `X-Crucible-CSRF`, the server's address as `Origin`, and the
+project's `ETag` as `If-Match` ([API](../api/README.md#authentication)). From a shell, with `CRUCIBLE_URL` set to
+the address you open the UI at (`server.public_url` when it is set) and the project's id from **Settings**,
+**Project** (**Copy id**):
+
+```sh
+CRUCIBLE_URL=http://127.0.0.1:8080
+PROJECT_ID=01a1f633-d59a-7014-8007-ae2dcfb94996
+CSRF=$(curl -s -c cookies.txt -X POST "$CRUCIBLE_URL/api/v1/auth/login" \
+  -H 'Content-Type: application/json' -H 'X-Crucible-CSRF: prelogin' -H "Origin: $CRUCIBLE_URL" \
+  -d '{"email": "you@example.com", "password": "your password"}' | sed -n 's/.*"csrf_token":"\([^"]*\)".*/\1/p')
+ETAG=$(curl -s -b cookies.txt -D - -o /dev/null "$CRUCIBLE_URL/api/v1/projects/$PROJECT_ID" \
+  | tr -d '\r' | grep -i '^etag:' | cut -d ' ' -f 2)
+curl -s -b cookies.txt -X DELETE "$CRUCIBLE_URL/api/v1/projects/$PROJECT_ID" -w '%{http_code}\n' \
+  -H "X-Crucible-CSRF: $CSRF" -H "Origin: $CRUCIBLE_URL" -H "If-Match: $ETAG"
+```
+
+The last command prints `204`. Without `If-Match` the answer is 428 `precondition_required`, and with an `ETag`
+that is no longer the project's, 412 `precondition_failed`: read the project again.
+
+Deleting a project guarantees:
 
 - **Reads hide it at once.** The answer comes at once and the project leaves every list. No page, API answer, MCP
   tool answer, export or SQL query reads its data from then on, and its API keys stop working on every server
@@ -172,9 +193,9 @@ keys after 5 seconds.
   deletes hid are removed from storage, at the mask cycle after the last of them, the sweep removes the project's
   objects and its rows in Postgres, as step 5 does, and the request is `completed`.
 
-### Rolling upgrades from 0.1.3 or earlier
+### Rolling upgrades from 0.1.4 or earlier
 
-Servers of 0.1.3 and earlier cannot read a deletion request of kind `project`, and one such request would stop them
+Servers of 0.1.4 and earlier cannot read a deletion request of kind `project`, and one such request would stop them
 from reading any deletion request. So while a server of one of those versions is live (it reported within the last
 minute), no project deletion request is made:
 
@@ -185,10 +206,10 @@ minute), no project deletion request is made:
   of that server's last report (a server counts as live for 60 seconds, and the lease holder looks every 30), under
   the id the list showed and with `requested_by` set to `system:upgrade`, and the purge runs as above.
 - Each server registers its version in Postgres every 5 seconds: an earlier server registers its bare release
-  number, such as `0.1.3`, and a later one its release number followed by `+project-deletions`. Any server that
+  number, such as `0.1.4`, and a later one its release number followed by `+project-deletions`. Any server that
   registers a bare release number counts as an earlier one.
 
-Once a project deletion request exists, do not start a server of 0.1.3 or earlier against the same Postgres. While a
+Once a project deletion request exists, do not start a server of 0.1.4 or earlier against the same Postgres. While a
 project deletion is in progress, or when one was made after the oldest data in that server's write-ahead log arrived,
 it cannot read the deletion requests: it then ships nothing and holds up every deletion request until it is upgraded
 or stopped.

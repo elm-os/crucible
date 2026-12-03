@@ -1,7 +1,8 @@
 [package]
 name = "crucible-sdk"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
+rust-version = "1.95"
 description = "Crucible SDK for Rust: agent tracing helpers and MCP server and client instrumentation over OpenTelemetry."
 license = "MIT"
 repository = "https://github.com/elm-os/crucible"
@@ -43,6 +44,7 @@ serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.143"
 sha2 = { version = "0.11.0", optional = true }
 tokio = { version = "1.54.0", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
+tracing = "0.1.44"
 
 [dev-dependencies]
 bytes = "1.10.1"

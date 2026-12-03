@@ -1,10 +1,18 @@
 "use client";
 
-import { Button } from "@ui-sdk/react/button";
+import {
+  Menu,
+  MenuContent,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuTrigger,
+} from "@ui-sdk/react/menu";
 import { useState } from "react";
 import { logout } from "@/api/client";
-import { asUiError } from "@/api/errors";
-import { AlertIcon } from "@/components/icons";
+import { asUiError, type UiError } from "@/api/errors";
+import { failureCopy } from "@/components/form-alert";
+import { AlertIcon, ChevronDownIcon } from "@/components/icons";
 import { useAuth } from "@/lib/auth";
 import { loadPage } from "@/lib/navigate";
 import { ConnectDialog } from "./connect-dialog";
@@ -14,33 +22,47 @@ export function ConnectControl() {
   return useAuth().mode === "keys" ? <ConnectDialog /> : null;
 }
 
-export function AccountControls() {
+export function AccountControls({ className }: { className?: string }) {
   const auth = useAuth();
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<UiError | null>(null);
   if (auth.mode !== "session") return null;
+  const { user } = auth.session;
 
+  // The returned promise keeps the item pending until the server answers.
   const signOut = async () => {
-    setFailed(false);
+    setFailure(null);
     try {
       await logout();
     } catch (error) {
       // A session that had already ended sent the browser to sign in on its own.
-      if (asUiError(error).kind !== "signed_out") setFailed(true);
+      const failed = asUiError(error);
+      if (failed.kind !== "signed_out") setFailure(failed);
       return;
     }
     loadPage("/login/");
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <span className="max-w-48 truncate text-data">{auth.session.user.name}</span>
-      <Button onClick={signOut} className="text-data">
-        Sign out
-      </Button>
-      {failed ? (
+    <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${className ?? ""}`}>
+      <Menu pendingAnnouncement="Signing out">
+        <MenuTrigger className="text-data">
+          <span className="max-w-48 truncate">{user.name}</span>
+          <ChevronDownIcon className="text-ink-soft" />
+        </MenuTrigger>
+        <MenuContent align="end">
+          <MenuGroup>
+            <MenuGroupLabel className="text-label">Signed in as {user.email}</MenuGroupLabel>
+            <MenuItem className="text-data" onSelect={signOut}>
+              Sign out
+            </MenuItem>
+          </MenuGroup>
+        </MenuContent>
+      </Menu>
+      {failure ? (
         <p role="alert" className="flex items-center gap-1.5 text-label">
           <AlertIcon className="shrink-0" />
-          Couldn&apos;t sign out. Check your connection, then try again.
+          {/* The header has room for one line: the words, without a code. */}
+          Couldn&apos;t sign out. {failureCopy(failure, "Couldn't sign out.").detail}
         </p>
       ) : null}
     </div>

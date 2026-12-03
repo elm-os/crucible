@@ -12,8 +12,8 @@
 //! contract 4.8 asks. tonic's own codes for them are `OUT_OF_RANGE` and `RESOURCE_EXHAUSTED`, which OTLP
 //! exporters would retry.
 //!
-//! A request that is not gRPC, such as an OTLP/HTTP export sent to the gRPC port, gets 415. A gRPC status
-//! travels on HTTP 200, which an HTTP exporter would take for success.
+//! A request that is not gRPC, such as an OTLP/HTTP export sent to the gRPC port, gets 415 with the exporter
+//! setting that sends gRPC. A gRPC status travels on HTTP 200, which an HTTP exporter would take for success.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -157,12 +157,15 @@ fn is_grpc(headers: &HeaderMap) -> bool {
     base.eq_ignore_ascii_case("application/grpc")
 }
 
-/// The answer to a request on the gRPC listener that is not gRPC: 415 with where OTLP/HTTP goes.
+/// The answer to a request on the gRPC listener that is not gRPC: 415 with the exporter setting that sends gRPC,
+/// since an SDK whose OTLP protocol is `http/protobuf` sends here when only the endpoint names this port, and with
+/// where OTLP/HTTP goes.
 fn not_grpc() -> Response {
     (
         StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        "this listener takes OTLP over gRPC (Content-Type: application/grpc); send OTLP over HTTP to \
-         POST /v1/traces on the HTTP ingest listener\n",
+        "this listener takes OTLP over gRPC (Content-Type: application/grpc), and this request is not gRPC: set \
+         OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc (or OTEL_EXPORTER_OTLP_PROTOCOL=grpc) in the exporter's \
+         environment, or send OTLP over HTTP to POST /v1/traces on the HTTP ingest listener\n",
     )
         .into_response()
 }

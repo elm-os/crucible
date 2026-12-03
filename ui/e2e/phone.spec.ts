@@ -1,5 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import {
+  BOUNDS_PATH,
+  dataBounds,
   expect,
   expectAccessible,
   expectNoPageScrollX,
@@ -61,6 +63,7 @@ test.describe("phone at 390 px", () => {
         json(metrics(measuresOf(route).map((measure) => ({ measure, values: [1, 2] })))),
       ),
     );
+    api.on(BOUNDS_PATH, json(dataBounds()));
     await page.goto(`/home/?project=${PROJECT}`);
     await expect(page.getByRole("region", { name: "Set up" })).toBeVisible();
     await expectNoPageScrollX(page);
@@ -225,6 +228,7 @@ test.describe("phone at 390 px", () => {
 
   test("the New project dialog fits, with the slug it suggests", async ({ page, api }) => {
     signedIn(api);
+    api.on(new RegExp(`/api/v1/projects/${PROJECT}/members$`), json({ data: [] }));
     await page.goto(`/settings/project/?project=${PROJECT}`);
     await page.getByRole("button", { name: "New project" }).tap();
     const dialog = page.getByRole("dialog", { name: "New project" });

@@ -2,8 +2,9 @@
 
 Crucible takes traces in OTLP, the OpenTelemetry protocol: protobuf or JSON over HTTP, and protobuf over gRPC. Any
 OpenTelemetry SDK, and the OpenTelemetry Collector, can send them without Crucible code. The Crucible SDKs for
-[TypeScript](sdk-typescript.md), [Python](sdk-python.md) and [Go](sdk-go.md) send the same OTLP and add helpers
-for agents and MCP servers. Crucible ingests traces only; it does not take logs or metrics.
+[TypeScript](sdk-typescript.md), [Python](sdk-python.md), [Go](sdk-go.md) and [Rust](../../sdk/rust/README.md) send
+the same OTLP and add helpers for agents and MCP servers. Crucible ingests traces only; it does not take logs or
+metrics.
 
 ## Endpoints
 
@@ -16,13 +17,14 @@ for agents and MCP servers. Crucible ingests traces only; it does not take logs 
 - HTTP bodies are `application/x-protobuf` or `application/json`, plain or with `Content-Encoding: gzip`. The
   response comes in the request's format. Any other media type or content coding answers 415.
 - The gRPC listener speaks HTTP/2 without TLS and accepts gzip-compressed messages. A request on it that is not
-  gRPC answers 415.
+  gRPC, such as one from an exporter whose protocol is `http/protobuf`, answers 415 with a message that says to set
+  `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc`, or to send OTLP over HTTP to the HTTP ingest listener.
 - The server speaks plain HTTP only. On a network you do not trust, put a TLS-terminating proxy in front of it.
 - Every other path on the OTLP/HTTP listener, `/v1/logs` and `/v1/metrics` included, answers a problem 404.
 - Both HTTP listeners also serve compatibility routes that take other tracing SDKs' OTLP exports, with the same
   bodies, keys, caps and acknowledgement ([integrations](../integrations/README.md)).
 - `deploy/compose/compose.yaml` publishes ports 8080 and 4318, not 4317. To send gRPC from outside the Compose
-  network, add `- "4317:4317"` to the `ports` of the `crucible` service.
+  network, add `- "${CRUCIBLE_BIND_ADDRESS:-0.0.0.0}:4317:4317"` to the `ports` of the `crucible` service.
 
 ## Authentication
 
@@ -51,7 +53,9 @@ Postgres or a keys file every export answers 401. A key in the file has the scop
 `write`), so it can both send traces and read them through the [REST API](../api/README.md).
 
 A refused credential answers 401 with `WWW-Authenticate: Bearer, Basic realm="crucible"` and a message that says
-how to fix the header, in the OTLP status body; gRPC answers `UNAUTHENTICATED` with the same message. No refusal
+how to fix the header, in the OTLP status body; gRPC answers `UNAUTHENTICATED` with the same message. A key the
+server knows that lacks the `ingest` scope answers 403, status code 7 in the body, and gRPC `PERMISSION_DENIED`,
+with a message that names the scope, the scopes the key has and how to make a key with it. No refusal
 echoes a key. A public key on its own is refused, and so is a public key sent with the secret key of another
 project.
 
@@ -62,25 +66,46 @@ $ curl -s -X POST http://127.0.0.1:4318/v1/traces -H 'Content-Type: application/
 
 ## From an OpenTelemetry SDK
 
-OpenTelemetry SDKs read their exporter settings from standard environment variables. Over HTTP:
+OpenTelemetry SDKs read their exporter settings from standard environment variables. Set the ones for traces, which
+have `TRACES` in their names. Over HTTP:
 
 ```sh
 export OTEL_SERVICE_NAME=support-agent
+export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
 export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://crucible.internal:4318/v1/traces
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20$CRUCIBLE_SECRET_KEY"
+export OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer%20$CRUCIBLE_SECRET_KEY"
 ```
 
-Over gRPC, with an exporter that speaks gRPC:
+Over gRPC:
 
 ```sh
 export OTEL_SERVICE_NAME=support-agent
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://crucible.internal:4317
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20$CRUCIBLE_SECRET_KEY"
+export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://crucible.internal:4317
+export OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer%20$CRUCIBLE_SECRET_KEY"
 ```
 
-`%20` is the space after `Bearer`: the values in `OTEL_EXPORTER_OTLP_HEADERS` are percent-decoded. The `http://`
-scheme tells a gRPC exporter to connect without TLS. Both sets were checked against a running server, the first
-with the OpenTelemetry Python SDK's HTTP exporter and the second with the OpenTelemetry Go SDK's gRPC exporter.
+Crucible takes traces only. Keep metrics and logs on their current exporter, or turn them off when Crucible is your
+only backend:
+
+```sh
+export OTEL_METRICS_EXPORTER=none
+export OTEL_LOGS_EXPORTER=none
+```
+
+- The same variables without `TRACES` in their names, such as `OTEL_EXPORTER_OTLP_ENDPOINT` and
+  `OTEL_EXPORTER_OTLP_HEADERS`, apply to metrics and logs too. They would send metrics and logs to Crucible, which
+  refuses them, or send your Crucible key to the backend that receives your metrics and logs.
+- `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is used as it is over HTTP, so it ends in `/v1/traces`. Over gRPC it takes no
+  path.
+- `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` picks the exporter, and SDKs differ in their default: the Node.js SDK sends
+  `http/protobuf`, and Python's automatic setup (`opentelemetry-instrument`) sends gRPC. So both blocks set it.
+- `%20` is the space after `Bearer`: SDKs percent-decode the headers variable. The Node.js and Python SDKs also
+  accept a literal space.
+- The `http://` scheme tells a gRPC exporter to connect without TLS.
+
+Both blocks were checked against a running server with the OpenTelemetry SDKs for Node.js (`@opentelemetry/sdk-node`
+0.301) and Python (1.45), the Python one through `opentelemetry-instrument` and through its HTTP and gRPC exporters.
 
 ## From the OpenTelemetry Collector
 
@@ -150,9 +175,10 @@ soon as its request is acknowledged. In one local run the export and a read of i
 | 200 with an empty body, `{}` in JSON; `OK` | Every span was accepted | Nothing |
 | 200 with `partialSuccess`; `OK` with partial success | Some spans were rejected, the rest accepted. A span is rejected when its trace or span id is missing or all zero, when it started more than 400 days ago, or when it started before its project's retention cut-off (`retention_days`) | Nothing: a retry would be rejected the same way |
 | 400; `INVALID_ARGUMENT` | The body is not valid OTLP | Fix the sender |
-| 401; `UNAUTHENTICATED` | No usable key | Fix the key |
+| 401; `UNAUTHENTICATED` | No usable key: none, an unknown one, or one revoked or expired | Fix the key |
+| 403; `PERMISSION_DENIED` | The key lacks the `ingest` scope | Send with a key that has `ingest` |
 | 413; `INVALID_ARGUMENT` | The body is above 67,043,328 bytes, measured after gzip is inflated, or it holds more than 50,000 spans | Send smaller batches |
-| 415 (HTTP only) | Another media type or content coding | Send protobuf or JSON, plain or gzip |
+| 415 | On the HTTP listeners, another media type or content coding; on the gRPC listener, a request that is not gRPC | Send protobuf or JSON, plain or gzip, over HTTP; or set the exporter's protocol to `grpc` |
 | 429 with `Retry-After` of 1 to 5 s; `RESOURCE_EXHAUSTED` with `RetryInfo` | The server holds as many request bytes in flight as its budget allows | Retry after the delay |
 | 503 with `Retry-After` of 5 to 30 s; `UNAVAILABLE` with `RetryInfo` | The write-ahead log is above its high-water mark, the disk is nearly full, or a disk sync failed | Retry after the delay |
 | 503 with `Retry-After: 5`; `UNAVAILABLE` with `RetryInfo` | The server is still starting; `GET /readyz` says what it waits for | Retry after the delay |
@@ -202,28 +228,30 @@ with 413, and single spans are rejected through partial success as described abo
 
 ## Attributes the trace views read
 
-The traces table, the trace page, the payload viewer, search and the REST API read these attributes. Where a row
-lists several keys, the first one present wins. `crucible.*` keys come first, and each falls back to an
-OpenTelemetry semantic-convention key where one exists, so an application instrumented with plain OpenTelemetry
-fills most fields with no change. Resource attributes are marked; every other key is a span attribute.
+The traces table, the trace page, the payload viewer, search and the REST API read these attributes, except
+`service.name`, which only the SQL workspace shows. Where a row lists several keys, the first one present wins.
+`crucible.*` keys come first, and each falls back to an OpenTelemetry semantic-convention key where one exists, so
+an application instrumented with plain OpenTelemetry fills most fields with no change. Resource attributes are
+marked; every other key is a span attribute.
 
 | Shown as (API field) | Keys | Notes |
 |---|---|---|
 | Trace name (`trace_name` in the trace list) | `crucible.trace.name` | The root span's value wins, else the latest. Without one, the UI shows the name of the trace's head span: the root span, or the earliest span while the root has not arrived |
-| Observation type (`observation_type`) | `crucible.observation.type`; else `mcp.method.name`; else `gen_ai.operation.name` | Values: `span`, `generation`, `event`, `embedding`, `agent`, `tool`, `chain`, `retriever`, `evaluator`, `guardrail`. An MCP `tools/call` span is `tool`. `gen_ai.operation.name` maps `chat`, `text_completion` and `generate_content` to `generation`, `embeddings` to `embedding`, `execute_tool` to `tool`, and `create_agent` and `invoke_agent` to `agent`. Default `span`. The agent graph draws the `agent`, `tool` and `generation` spans |
+| Observation type (`observation_type`) | `crucible.observation.type`; else `mcp.method.name`; else `gen_ai.operation.name` | Values: `span`, `generation`, `event`, `embedding`, `agent`, `tool`, `chain`, `retriever`, `evaluator`, `guardrail`. An MCP `tools/call` span is `tool`. `gen_ai.operation.name` maps `chat`, `text_completion` and `generate_content` to `generation`, `embeddings` to `embedding`, `execute_tool` to `tool`, and `create_agent` and `invoke_agent` to `agent`. `retrieval` and `invoke_workflow` give `span`; set `crucible.observation.type` to `retriever` or `chain` to type such spans. Default `span`. The agent graph draws the `agent`, `tool` and `generation` spans |
 | Status (`status_code`) | The span status | `unset`, `ok` or `error` |
 | Level (`level`) | `crucible.level` | `debug`, `default`, `warning` or `error`. Without it, a span whose status is error has level `error`, every other span `default`. The trace list's `error_count` counts spans of level `error` |
-| Model (`model`) | `gen_ai.response.model` | Only the model the response reports is shown. `gen_ai.request.model` prices a span that has no response model, but it is not shown |
-| Tokens (`input_tokens`, `output_tokens`, `total_tokens`) | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` | The total is input plus output. `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens` and `gen_ai.usage.reasoning.output_tokens` are parts of the input and output counts, not additions. The trace list's totals leave out a span that has a descendant carrying usage or cost, because it repeats what its descendants report; every span still shows its own counts |
-| Cost (`total_cost_usd`) | `crucible.cost.total`, `crucible.cost.<usage key>` | USD as a decimal string or a double. A provided cost wins. Otherwise the server prices the token usage with its bundled price table (`crates/crucible-normalize/data/prices.json`), by the response model, else the request model; a model the table does not know costs 0 |
+| Model (`model`) | `gen_ai.response.model` | Only the model the response reports is shown. `gen_ai.request.model` prices a span that has no response model, but it is not shown: it is the `model_requested` column of `crucible_sql.spans` in the [SQL workspace](sql-workspace.md) |
+| Tokens (`input_tokens`, `output_tokens`, `total_tokens`) | `gen_ai.usage.input_tokens`, else the deprecated `gen_ai.usage.prompt_tokens`; `gen_ai.usage.output_tokens`, else the deprecated `gen_ai.usage.completion_tokens` | The total is input plus output. `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens` and `gen_ai.usage.reasoning.output_tokens` are parts of the input and output counts, not additions. The trace list's totals leave out a span that has a descendant carrying usage or cost, because it repeats what its descendants report; every span still shows its own counts |
+| Cost (`total_cost_usd`) | `crucible.cost.total`, `crucible.cost.<usage key>` | USD as a decimal string or a double. A provided cost wins, so `crucible.cost.total` prices a model the price table does not list. Otherwise the server prices the token usage with its bundled price table, by the response model, else the request model; [priced models](priced-models.md) lists the models it prices. A model the table does not list gets no cost: the traces and spans lists show $0, the REST API returns 0, and `cost_source` in `crucible_sql.spans` is `none` |
 | Session and user (`session_id`, `user_id` in the trace list) | `crucible.session.id`, `session.id`, `gen_ai.conversation.id`; `crucible.user.id`, `user.id` | Set them on every span at span start. Within one request, a span without a value takes the value of the request's root span for its trace, else of the earliest span that has one |
+| Service (no view or API field) | Resource `service.name` | Stored as the `service_name` column of `crucible_sql.spans`, which the SQL workspace reads. The UI, the REST API and the MCP server do not show it, and it is not repeated among the resource attributes |
 | Environment (`environment` in the trace list) | `crucible.environment`, resource `deployment.environment.name`, resource `deployment.environment` | Default `default` |
 | Release (`release` in the trace list) | `crucible.release`, resource `service.version` | |
 | Trace tags (`tags` in the trace list) | `crucible.trace.tags`, a string array | |
 | Input and output (the payload route's `input` and `output`, search) | `crucible.input`, `gen_ai.input.messages`, `gen_ai.tool.call.arguments`; `crucible.output`, `gen_ai.output.messages`, `gen_ai.tool.call.result` | A `crucible.*` string is kept as is, other JSON as JSON (`io_shape: raw`). The messages are JSON (`io_shape: genai_messages`). A span that sends both a `crucible.*` key and messages keeps the `crucible.*` value, and the messages stay among its attributes. A tool span's captured MCP arguments and results become its input and output |
 | System instructions (the payload route's `system_instructions`) | `gen_ai.system_instructions` | JSON |
 | Tool definitions (the payload route's `tool_definitions`) | `gen_ai.tool.definitions` | JSON |
-| Metadata (search's `metadata` field) | `crucible.metadata.<key>` | Each key becomes one entry of the span's metadata, searchable as `key=value` |
+| Metadata (search's `metadata` field) | `crucible.metadata.<key>` | Each key becomes one entry of the span's metadata, searchable as `key=value`. Search and the Metadata filter of the traces and spans lists match it; the span panel does not show it, and `metadata_kv` in `crucible_sql.span_payloads` holds it |
 | Attributes (the payload route's `attributes` and `resource_attributes`) | Every other key | Keys that a field above consumed are not repeated there |
 
 The trace list's `release` and `tags` fill in once the spans reach ClickHouse; until then they are empty.
@@ -234,6 +262,12 @@ The server also reads and stores `crucible.tags` (span tags), `crucible.version`
 `gen_ai.system`), `gen_ai.tool.name` and `gen_ai.response.finish_reasons`. The SQL workspace's
 `crucible_sql.spans` and `crucible_sql.span_payloads` views and `crucible-jsonl` exports carry them. The full list
 of keys is in [contract 10.6](../architecture/contracts.md#106-source-keys-for-fields-without-a-semantic-convention).
+
+The trace page and the REST API's span rows do not show these. In `crucible_sql.spans` they are the columns `tags`,
+`version`, `trace_public`, `prompt_name`, `prompt_version`, `completion_start_time`, `provider`, `tool_names` and
+`finish_reasons`; in `crucible_sql.span_payloads` they are `trace_metadata` and `model_parameters`, which holds the
+request parameters and the `crucible.model_parameters.<key>` values. The traces and spans lists can filter on the
+version. `crucible.trace.public` does not set the trace's Public flag.
 
 Spans that carry `mcp.method.name`, which the Crucible SDKs and `crucible proxy` send with the keys of
 [contract 9.1](../architecture/contracts.md#91-wire-attribute-contract), are stored as spans like any other: a

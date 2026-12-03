@@ -41,11 +41,13 @@ To get a server running, follow the [quickstart](quickstart.md).
 ## The image
 
 Each release is published as `ghcr.io/elm-os/crucible` for linux/amd64 and linux/arm64, with SBOM and provenance
-attestations. A version such as `v0.1.0` is tagged `0.1.0`, `0.1` and `latest`; the Compose files run `latest`
-unless `CRUCIBLE_IMAGE` in `.env` names another tag.
+attestations. A version such as `v0.1.0` is tagged `0.1.0`, `0.1` and `latest`. The Compose files run
+`ghcr.io/elm-os/crucible:latest` unless `CRUCIBLE_IMAGE` in `.env` names another image by its full reference, such
+as `ghcr.io/elm-os/crucible:0.1` for a release line, or `ghcr.io/elm-os/crucible:0.1.4` for one version, which the
+[quickstart](quickstart.md#1-get-the-compose-file-and-make-env) writes.
 
 ```sh
-docker pull ghcr.io/elm-os/crucible:0.1.3
+docker pull ghcr.io/elm-os/crucible:0.1.4
 ```
 
 To build the image yourself from a checkout of this repository, which needs only Docker:
@@ -99,10 +101,11 @@ CRUCIBLE_CLICKHOUSE_USER=crucible_admin
 CRUCIBLE_CLICKHOUSE_PASSWORD=<that user's password>
 CRUCIBLE_POSTGRES_URL=postgres://crucible:<password>@postgres.internal:5432/crucible
 CRUCIBLE_MASTER_KEY=<openssl rand -hex 32>
+CRUCIBLE_IMAGE=ghcr.io/elm-os/crucible:0.1.4
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/elm-os/crucible/v0.1.3/deploy/compose/compose.cloud.yaml
+curl -fsSLO https://raw.githubusercontent.com/elm-os/crucible/v0.1.4/deploy/compose/compose.cloud.yaml
 docker compose -f compose.cloud.yaml up -d --wait
 ```
 
@@ -155,11 +158,11 @@ for Linux (x86_64 and aarch64, glibc and musl), macOS (x86_64 and Apple silicon)
 with checksums, and installers for a shell and for PowerShell:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/elm-os/crucible/releases/download/v0.1.3/crucible-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/elm-os/crucible/releases/download/v0.1.4/crucible-installer.sh | sh
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/elm-os/crucible/releases/download/v0.1.3/crucible-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/elm-os/crucible/releases/download/v0.1.4/crucible-installer.ps1 | iex"
 ```
 
 The shell installer needs `curl`, and `tar` with xz support (`xz-utils` on Debian and Ubuntu). It installs `crucible`
@@ -181,5 +184,5 @@ created container. To build it with cargo instead, see [development.md](../devel
 |---|---|---|
 | 8080 | The UI at `/`, the REST API under `/api/v1`, the MCP server at `/mcp`, OTLP/HTTP at `/v1/traces`, `/healthz` and `/readyz` | Yes |
 | 4318 | OTLP/HTTP at `/v1/traces` | Yes |
-| 4317 | OTLP/gRPC | No: add `- "4317:4317"` to the `ports` of the `crucible` service |
+| 4317 | OTLP/gRPC | No: add `- "${CRUCIBLE_BIND_ADDRESS:-0.0.0.0}:4317:4317"` to the `ports` of the `crucible` service, so that `CRUCIBLE_BIND_ADDRESS` applies to it too |
 | 9464 | Prometheus `/metrics`, on the container's loopback interface by default | No ([operations](operations.md#metrics)) |

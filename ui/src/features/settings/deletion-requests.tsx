@@ -27,8 +27,9 @@ import type { DeletionRequest } from "@/api/generated/DeletionRequest";
 import type { DeletionRequestCreate } from "@/api/generated/DeletionRequestCreate";
 import type { DeletionState } from "@/api/generated/DeletionState";
 import type { SessionProject } from "@/api/generated/SessionProject";
+import { DialogBody } from "@/components/dialog-body";
 import { EmptyState } from "@/components/empty-state";
-import { type CopyByCode, FormAlert, failureCopy } from "@/components/form-alert";
+import { type CopyByCode, FormAlert, failureCopy, focusField } from "@/components/form-alert";
 import { AlertIcon, CheckIcon, TodoIcon } from "@/components/icons";
 import { Section } from "@/components/section";
 import { formatCount, formatTime } from "@/lib/format";
@@ -207,10 +208,10 @@ const DELETE_COPY: CopyByCode = {
     title: "Your role can't delete this.",
     detail: "Members delete traces. Deleting by user or session needs a project admin.",
   },
+  // The server stored the request and retries its first step itself; the same key makes a resend safe.
   ingest_unavailable: {
-    title: "The request is recorded, and this server couldn't log it yet.",
-    detail:
-      "It retries on its own within seconds. Delete again to check: nothing is deleted twice.",
+    title: "Your request is saved, and the deletion starts within seconds.",
+    detail: "Press Delete data again to check that it started. Nothing is deleted twice.",
   },
 };
 
@@ -268,12 +269,17 @@ function DeleteDataForm({ project, onDone }: { project: SessionProject; onDone: 
     event.preventDefault();
     setChecked(true);
     if (kind === "trace") {
-      if (parsed.ids.length === 0 || parsed.invalid !== null || tooMany) return;
+      if (parsed.ids.length === 0 || parsed.invalid !== null || tooMany) {
+        focusField(event.currentTarget, "trace_ids");
+        return;
+      }
       create.mutate({ kind, trace_ids: parsed.ids });
     } else if (subject.trim() !== "") {
       create.mutate(
         kind === "user" ? { kind, user_id: subject.trim() } : { kind, session_id: subject.trim() },
       );
+    } else {
+      focusField(event.currentTarget, "subject");
     }
   };
 
@@ -287,81 +293,85 @@ function DeleteDataForm({ project, onDone }: { project: SessionProject; onDone: 
         </DialogDescription>
       </div>
       <form
-        className="flex flex-col gap-4"
+        className="flex min-h-0 flex-col gap-4"
         noValidate
         onSubmit={submit}
         onInput={() => {
           if (failure) create.reset();
         }}
       >
-        {byUser ? (
-          <SegmentedControl
-            aria-label="What to delete"
-            value={kind}
-            onValueChange={(next) => {
-              const chosen = KINDS.find((option) => option.value === next);
-              if (chosen) setKind(chosen.value);
-              setChecked(false);
-              if (failure) create.reset();
-            }}
-          >
-            <SegmentedControlIndicator />
-            {KINDS.map((option) => (
-              <SegmentedControlItem key={option.value} value={option.value} className="text-data">
-                {option.label}
-              </SegmentedControlItem>
-            ))}
-          </SegmentedControl>
-        ) : null}
-        {kind === "trace" ? (
-          <Field name="trace_ids" invalid={tracesMissing || tracesInvalid || tooMany || undefined}>
-            <FieldLabel>Trace ids</FieldLabel>
-            <Textarea
-              rows={4}
-              spellCheck={false}
-              autoComplete="off"
-              className="font-mono"
-              value={traces}
-              onValueChange={setTraces}
-            />
-            <FieldDescription>
-              One or more, separated by commas, spaces or lines. A trace&apos;s id is on its page.
-              {byUser ? "" : " Deleting by user or session needs a project admin."}
-            </FieldDescription>
-            <FieldError match={tracesMissing}>Enter at least one trace id.</FieldError>
-            <FieldError match={tracesInvalid}>
-              &quot;{parsed.invalid}&quot; isn&apos;t a trace id. A trace id is 32 characters of 0-9
-              and a-f.
-            </FieldError>
-            <FieldError match={tooMany}>
-              A request takes up to 10,000 traces. Split the list into several requests.
-            </FieldError>
-          </Field>
-        ) : (
-          <Field name="subject" invalid={subjectMissing || undefined}>
-            <FieldLabel>{kind === "user" ? "User id" : "Session id"}</FieldLabel>
-            <Input
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={512}
-              value={subject}
-              onValueChange={setSubject}
-            />
-            <FieldDescription>
-              {kind === "user"
-                ? "The user id your app sends with its traces. Every trace of the user goes, with its feedback and MCP calls."
-                : "The session id your app sends with its traces. Every trace of the session goes, with its feedback and MCP calls."}
-            </FieldDescription>
-            <FieldError match={subjectMissing}>
-              {kind === "user" ? "Enter the user id to delete." : "Enter the session id to delete."}
-            </FieldError>
-          </Field>
-        )}
+        <DialogBody>
+          {byUser ? (
+            <SegmentedControl
+              aria-label="What to delete"
+              value={kind}
+              onValueChange={(next) => {
+                const chosen = KINDS.find((option) => option.value === next);
+                if (chosen) setKind(chosen.value);
+                setChecked(false);
+                if (failure) create.reset();
+              }}
+            >
+              <SegmentedControlIndicator />
+              {KINDS.map((option) => (
+                <SegmentedControlItem key={option.value} value={option.value} className="text-data">
+                  {option.label}
+                </SegmentedControlItem>
+              ))}
+            </SegmentedControl>
+          ) : null}
+          {kind === "trace" ? (
+            <Field
+              name="trace_ids"
+              invalid={tracesMissing || tracesInvalid || tooMany || undefined}
+            >
+              <FieldLabel>Trace ids</FieldLabel>
+              <Textarea
+                rows={4}
+                spellCheck={false}
+                autoComplete="off"
+                className="font-mono"
+                value={traces}
+                onValueChange={setTraces}
+              />
+              <FieldDescription>
+                One or more, separated by commas, spaces or lines. A trace&apos;s id is on its page.
+                {byUser ? "" : " Deleting by user or session needs a project admin."}
+              </FieldDescription>
+              <FieldError match={tracesMissing}>Enter at least one trace id.</FieldError>
+              <FieldError match={tracesInvalid}>
+                &quot;{parsed.invalid}&quot; isn&apos;t a trace id. A trace id is 32 characters of
+                0-9 and a-f.
+              </FieldError>
+              <FieldError match={tooMany}>
+                A request takes up to 10,000 traces. Split the list into several requests.
+              </FieldError>
+            </Field>
+          ) : (
+            <Field name="subject" invalid={subjectMissing || undefined}>
+              <FieldLabel>{kind === "user" ? "User id" : "Session id"}</FieldLabel>
+              <Input
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={512}
+                value={subject}
+                onValueChange={setSubject}
+              />
+              <FieldDescription>
+                {kind === "user"
+                  ? "The user id your app sends with its traces. Every trace of the user goes, with its feedback and MCP calls."
+                  : "The session id your app sends with its traces. Every trace of the session goes, with its feedback and MCP calls."}
+              </FieldDescription>
+              <FieldError match={subjectMissing}>
+                {kind === "user"
+                  ? "Enter the user id to delete."
+                  : "Enter the session id to delete."}
+              </FieldError>
+            </Field>
+          )}
+        </DialogBody>
         {failure ? (
-          <FormAlert
-            copy={failureCopy(failure, "Couldn't request the deletion.", DELETE_COPY)}
-            requestId={failure.requestId}
-          />
+          <FormAlert copy={failureCopy(failure, "Couldn't request the deletion.", DELETE_COPY)} />
         ) : null}
         <div className="flex justify-end gap-2">
           <DialogClose>Cancel</DialogClose>

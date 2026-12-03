@@ -9,7 +9,7 @@ server gives and the fix.
 |---|---|
 | `required variable CLICKHOUSE_PASSWORD is missing a value: set CLICKHOUSE_PASSWORD in .env` (or `POSTGRES_PASSWORD`, `CRUCIBLE_MASTER_KEY`, `CRUCIBLE_CLICKHOUSE_URL`) | Make `.env` beside the Compose file, as in step 1 of the [quickstart](quickstart.md#1-get-the-compose-file-and-make-env) |
 | `container crucible-ready-1 is unhealthy` | The server has not answered `/readyz` with `ready` for a minute: it is down, or its startup checks fail. `curl -s http://127.0.0.1:8080/readyz` and `docker compose logs crucible` give the reason; once it answers `ready`, the `ready` service turns healthy at its next check, within 10 seconds |
-| `error from registry: denied` while pulling `ghcr.io/elm-os/crucible` | `CRUCIBLE_IMAGE` names an image that is not published: use `latest`, a release line such as `0.1`, or a version such as `0.1.0`, or build the image yourself ([quickstart](quickstart.md#building-the-image-from-source)) |
+| `ghcr.io/elm-os/crucible:<tag>: not found`, `error from registry: denied`, or `pull access denied for <image>, repository does not exist` | `CRUCIBLE_IMAGE` names an image that is not published. Give a published image by its full reference, such as `ghcr.io/elm-os/crucible:0.1.4`, `ghcr.io/elm-os/crucible:0.1` or `ghcr.io/elm-os/crucible:latest`: a bare tag such as `0.1` names no Crucible image. Or build the image yourself ([quickstart](quickstart.md#building-the-image-from-source)) |
 
 ## The configuration is refused
 
@@ -42,6 +42,7 @@ that names a database that is still starting clears by itself.
 | Reason | Fix |
 |---|---|
 | `startup detection (the service users are missing, or were created under a different master key; see --migrate and --master-key-file)` with `AUTHENTICATION_FAILED` | The server runs with another master key than the one this ClickHouse was migrated with. Start it with the original master key |
+| `the migrations ledger in Postgres records ClickHouse migration step 0002_access_service, ... but ClickHouse holds none of them`, or `but no replica in cluster <name> holds any of them` (also from `crucible migrate`, which exits with 1) | The Postgres database holds the ledger of a deployment on another ClickHouse, such as a single-server deployment's beside a new cluster, or this ClickHouse lost its data. Give the new ClickHouse a Postgres database of its own. To keep this database's projects, users and API keys without the old telemetry, stop the servers that use the other ClickHouse, run `DELETE FROM schema_migrations WHERE kind LIKE 'clickhouse%'` in it, and migrate again |
 | `crucible migrate` exits with 1: `ClickHouse migration step 0003_access_workspace changed since the migrations ledger recorded it, and the service identities refuse this server's master key (...), so it is not applied` | The command ran with another master key than the one this ClickHouse was migrated with, and a step changed since then (a new version, or another `sql.statements_per_hour`). Run `crucible migrate` again with the original master key; the other steps are applied |
 | `N of M tables exist; start once with --migrate` | Start once with `--migrate` (Compose always does), or run `crucible migrate` |
 | `this version needs ClickHouse migration step <id>, which the migrations ledger does not record` | The server runs without `--migrate`, and no server of this version has migrated yet. Run `crucible migrate`, or start one server with `--migrate`; within 15 seconds of that the server opens |
@@ -49,6 +50,7 @@ that names a database that is still starting clears by itself.
 | `this server is a ClickHouse Cloud service, which Crucible does not support` | Point `clickhouse.url` at a self-hosted ClickHouse: a single server, or one replica in a cluster ([clustered ClickHouse](clustered.md)) |
 | `the tables in database crucible are replicated, so this server belongs to a cluster; set clickhouse.cluster ...` | Set `clickhouse.cluster` (`CRUCIBLE_CLICKHOUSE_CLUSTER`) to the cluster's name in `remote_servers` |
 | `clickhouse.cluster names cluster <name>, but the tables ... in database crucible are not replicated` | The tables were created for a single server. Unset `clickhouse.cluster` to keep using that server, or point `clickhouse.url` at a cluster whose database `crucible` holds no tables |
+| `replica <host>:9000 (...) in cluster <name> holds tables in database crucible that are not replicated`, or `replicas <host>:9000 (...) and <host>:9000 (...) in cluster <name> hold tables ...` | The replicas the message names hold tables created for a single server, which Crucible's `ON CLUSTER` statements would leave as they are. Put an empty replica in the place of each, or run `DROP DATABASE crucible SYNC` on each of them, which deletes its rows, then migrate again |
 | `the server's remote_servers defines no cluster named <name>`, or `cluster <name> has N shards` | Set `clickhouse.cluster` to the name of a cluster of one shard that holds the replica in `clickhouse.url`, or define that cluster in `remote_servers` on every replica |
 | `the server defines no macro shard or replica`, `the server reaches no ClickHouse Keeper`, or `the server setting distributed_ddl_use_initial_user_and_roles is 0` | Add what the message names to every replica's configuration ([what the cluster needs](clustered.md#point-crucible-at-a-cluster-you-run)) |
 | `the replicas in cluster <name> do not run each other's queries as the user who sent them` | Add a `<secret>` to the cluster's entry in `remote_servers` on every replica, and let every replica reach the others on their native port |
@@ -61,6 +63,19 @@ that names a database that is still starting clears by itself.
 The server also logs a warning at startup when its memory budgets add up to more than 90% of the memory it may
 use, with the amount to give it. With the defaults, give the container at least 2 GiB
 ([operations](operations.md#memory-and-disk)).
+
+## The web UI shows a code
+
+When a page says **If this keeps happening, give your administrator this code**, the request failed on the server
+for a reason the page does not show. The server logs the request with that code as its `request_id`, so the log
+line gives the reason. Search for the code the page showed, such as:
+
+```sh
+docker compose logs crucible | grep 01a2163b-9ad5-78ef-91d3-d9c7b2ebc3a2
+```
+
+A failure the page can explain, such as a missing role, a deleted item, a conflict, a field to fix or a rate
+limit, shows no code.
 
 ## Signing in
 
@@ -83,9 +98,11 @@ use, with the amount to give it. With the defaults, give the container at least 
 | Answer | Fix |
 |---|---|
 | 401 ``send the project's secret key as `Authorization: Bearer <secret key>` `` | Send the key in `Authorization` ([sending traces](../guides/sending-traces.md#authentication)) |
-| 401 `this server does not accept the secret key; check that it was copied whole and that the server lists it` | Check the key. A key made with `crucible admin create-key` reaches a running server within 5 seconds |
+| 401 `this server does not accept the secret key; check that it was copied whole and that the server lists it` | The key is unknown, revoked or expired. Check the key. A key made with `crucible admin create-key` reaches a running server within 5 seconds |
+| 403 (gRPC `PERMISSION_DENIED`) ``this key lacks the `ingest` scope (it has: read); a project admin can make a key that has it with `crucible admin create-key --project <project> --scopes ingest,read`, or with "scopes" in POST /api/v1/projects/{project_id}/api-keys`` | The key lacks the `ingest` scope: send with a key that has it, made as the message says |
 | 413 | The body is above 67,043,328 bytes after gzip is inflated, or holds more than 50,000 spans: send smaller batches |
 | 415 | Send `application/x-protobuf` or `application/json`, plain or gzip |
+| 415 from port 4317: `this listener takes OTLP over gRPC (Content-Type: application/grpc), and this request is not gRPC` | The exporter sends OTLP over HTTP to the gRPC port. Set `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc`, or send to port 4318 |
 | 429 or 503 with `Retry-After` | The server is busy, starting, or protecting its disk: retry after the delay. A 503 that lasts means the write-ahead log is not draining; check `/readyz`, ClickHouse and the disk ([operations](operations.md#memory-and-disk)) |
 | 200 with `partialSuccess` | Some spans were rejected: an all-zero or missing trace or span id, or a start more than 400 days ago. A retry is rejected the same way |
 
@@ -94,9 +111,13 @@ use, with the amount to give it. With the defaults, give the container at least 
 | Answer | Fix |
 |---|---|
 | 404 `not_found` for a project you can see in the UI | The key belongs to another project: each key reads only its own |
-| 403 ``this needs the `manage` permission on the project; ask a project admin`` (or another permission) | The role or the key's scopes do not allow it ([security](security.md#api-keys-and-roles)) |
+| 403 ``this needs the `manage` permission on the project; ask a project admin`` (or another permission) | The signed-in person's role does not allow it ([security](security.md#api-keys-and-roles)) |
+| 403 ``this key lacks the `<scope>` scope (it has: ...)``, or 403 `key_scope_missing` from `/mcp` | The key lacks the scope the request needs. Make a key that has it, as the message says ([security](security.md#making-a-key-with-fewer-scopes)) |
+| 403 ``API keys never have the `<permission>` permission that this needs; sign in as ...`` | No key may do this, such as saving a query: sign in as the role the message names |
 | 422 `query_too_broad`: `the window is longer than the project's maximum of 30 days` | Ask for a window of at most 30 days |
+| 422 `query_too_broad` for a read with a very long filter value, and the server log warns `a read was not sent and fails as query_too_broad` | One value of the read, such as a filter value, is longer than 131,072 bytes, ClickHouse's default `http_max_field_value_size`, so Crucible does not send it. Narrow the filter to shorter values |
 | 400 `cursor_invalid` | The cursor expired (after 24 hours) or belongs to another query: start again from the first page |
+| An export of 129 spans or more stays `queued`, with Crucible 0.1.3 | Some of 0.1.3's export statements carry more fields than ClickHouse's default `http_max_fields` of 1,000. Set `http_max_fields` (for example 100000) in ClickHouse's default profile, in a file under `users.d`, and restart ClickHouse (`SYSTEM RELOAD CONFIG` is not enough); the exports complete on their next attempt, with no Crucible restart |
 | 428 `precondition_required` or 412 `precondition_failed` | Read the resource again and send its `ETag` in `If-Match` |
 | 503 `telemetry_store_unavailable` | ClickHouse is not configured, or not reachable and the recent-span index cannot answer the read |
 | 504 `query_timeout` | The read hit its time limit. A read made with an API key or through the MCP server runs under a 5-second limit, and first waits, within its deadline, for one of the 16 ClickHouse statements that each Crucible server allows these reads at once; with several servers, a read that ClickHouse refuses because their reads together reached its 16 is sent again within the same deadline ([rate limits](../api/README.md#rate-limits)): narrow the time range, or send fewer reads at once. A metrics query, such as a dashboard widget's, also waits within its deadline for one of its project's `metrics.queries_per_project` turns (4 by default): show fewer widgets at once, or raise the setting ([configuration](configuration.md)) |
@@ -120,4 +141,4 @@ use, with the amount to give it. With the defaults, give the container at least 
 | `sql_invalid`: `Use a table from the schema browser, for example crucible_sql.spans` | Query the `crucible_sql.*` views, not Crucible's own tables |
 | `sql_invalid`: `The workspace is read-only: start the query with SELECT or WITH` | The workspace reads only |
 | `sql_quota_exceeded` (429) | Wait for the next hour, or raise `sql.statements_per_hour` and restart the server |
-| 403 ``this needs the `run_sql` permission`` | Ad hoc SQL needs the member role, or a key with the `sql` scope |
+| 403 ``this needs the `run_sql` permission``, or ``this key lacks the `sql` scope`` | Ad hoc SQL needs the member role, or a key with the `sql` scope |

@@ -13,6 +13,7 @@ import type { ApiKey } from "./generated/ApiKey";
 import type { ApiKeyCreate } from "./generated/ApiKeyCreate";
 import type { ApiKeyCreated } from "./generated/ApiKeyCreated";
 import type { ApiKeyList } from "./generated/ApiKeyList";
+import type { ApiKeyPatch } from "./generated/ApiKeyPatch";
 import type { AuthProvider } from "./generated/AuthProvider";
 import type { AuthProviderCreate } from "./generated/AuthProviderCreate";
 import type { AuthProviderList } from "./generated/AuthProviderList";
@@ -27,6 +28,7 @@ import type { DashboardCreate } from "./generated/DashboardCreate";
 import type { DashboardDuplicate } from "./generated/DashboardDuplicate";
 import type { DashboardList } from "./generated/DashboardList";
 import type { DashboardPatch } from "./generated/DashboardPatch";
+import type { DataBounds } from "./generated/DataBounds";
 import type { DeletionRequest } from "./generated/DeletionRequest";
 import type { DeletionRequestCreate } from "./generated/DeletionRequestCreate";
 import type { DeletionRequestList } from "./generated/DeletionRequestList";
@@ -74,6 +76,10 @@ import type { PayloadParams } from "./generated/PayloadParams";
 import type { Project } from "./generated/Project";
 import type { ProjectCreate } from "./generated/ProjectCreate";
 import type { ProjectList } from "./generated/ProjectList";
+import type { ProjectMember } from "./generated/ProjectMember";
+import type { ProjectMemberAdd } from "./generated/ProjectMemberAdd";
+import type { ProjectMemberList } from "./generated/ProjectMemberList";
+import type { ProjectMemberPatch } from "./generated/ProjectMemberPatch";
 import type { ProjectPatch } from "./generated/ProjectPatch";
 import type { Retention } from "./generated/Retention";
 import type { RetentionUpdate } from "./generated/RetentionUpdate";
@@ -220,6 +226,11 @@ export async function checkConnection(connection: Connection): Promise<Connectio
 
 function projectPath(project: string, rest: string): string {
   return `/projects/${encodeURIComponent(project)}${rest}`;
+}
+
+// The first and last minute with spans, and with MCP operations on each side; null when there are none.
+export function getDataBounds(project: string, signal?: AbortSignal): Promise<DataBounds> {
+  return apiGet(projectPath(project, "/data-bounds"), {}, signal);
 }
 
 export function listTraces(
@@ -683,6 +694,36 @@ export async function removeOrgMember(userId: string): Promise<void> {
   await call(`/org/members/${encodeURIComponent(userId)}`, "session", { method: "DELETE" });
 }
 
+export async function listProjectMembers(
+  project: string,
+  signal?: AbortSignal,
+): Promise<ProjectMemberList> {
+  const path = projectPath(project, "/members");
+  return read<ProjectMemberList>(await call(path, "session", { signal }));
+}
+
+export async function addProjectMember(
+  project: string,
+  body: ProjectMemberAdd,
+): Promise<ProjectMember> {
+  const path = projectPath(project, "/members");
+  return read<ProjectMember>(await call(path, "session", { method: "POST", body }));
+}
+
+export async function setProjectMemberRole(
+  project: string,
+  userId: string,
+  body: ProjectMemberPatch,
+): Promise<ProjectMember> {
+  const path = projectPath(project, `/members/${encodeURIComponent(userId)}`);
+  return read<ProjectMember>(await call(path, "session", { method: "PATCH", body }));
+}
+
+export async function removeProjectMember(project: string, userId: string): Promise<void> {
+  const path = projectPath(project, `/members/${encodeURIComponent(userId)}`);
+  await call(path, "session", { method: "DELETE" });
+}
+
 export async function listInvitations(signal?: AbortSignal): Promise<InvitationList> {
   return read<InvitationList>(await call("/org/invitations", "session", { signal }));
 }
@@ -776,6 +817,16 @@ export async function revokeApiKey(
 ): Promise<void> {
   const path = projectPath(project, `/api-keys/${encodeURIComponent(key.id)}`);
   await call(path, "session", { method: "DELETE", version: key.version });
+}
+
+export async function patchApiKey(
+  project: string,
+  key: Pick<ApiKey, "id" | "version">,
+  body: ApiKeyPatch,
+): Promise<ApiKey> {
+  const path = projectPath(project, `/api-keys/${encodeURIComponent(key.id)}`);
+  const init: Init = { method: "PATCH", body, version: key.version };
+  return read<ApiKey>(await call(path, "session", init));
 }
 
 // Alert rules and channels (contract 12.6). Reads go as telemetry reads do; writes need a session.

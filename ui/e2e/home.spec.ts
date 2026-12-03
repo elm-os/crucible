@@ -1,4 +1,7 @@
+import type { Request } from "@playwright/test";
 import {
+  BOUNDS_PATH,
+  dataBounds,
   expect,
   expectAccessible,
   json,
@@ -6,8 +9,12 @@ import {
   measuresOf,
   metrics,
   PROJECT,
+  PROJECTS_PATH,
   problem,
   SERVER_TEXT,
+  SESSION_PATH,
+  sessionInfo,
+  signedIn,
   test,
 } from "./fixtures";
 
@@ -39,6 +46,11 @@ function answer(measures: string[]) {
 }
 
 const region = (name: string) => ({ name, exact: true });
+
+// A project with traces and MCP operations, unless a test answers its own data bounds.
+test.beforeEach(({ api }) => {
+  api.on(BOUNDS_PATH, json(dataBounds({ spans: true, server: true })));
+});
 
 test.describe("home: tiles and charts", () => {
   test("loading: every tile and chart holds its place and is announced", async ({ page, api }) => {
@@ -121,11 +133,76 @@ test.describe("home: tiles and charts", () => {
     await expect(cost).toContainText("No data in the last 30 days.");
   });
 
-  test("static: the set-up steps render whatever the API answers", async ({ page, api }) => {
+  test("a project with no data shows the set-up steps whatever the tiles answer", async ({
+    page,
+    api,
+  }) => {
     api.on(METRICS_PATH, problem(503, "telemetry_store_unavailable"));
+    api.on(BOUNDS_PATH, json(dataBounds()));
     await page.goto(`/home/?project=${PROJECT}`);
     const setup = page.getByRole("region", region("Set up"));
     await expect(setup.getByRole("listitem")).toHaveCount(4);
     await expect(setup).toContainText("Send your first trace");
+  });
+});
+
+test.describe("home: in no project", () => {
+  const NEW_ID = "0193a1b2-7c3d-7e4f-8a5b-6c7d8e9f0a3d";
+
+  test("an owner is told the organization has no projects, and New project opens the new project's API keys page", async ({
+    page,
+    api,
+  }) => {
+    const empty = sessionInfo({ projects: [] });
+    signedIn(api, empty);
+    await page.goto("/home/");
+    const card = page.getByRole("region", region("Projects"));
+    await expect(card).toContainText("This organization has no projects.");
+    await expect(card).toContainText("Create one with New project.");
+    await expect(page.getByRole("region", region("Traces"))).toHaveCount(0);
+    await expectAccessible(page, "home in no project");
+
+    await card.getByRole("button", { name: "New project" }).click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await dialog.getByLabel("Name", { exact: true }).fill("Payments API");
+    const created = {
+      id: NEW_ID,
+      name: "Payments API",
+      slug: "payments-api",
+      role: "admin",
+      permissions: ["read", "manage"],
+    };
+    const posts: Request[] = [];
+    api.on(PROJECTS_PATH, (route) => {
+      if (route.request().method() !== "POST") return route.fulfill(json({ data: [] }));
+      posts.push(route.request());
+      return route.fulfill(json({ ...created, version: 1 }, 201));
+    });
+    api.on(SESSION_PATH, json({ ...empty, projects: [created] }));
+    api.on(new RegExp(`/api/v1/projects/${NEW_ID}/api-keys$`), json({ data: [] }));
+    await dialog.getByRole("button", { name: "Create project" }).click();
+
+    await expect(page).toHaveURL(new RegExp(`/settings/api-keys/?\\?project=${NEW_ID}$`));
+    await expect(
+      page.getByRole("region", { name: "API keys for Payments API" }).getByText("No API keys yet."),
+    ).toBeVisible();
+    expect(posts[0]?.postDataJSON()).toEqual({ name: "Payments API", slug: "payments-api" });
+    // Home never showed the new project's tiles on the way there.
+    expect(api.calls.filter((call) => call.includes(`/projects/${NEW_ID}/metrics`))).toEqual([]);
+  });
+
+  test("a member is told to ask an owner or admin, and Home asks for no project data", async ({
+    page,
+    api,
+  }) => {
+    const session = sessionInfo({ projects: [] });
+    signedIn(api, { ...session, org: { ...session.org, role: "member" } });
+    await page.goto("/home/");
+    const card = page.getByRole("region", region("Projects"));
+    await expect(card).toContainText("You aren't in any project.");
+    await expect(card).toContainText("Ask an organization owner or admin to add you to one.");
+    await expect(page.getByRole("button", { name: "New project" })).toHaveCount(0);
+    expect(api.calls.filter((call) => call.includes("/projects/"))).toEqual([]);
+    await expectAccessible(page, "home in no project for a member");
   });
 });

@@ -19,6 +19,7 @@ import { Section, SectionFrame } from "@/components/section";
 import { scopedHref } from "@/components/shell/nav";
 import { currentAuth, setAuth, useAuth } from "@/lib/auth";
 import { useProject } from "@/lib/project";
+import { ProjectMembers } from "./project-members";
 
 const TITLE = "Project details";
 const PROJECTS_KEY = ["projects"];
@@ -43,11 +44,11 @@ export function ProjectSettings() {
     return (
       <SectionFrame title={TITLE}>
         {org.role === "owner" || org.role === "admin" ? (
-          <EmptyState kind="first-use" title="This organization has no projects yet.">
+          <EmptyState kind="first-use" title="This organization has no projects.">
             Create one with New project. Its name, slug and id then show here.
           </EmptyState>
         ) : (
-          <EmptyState kind="unavailable" title="You aren't in any project yet.">
+          <EmptyState kind="unavailable" title="You aren't in any project.">
             Ask an organization owner or admin to add you to one.
           </EmptyState>
         )}
@@ -67,6 +68,9 @@ export function ProjectSettings() {
   return (
     <div className="flex flex-col gap-6">
       <DetailsSection access={access} />
+      {access.permissions.includes("manage") ? (
+        <ProjectMembers key={access.id} project={access} self={auth.session.user.id} />
+      ) : null}
       <RelatedSettings name={access.name} />
     </div>
   );
@@ -242,10 +246,7 @@ function RenameForm({ project }: { project: Project }) {
         <FieldError match={fieldFailed(failure, "name")}>Use 1 to 200 characters.</FieldError>
       </Field>
       {failure ? (
-        <FormAlert
-          copy={failureCopy(failure, "Couldn't rename the project.", RENAME_COPY)}
-          requestId={failure.requestId}
-        />
+        <FormAlert copy={failureCopy(failure, "Couldn't rename the project.", RENAME_COPY)} />
       ) : null}
       <div className="flex flex-wrap items-center gap-3">
         <Button

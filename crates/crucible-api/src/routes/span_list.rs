@@ -92,24 +92,30 @@ fn span_page(
             .data
             .iter()
             .map(|span| {
+                let summary = &span.summary;
                 let mut s = Saturation::default();
                 wire::SpanListItem {
-                    trace_id: span.trace_id.to_string(),
-                    span_id: span.span_id.to_string(),
-                    parent_span_id: (span.parent_span_id != SpanId::ZERO)
-                        .then(|| span.parent_span_id.to_string()),
-                    name: span.name.to_string(),
-                    observation_type: span.observation_type.into(),
-                    start_time: span.start_time.to_string(),
-                    duration_us: s.u64(micros_between(span.start_time, span.end_time)),
-                    status_code: span.status_code.into(),
-                    level: span.level.into(),
-                    model: span.model.to_string(),
-                    environment: span.environment.to_string(),
-                    user_id: span.user_id.to_string(),
-                    session_id: span.session_id.to_string(),
-                    total_cost_usd: usd_from_nanos(span.total_cost_nusd.nanos()),
-                    total_tokens: s.u64(span.total_tokens),
+                    trace_id: summary.trace_id.to_string(),
+                    span_id: summary.span_id.to_string(),
+                    parent_span_id: (summary.parent_span_id != SpanId::ZERO)
+                        .then(|| summary.parent_span_id.to_string()),
+                    name: summary.name.to_string(),
+                    service_name: span.service_name().map(str::to_owned),
+                    service_version: span.service_version().map(str::to_owned),
+                    observation_type: summary.observation_type.into(),
+                    start_time: summary.start_time.to_string(),
+                    duration_us: s.u64(micros_between(summary.start_time, summary.end_time)),
+                    status_code: summary.status_code.into(),
+                    status_message: span.status_message().map(str::to_owned),
+                    level: summary.level.into(),
+                    model: summary.model.to_string(),
+                    model_requested: span.model_requested().map(str::to_owned),
+                    environment: summary.environment.to_string(),
+                    user_id: summary.user_id.to_string(),
+                    session_id: summary.session_id.to_string(),
+                    total_cost_usd: usd_from_nanos(summary.total_cost_nusd.nanos()),
+                    cost_source: span.cost_source().map(Into::into),
+                    total_tokens: s.u64(summary.total_tokens),
                     saturated: s.saturated(),
                 }
             })

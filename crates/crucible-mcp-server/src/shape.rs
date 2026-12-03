@@ -124,6 +124,11 @@ pub(crate) struct SpanRow {
     parent_span_id: Option<String>,
     /// The span name.
     name: String,
+    /// The service that sent the span, from its resource's `service.name`; empty when the resource named none.
+    /// Null while the span is only in the recent index, or when it was left out to keep the result small.
+    service_name: Option<String>,
+    /// The version of that service, from `service.version`, null like `service_name`.
+    service_version: Option<String>,
     /// `span`, `generation`, `event`, `embedding`, `agent`, `tool`, `chain`, `retriever`, `evaluator` or
     /// `guardrail`.
     observation_type: &'static str,
@@ -135,12 +140,22 @@ pub(crate) struct SpanRow {
     duration_us: u64,
     /// `unset`, `ok` or `error`.
     status_code: &'static str,
+    /// The status message, cut to its first 1,024 bytes; empty when the span set none. Null while the span is
+    /// only in the recent index (the seconds after it arrived) or when it was left out to keep the result small.
+    status_message: Option<String>,
     /// `debug`, `default`, `warning` or `error`.
     level: &'static str,
     /// The model that answered, for a generation.
     model: String,
+    /// The model the request named, which prices a span whose provider reported no model; empty when none.
+    /// Null while the span is only in the recent index, or when it was left out to keep the result small.
+    model_requested: Option<String>,
     /// The cost in USD.
     total_cost_usd: f64,
+    /// Where the cost came from: `calculated` from the price table, `provided` with the span, or `none` when it
+    /// was not priced (no model named, a model the price table lacks, or no usage). Null while the span is only
+    /// in the recent index.
+    cost_source: Option<&'static str>,
     /// Input tokens.
     input_tokens: u64,
     /// Output tokens.
@@ -155,7 +170,8 @@ pub(crate) struct SpanRow {
     input_preview: Option<String>,
     /// The first 1,024 bytes of the output, null like `input_preview`.
     output_preview: Option<String>,
-    /// True when the previews were left out because the span alone came near the result cap.
+    /// True when the previews, the status message, the requested model and the service were left out because the
+    /// span alone came near the result cap.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     previews_omitted: bool,
     /// True when a count above 2^53 - 1 was clamped there.
@@ -172,6 +188,8 @@ impl SpanRow {
             parent_span_id: (summary.parent_span_id != SpanId::ZERO)
                 .then(|| summary.parent_span_id.to_string()),
             name: summary.name.to_string(),
+            service_name: span.service_name().map(str::to_owned),
+            service_version: span.service_version().map(str::to_owned),
             observation_type: summary.observation_type.as_str(),
             start_time: summary.start_time.to_string(),
             end_time: summary.end_time.to_string(),
@@ -179,9 +197,12 @@ impl SpanRow {
                 .u64(micros_between(summary.start_time, summary.end_time))
                 .get(),
             status_code: summary.status_code.as_str(),
+            status_message: span.status_message().map(str::to_owned),
             level: summary.level.as_str(),
             model: summary.model.to_string(),
+            model_requested: span.model_requested().map(str::to_owned),
             total_cost_usd: usd_from_nanos(summary.total_cost_nusd.nanos()),
+            cost_source: span.cost_source().map(|source| source.as_str()),
             input_tokens: s.u64(summary.input_tokens).get(),
             output_tokens: s.u64(summary.output_tokens).get(),
             total_tokens: s.u64(summary.total_tokens).get(),
@@ -193,15 +214,21 @@ impl SpanRow {
         }
     }
 
-    /// Leaves the previews out.
+    /// Leaves out the text that only the store keeps: the previews, the status message, the requested model and
+    /// the service.
     pub(crate) fn lighten(&mut self) {
         self.input_preview = None;
         self.output_preview = None;
+        self.status_message = None;
+        self.model_requested = None;
+        self.service_name = None;
+        self.service_version = None;
         self.previews_omitted = true;
     }
 
-    /// The largest span row: its name, model and previews at the caps of contract 3.1 (1,024, 256 and 1,024
-    /// bytes), all control characters, which JSON escapes most.
+    /// The largest span row: its name, service name and version, status message, model, requested model and
+    /// previews at the caps of contract 3.1 and of the read (1,024, 256, 256, 1,024, 256, 256 and 1,024 bytes), all
+    /// control characters, which JSON escapes most.
     #[cfg(test)]
     pub(crate) fn at_caps() -> Self {
         let control = |bytes: usize| "\u{1}".repeat(bytes);
@@ -209,14 +236,19 @@ impl SpanRow {
             span_id: "000000000000000a".to_owned(),
             parent_span_id: Some("0000000000000001".to_owned()),
             name: control(1_024),
+            service_name: Some(control(256)),
+            service_version: Some(control(256)),
             observation_type: "generation",
             start_time: "2026-11-17T09:29:00.000000Z".to_owned(),
             end_time: "2026-11-17T09:29:01.250000Z".to_owned(),
             duration_us: 1_250_000,
             status_code: "error",
+            status_message: Some(control(1_024)),
             level: "error",
             model: control(256),
+            model_requested: Some(control(256)),
             total_cost_usd: 0.000_123_4,
+            cost_source: Some("calculated"),
             input_tokens: 1_234,
             output_tokens: 567,
             total_tokens: 1_801,
@@ -326,6 +358,11 @@ pub(crate) struct SpanListRow {
     parent_span_id: Option<String>,
     /// The span name.
     name: String,
+    /// The service that sent the span, from its resource's `service.name`; empty when the resource named none.
+    /// Null while the span is only in the recent index.
+    service_name: Option<String>,
+    /// The version of that service, from `service.version`, null like `service_name`.
+    service_version: Option<String>,
     /// `span`, `generation`, `event`, `embedding`, `agent`, `tool`, `chain`, `retriever`, `evaluator` or
     /// `guardrail`.
     observation_type: &'static str,
@@ -335,10 +372,16 @@ pub(crate) struct SpanListRow {
     duration_us: u64,
     /// `unset`, `ok` or `error`.
     status_code: &'static str,
+    /// The status message, cut to its first 1,024 bytes; empty when the span set none. Null while the span is
+    /// only in the recent index (the seconds after it arrived).
+    status_message: Option<String>,
     /// `debug`, `default`, `warning` or `error`.
     level: &'static str,
     /// The model that answered, for a generation.
     model: String,
+    /// The model the request named, which prices a span whose provider reported no model; empty when none.
+    /// Null while the span is only in the recent index.
+    model_requested: Option<String>,
     /// The span's environment.
     environment: String,
     /// The user the span names; empty when none.
@@ -347,6 +390,10 @@ pub(crate) struct SpanListRow {
     session_id: String,
     /// The cost in USD.
     total_cost_usd: f64,
+    /// Where the cost came from: `calculated` from the price table, `provided` with the span, or `none` when it
+    /// was not priced (no model named, a model the price table lacks, or no usage). Null while the span is only
+    /// in the recent index.
+    cost_source: Option<&'static str>,
     /// Total tokens.
     total_tokens: u64,
     /// True when a count above 2^53 - 1 was clamped there.
@@ -359,27 +406,35 @@ impl SpanListRow {
         page.data
             .iter()
             .map(|span| {
+                let summary = &span.summary;
                 let mut s = Saturation::default();
                 let row = Self {
-                    trace_id: span.trace_id.to_string(),
-                    span_id: span.span_id.to_string(),
-                    parent_span_id: (span.parent_span_id != SpanId::ZERO)
-                        .then(|| span.parent_span_id.to_string()),
-                    name: span.name.to_string(),
-                    observation_type: span.observation_type.as_str(),
-                    start_time: span.start_time.to_string(),
-                    duration_us: s.u64(micros_between(span.start_time, span.end_time)).get(),
-                    status_code: span.status_code.as_str(),
-                    level: span.level.as_str(),
-                    model: span.model.to_string(),
-                    environment: span.environment.to_string(),
-                    user_id: span.user_id.to_string(),
-                    session_id: span.session_id.to_string(),
-                    total_cost_usd: usd_from_nanos(span.total_cost_nusd.nanos()),
-                    total_tokens: s.u64(span.total_tokens).get(),
+                    trace_id: summary.trace_id.to_string(),
+                    span_id: summary.span_id.to_string(),
+                    parent_span_id: (summary.parent_span_id != SpanId::ZERO)
+                        .then(|| summary.parent_span_id.to_string()),
+                    name: summary.name.to_string(),
+                    service_name: span.service_name().map(str::to_owned),
+                    service_version: span.service_version().map(str::to_owned),
+                    observation_type: summary.observation_type.as_str(),
+                    start_time: summary.start_time.to_string(),
+                    duration_us: s
+                        .u64(micros_between(summary.start_time, summary.end_time))
+                        .get(),
+                    status_code: summary.status_code.as_str(),
+                    status_message: span.status_message().map(str::to_owned),
+                    level: summary.level.as_str(),
+                    model: summary.model.to_string(),
+                    model_requested: span.model_requested().map(str::to_owned),
+                    environment: summary.environment.to_string(),
+                    user_id: summary.user_id.to_string(),
+                    session_id: summary.session_id.to_string(),
+                    total_cost_usd: usd_from_nanos(summary.total_cost_nusd.nanos()),
+                    cost_source: span.cost_source().map(|source| source.as_str()),
+                    total_tokens: s.u64(summary.total_tokens).get(),
                     saturated: s.saturated(),
                 };
-                ((span.start_time, span.span_id), row)
+                ((summary.start_time, summary.span_id), row)
             })
             .collect()
     }
@@ -580,14 +635,19 @@ mod tests {
             span_id: "000000000000000a".to_owned(),
             parent_span_id: Some("0000000000000001".to_owned()),
             name,
+            service_name: Some(String::new()),
+            service_version: Some(String::new()),
             observation_type: "generation",
             start_time: "2026-11-17T09:29:00.000000Z".to_owned(),
             end_time: "2026-11-17T09:29:01.250000Z".to_owned(),
             duration_us: 1_250_000,
             status_code: "ok",
+            status_message: Some(String::new()),
             level: "default",
             model,
+            model_requested: Some(String::new()),
             total_cost_usd: 0.000_123_4,
+            cost_source: Some("calculated"),
             input_tokens: 1_234,
             output_tokens: 567,
             total_tokens: 1_801,
@@ -595,6 +655,34 @@ mod tests {
             input_preview: preview.clone(),
             output_preview: preview,
             previews_omitted: false,
+            saturated: false,
+        }
+    }
+
+    /// The largest row of the span list: its text fields at the caps of contract 3.1 and of the read, all
+    /// control characters.
+    fn list_row_at_caps() -> SpanListRow {
+        SpanListRow {
+            trace_id: "a5a5a5a5a5a5a5a50000000000000001".to_owned(),
+            span_id: "000000000000000a".to_owned(),
+            parent_span_id: Some("0000000000000001".to_owned()),
+            name: control(1_024),
+            service_name: Some(control(256)),
+            service_version: Some(control(256)),
+            observation_type: "generation",
+            start_time: "2026-11-17T09:29:00.000000Z".to_owned(),
+            duration_us: 1_250_000,
+            status_code: "error",
+            status_message: Some(control(1_024)),
+            level: "error",
+            model: control(256),
+            model_requested: Some(control(256)),
+            environment: control(128),
+            user_id: control(512),
+            session_id: control(512),
+            total_cost_usd: 0.000_123_4,
+            cost_source: Some("calculated"),
+            total_tokens: 1_801,
             saturated: false,
         }
     }
@@ -627,9 +715,15 @@ mod tests {
 
     #[test]
     fn a_row_at_the_field_caps_fits_a_result_on_its_own() {
-        // The caps of contract 3.1: a name of 1,024 bytes, a model of 256 and previews of 1,024.
-        let span = SpanRow::at_caps();
+        // The caps of contract 3.1: a name of 1,024 bytes, models and the service of 256 and previews of 1,024,
+        // and a status message read to 1,024 bytes. A span row at every cap is larger than a result; without what
+        // only the store keeps, it fits.
+        let mut span = SpanRow::at_caps();
+        assert_eq!(rows_per_result(&span), 0);
+        span.lighten();
         assert!(rows_per_result(&span) >= 1);
+        // A list row has nothing to leave out, so it fits whole.
+        assert!(rows_per_result(&list_row_at_caps()) >= 1);
         // 64 tags of 256 bytes are what can outgrow a result; a trace without them fits.
         let mut trace = trace_row(control, vec![control(256); 64]);
         assert_eq!(rows_per_result(&trace), 0);

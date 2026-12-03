@@ -102,7 +102,8 @@ test.describe("sign in", () => {
       await fillAndSubmit(page, "a wrong password");
       const alert = alertIn(page);
       await expect(alert).toContainText(title);
-      await expect(alert).toContainText(`req-${code}`);
+      // Each is an outcome the person can act on, so no code for an administrator.
+      await expect(alert).not.toContainText(`req-${code}`);
       await expect(page.getByText(SERVER_TEXT)).toHaveCount(0);
       await expect(page).toHaveURL(/\/login\/$/);
     }
@@ -252,7 +253,8 @@ test.describe("sessions", () => {
 
     const logouts = capture(api, /\/api\/v1\/auth\/logout$/, { status: 204 });
     api.on(PROVIDERS_PATH, json(signInOptions()));
-    await banner.getByRole("button", { name: "Sign out" }).click();
+    await banner.getByRole("button", { name: "Ada Lovelace" }).click();
+    await page.getByRole("menuitem", { name: "Sign out" }).click();
     await expect(page).toHaveURL(/\/login\/$/);
     expect(logouts[0]?.headers()["x-crucible-csrf"]).toBe(CSRF);
   });

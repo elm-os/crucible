@@ -179,7 +179,7 @@ fn span_list(world: &World) -> Vec<SpanId> {
         cursor: None,
     };
     let page = run(world.service.span_list(&ctx(1), query)).unwrap();
-    let mut ids: Vec<SpanId> = page.data.iter().map(|span| span.span_id).collect();
+    let mut ids: Vec<SpanId> = page.data.iter().map(|span| span.summary.span_id).collect();
     ids.sort_unstable();
     ids
 }

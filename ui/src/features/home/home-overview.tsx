@@ -2,14 +2,16 @@
 
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Button } from "@ui-sdk/react/button";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import type { MetricsResponse } from "@/api/generated/MetricsResponse";
+import type { OrgRole } from "@/api/generated/OrgRole";
 import { EmptyState } from "@/components/empty-state";
-import { TodoIcon } from "@/components/icons";
 import { Section, SectionFrame } from "@/components/section";
 import { isWhole, MetaNotice } from "@/components/status";
 import { TimeSeriesChart } from "@/components/time-series-chart";
-import { formatCost, formatCount, formatDuration } from "@/lib/format";
+import { NewProjectControl } from "@/features/settings/new-project";
+import { useAuth } from "@/lib/auth";
+import { formatCost, formatCount, formatDuration, formatDurationAxis } from "@/lib/format";
 import { useProject } from "@/lib/project";
 import { RANGE_PHRASE, type Range, useTimeRange } from "@/lib/time-range";
 import { type ChartSeries, chartModel } from "@/primitives/chart/chart-model";
@@ -22,25 +24,42 @@ import {
   total,
   useHomeMetrics,
 } from "./home-metrics";
-
-const SETUP_STEPS = [
-  { id: "api-key", title: "Create an API key", body: "Create one in Settings, under API keys." },
-  {
-    id: "first-trace",
-    title: "Send your first trace",
-    body: "Point an OpenTelemetry exporter at this server's OTLP endpoint.",
-  },
-  {
-    id: "mcp-server",
-    title: "Instrument an MCP server",
-    body: "Wrap the server with a Crucible SDK, or run it behind the Crucible proxy.",
-  },
-  { id: "invite", title: "Invite your team", body: "Invite people in Settings, under Members." },
-] as const;
+import { placement, useSetupSteps } from "./home-setup";
+import { SetupCard } from "./setup-card";
 
 const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
 
+// Home reads one project's data: a session in no project is told what to do instead, and asks for nothing.
 export function HomeOverview() {
+  const auth = useAuth();
+  // Read once: New project here gives the session a project and then opens its API keys page, so Home
+  // never swaps to that project's tiles, or asks for its numbers, on the way there.
+  const [noProject] = useState(() => auth.mode === "session" && auth.session.projects.length === 0);
+  if (noProject && auth.mode === "session") return <NoProject role={auth.session.org.role} />;
+  return <ProjectOverview />;
+}
+
+function NoProject({ role }: { role: OrgRole }) {
+  return (
+    <SectionFrame title="Projects">
+      {role === "owner" || role === "admin" ? (
+        <EmptyState
+          kind="first-use"
+          title="This organization has no projects."
+          action={<NewProjectControl />}
+        >
+          Create one with New project.
+        </EmptyState>
+      ) : (
+        <EmptyState kind="unavailable" title="You aren't in any project.">
+          Ask an organization owner or admin to add you to one.
+        </EmptyState>
+      )}
+    </SectionFrame>
+  );
+}
+
+function ProjectOverview() {
   const project = useProject();
   const [range, setRange] = useTimeRange(project);
   const traces = useHomeMetrics(project, range, "traces");
@@ -48,10 +67,13 @@ export function HomeOverview() {
   const tokens = useHomeMetrics(project, range, "tokens");
   const errors = useHomeMetrics(project, range, "errors");
   const latency = useHomeMetrics(project, range, "latency");
+  const setup = useSetupSteps(project);
+  const setupAt = placement(setup);
   const widen = () => setRange("30d");
 
   return (
     <div className="flex flex-col gap-6">
+      {setupAt === "first" ? <SetupCard steps={setup} /> : null}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
         <Tile title="Traces" which="traces" query={traces} range={range} onWiden={widen}>
           {(response) => (
@@ -111,6 +133,7 @@ export function HomeOverview() {
             <TimeSeriesChart
               title="Traces per bucket"
               form="bar"
+              summable
               series={response.series.map((s) => chartSeries(s, "Traces"))}
               format={formatCount}
             />
@@ -126,47 +149,33 @@ export function HomeOverview() {
           {(response) => (
             <TimeSeriesChart
               title="Spans and errors per bucket"
+              summable
               series={response.series.map((s, i) => chartSeries(s, i === 0 ? "Spans" : "Errors"))}
               format={formatCount}
             />
           )}
         </ChartSection>
-        <ChartSection
-          title="Latency percentiles"
-          which="latency"
-          query={latency}
-          range={range}
-          onWiden={widen}
-        >
-          {(response) => (
-            <TimeSeriesChart
-              title="Span latency percentiles per bucket"
-              family
-              series={response.series.map((s) => chartSeries(s, s.aggregation))}
-              format={(us) => formatDuration(us)}
-            />
-          )}
-        </ChartSection>
+        <div className="lg:col-span-2">
+          <ChartSection
+            title="Latency percentiles"
+            which="latency"
+            query={latency}
+            range={range}
+            onWiden={widen}
+          >
+            {(response) => (
+              <TimeSeriesChart
+                title="Span latency percentiles per bucket"
+                family
+                series={response.series.map((s) => chartSeries(s, s.aggregation))}
+                format={(us) => formatDuration(us)}
+                axisFormat={formatDurationAxis}
+              />
+            )}
+          </ChartSection>
+        </div>
       </div>
-      <SectionFrame title="Set up">
-        <ol className="flex flex-col">
-          {SETUP_STEPS.map((step) => (
-            <li
-              key={step.id}
-              className="flex items-start gap-3 border-t border-ash-border py-3 first:border-t-0"
-            >
-              <TodoIcon className="mt-0.5 shrink-0 text-ink-soft" />
-              <div className="flex flex-col gap-0.5">
-                <p className="text-data font-medium">
-                  {step.title}
-                  <span className="ms-2 text-label font-normal text-ink-soft">To do</span>
-                </p>
-                <p className="text-label text-ink-soft">{step.body}</p>
-              </div>
-            </li>
-          ))}
-        </ol>
-      </SectionFrame>
+      {setupAt === "last" ? <SetupCard steps={setup} /> : null}
     </div>
   );
 }
@@ -204,6 +213,7 @@ function MetricsSection({
       title={title}
       query={query}
       skeleton={skeleton}
+      fill={compact}
       // No data counts as empty only when the answer is whole; otherwise spans may exist unseen.
       isEmpty={(response) => noData(response, which) && isWhole(response.meta)}
       empty={<NoData title={title} range={range} onWiden={onWiden} compact={compact} />}
@@ -279,21 +289,32 @@ function Headline({
   caption: string;
   series: ChartSeries | undefined;
 }) {
-  const path = series ? chartModel([series], SPARK, "line").paths[0] : undefined;
+  const model = series ? chartModel([series], SPARK, "area") : undefined;
+  const path = model?.paths[0];
+  const wash = model?.areas[0];
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex grow flex-col gap-1">
       <p data-value className="text-heading-sm font-medium tabular-nums">
         {value}
       </p>
-      <p className="text-label text-ink-soft">{caption}</p>
+      <p className="mb-1 text-label text-ink-soft">{caption}</p>
+      {/* At the tile's bottom, so a caption on two lines leaves every sparkline in the row level. */}
       {path ? (
         <svg
           viewBox={`0 0 ${SPARK.width} ${SPARK.height}`}
-          className="mt-1 h-8 w-full"
+          className="mt-auto h-8 w-full"
           aria-hidden="true"
           preserveAspectRatio="none"
         >
-          <path d={path} fill="none" stroke="var(--color-series-1)" strokeWidth={1.5} />
+          {wash ? <path d={wash} fill="var(--color-series-1)" fillOpacity={0.08} /> : null}
+          <path
+            d={path}
+            fill="none"
+            stroke="var(--color-series-1)"
+            strokeWidth={1.5}
+            strokeLinejoin="round"
+            vectorEffect="non-scaling-stroke"
+          />
         </svg>
       ) : null}
     </div>

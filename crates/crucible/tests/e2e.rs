@@ -542,6 +542,42 @@ impl Trace {
         }
         assert_eq!(detail["trace_id"], self.trace_id.as_str(), "{when}");
         assert_eq!(detail["span_count"], 2, "{when}: {detail}");
+        // The detail's summary names, places and counts the trace as the list's row does. Its sums are exact
+        // over the trace's spans, so they equal the row's once the row's sums are.
+        let summary = &detail["summary"];
+        assert_eq!(summary["span_count"], 2, "{when}: {detail}");
+        assert_eq!(summary["error_count"], 1, "{when}: {detail}");
+        for field in [
+            "name",
+            "trace_name",
+            "head_kind",
+            "start_time",
+            "duration_us",
+            "user_id",
+            "session_id",
+            "environment",
+            "release",
+        ] {
+            assert_eq!(
+                summary[field], item[field],
+                "{when}: summary {field} in {detail}"
+            );
+        }
+        if settled {
+            for field in [
+                "span_count",
+                "error_count",
+                "total_cost_usd",
+                "input_tokens",
+                "output_tokens",
+                "total_tokens",
+            ] {
+                assert_eq!(
+                    summary[field], item[field],
+                    "{when}: summary {field} in {detail}"
+                );
+            }
+        }
         let spans = detail["spans"].as_array().unwrap();
         let span = |id: &str| {
             spans
@@ -1568,7 +1604,7 @@ async fn a_signed_in_owner_makes_a_key_that_ingests_and_reads() {
         std::thread::sleep(Duration::from_millis(200));
     }
     // The MCP server's tools read: a read-only key reads the trace of step 5 through `/mcp`, and an
-    // ingest-only key is refused there.
+    // ingest-only key is refused there with the scope it lacks.
     let scoped = |scopes: Value| {
         let (status, _, made) = as_owner("POST", &keys, json!({"note": "mcp", "scopes": scopes}));
         assert_eq!(status, 201, "{made}");
@@ -1600,7 +1636,14 @@ async fn a_signed_in_owner_makes_a_key_that_ingests_and_reads() {
         b"{}",
     )
     .unwrap();
-    assert_eq!(status, 401, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
+    let problem: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem["code"], "key_scope_missing", "{problem}");
+    let detail = problem["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.starts_with("this key lacks the `read` scope (it has: ingest); "),
+        "{detail}"
+    );
 
     // 7. An export of the trace of step 5: created once under its Idempotency-Key, written by the export job,
     //    downloaded whole with its checksum, followed through the MCP server, and written again by

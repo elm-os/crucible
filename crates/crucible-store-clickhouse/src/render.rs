@@ -3,7 +3,10 @@
 //! - Every value is a server-side parameter `{pN:Type}`; no value is formatted into the SQL text. The statement is
 //!   sent with client-side binding disabled.
 //! - Identifiers (tables, columns, functions) come only from the schema and from this module.
-//! - The SQL text depends on the plan's shape and on list arity only; lists are padded to a power of two.
+//! - A value list (`In`, `HasAny`, the keys of a lookup, the values and instants that pending deletions hide) is
+//!   one array parameter, split into several only where its text would pass [`FIELD_VALUE_BYTES`]. The SQL text
+//!   depends on the plan's shape and on the number of those arrays only, never on a list's length. The token
+//!   lists of a text search are padded to a power of two, one parameter per token.
 //! - Every table reference carries `project_id = {scope}` and the window predicates, both added here: a plan
 //!   cannot name `project_id`, and the window is the plan's.
 //! - No statement contains `FINAL`. Aggregating tables are read through key-column grouping.
@@ -20,6 +23,11 @@
 //! | `Time` | `{pN:DateTime64(6, 'UTC')}` or `{pN:DateTime('UTC')}` | Unix seconds, with six fraction digits for the former |
 //! | `Date` | `{pN:Date}` | `YYYY-MM-DD` |
 //! | `Enum` | `{pN:String}` | the variant's name, which the server converts to the column's enum |
+//!
+//! In an array parameter (`{pN:Array(T)}`, or `Array(Tuple(...))` for the keys of a lookup) each element has the
+//! quoted form the server reads inside an array: a string, a UUID, a date or a time in single quotes, with
+//! backslash, quote, tab, line feed, carriage return and NUL escaped once; the bytes of a `FixedString` as
+//! `\xHH` escapes in quotes, of type `FixedString(N)`; a number as it is; an enum's name as a `String`.
 //!
 //! # Window predicates
 //!
@@ -45,13 +53,30 @@
 use std::fmt::{self, Write as _};
 
 use crucible_plan::{
-    AggOutput, Aggregate, ArrivalBounds, BatchProbe, CmpOp, DEFAULT_MAX_IDS, DeletePlan,
-    DeleteTarget, Direction, FieldRange, Fill, HourSplit, Literal, Measure, Node, Order,
-    PointLookup, Pred, ProbeKind, QueryPlan, Scan, SemiJoin, Step, TextSearch, TimeSeries,
-    TokenMode, pad_in_list,
+    AggOutput, Aggregate, ArrivalBounds, BatchProbe, CLASS_FIXED_SETTINGS, ClassLimits, CmpOp,
+    DEFAULT_MAX_IDS, DeletePlan, DeleteTarget, Direction, FieldRange, Fill, HourSplit, Literal,
+    Measure, Node, Order, PointLookup, Pred, ProbeKind, QueryPlan, Scan, SemiJoin, Step,
+    TextSearch, TimeSeries, TokenMode, pad_in_list,
 };
 use crucible_records::{ProjectId, TableId, TimeWindow, Timestamp, Uuid, truncate_str};
 use crucible_schema::{ColumnRef, DATABASE, Ident, PROJECT_ID, TableDef, Ty, table};
+
+/// The most fields the request of one statement may carry ([`Statement::fields`]). A read's URL holds its output
+/// format, its query id and its settings, and its form body holds the statement text and one part per bound
+/// value; ClickHouse refuses a request whose URL fields, or whose form parts, number more than `http_max_fields`
+/// (default 1,000), before the statement starts. The store counts both together and refuses a statement above
+/// this budget before sending it, which keeps every request it sends under the server's default with room to
+/// spare.
+pub const FIELD_BUDGET: usize = 950;
+
+/// The longest text of one array parameter: a value list whose text would be longer is bound as several arrays,
+/// each at most this long. ClickHouse refuses a field longer than its `http_max_field_value_size` before the
+/// statement starts.
+pub const FIELD_VALUE_BYTES: usize = 100 * 1_024;
+
+/// ClickHouse's default `http_max_field_value_size`: the store refuses a statement with a longer field (a value, or
+/// the text of a statement with values, which travel as form parts) before it sends it.
+pub const FIELD_VALUE_LIMIT: usize = 131_072;
 
 /// The byte cap of one `metadata_kv` item (contract 3.1).
 const METADATA_KV_CAP: usize = 1_024;
@@ -76,6 +101,48 @@ pub struct Statement {
     pub params: Vec<Param>,
     /// Settings the statement needs besides those of its class.
     pub settings: Vec<(&'static str, String)>,
+}
+
+impl Statement {
+    /// The fields of the request that sends the statement with `settings` beside its own: the statement text,
+    /// the query id, the output format, each bound value and each setting. The store refuses a statement above
+    /// [`FIELD_BUDGET`].
+    pub fn fields(&self, settings: &[(&str, String)]) -> usize {
+        3 + self.params.len() + self.settings.len() + settings.len()
+    }
+
+    /// Why ClickHouse, at its default limits, would refuse the request that sends the statement with `settings`
+    /// before the statement starts; `None` when it would not. The store does not send such a statement.
+    pub fn oversize(&self, settings: &[(&str, String)]) -> Option<Oversize> {
+        let fields = self.fields(settings);
+        // A statement with bound values travels as form parts, its text one of them; without any, the text is the
+        // request body, which the field size does not limit.
+        let text = (!self.params.is_empty()).then_some(self.sql.len());
+        let longest = self
+            .params
+            .iter()
+            .map(|param| param.value.len())
+            .chain(text)
+            .max()
+            .unwrap_or_default();
+        if fields > FIELD_BUDGET {
+            Some(Oversize::Fields(fields))
+        } else if longest > FIELD_VALUE_LIMIT {
+            Some(Oversize::Value(longest))
+        } else {
+            None
+        }
+    }
+}
+
+/// What makes a request too large for ClickHouse's default limits ([`Statement::oversize`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Oversize {
+    /// The request would carry this many fields, more than [`FIELD_BUDGET`].
+    Fields(usize),
+    /// A field (a value, or the text of a statement with values) would be this many bytes long, more than
+    /// [`FIELD_VALUE_LIMIT`].
+    Value(usize),
 }
 
 impl fmt::Display for Statement {
@@ -142,6 +209,109 @@ fn hex(bytes: &[u8]) -> String {
         let _ = write!(out, "{byte:02x}");
     }
     out
+}
+
+/// `text` as a quoted element of an array parameter: in single quotes, with one layer of escapes.
+fn quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('\'');
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            other => out.push(other),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// `bytes` as a quoted element of an array parameter of a `FixedString` type: one `\xHH` escape per byte.
+fn quoted_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 4 + 2);
+    out.push('\'');
+    for byte in bytes {
+        // Writing to a String cannot fail.
+        let _ = write!(out, "\\x{byte:02x}");
+    }
+    out.push('\'');
+    out
+}
+
+/// The element type of a list bound for a column of type `ty`.
+fn element_type(ty: &Ty) -> Result<String, RenderError> {
+    let scalar = ty.scalar();
+    Ok(match scalar {
+        Ty::String | Ty::LowCardinalityString | Ty::Enum8(_) => "String".to_owned(),
+        Ty::Float32 | Ty::Float64 => "Float64".to_owned(),
+        Ty::Uuid
+        | Ty::FixedString(_)
+        | Ty::UInt8
+        | Ty::UInt16
+        | Ty::UInt32
+        | Ty::UInt64
+        | Ty::Int32
+        | Ty::Int64
+        | Ty::Date
+        | Ty::DateTime
+        | Ty::DateTime64 => scalar.to_string(),
+        other => return Err(RenderError::Literal(other.to_string())),
+    })
+}
+
+/// A literal as an element of a list of [`element_type`]`(ty)`, in the quoted form of the module documentation.
+fn element(ty: &Ty, literal: &Literal) -> Result<String, RenderError> {
+    let scalar = ty.scalar();
+    Ok(match (literal, scalar) {
+        (Literal::Uuid(v), Ty::Uuid) => quoted(&v.to_string()),
+        (Literal::Bytes(v), Ty::FixedString(_)) => quoted_bytes(v),
+        (Literal::String(v), Ty::String | Ty::LowCardinalityString) => quoted(v),
+        (Literal::UInt(v), Ty::UInt8 | Ty::UInt16 | Ty::UInt32 | Ty::UInt64) => v.to_string(),
+        (Literal::Int(v), Ty::Int32 | Ty::Int64) => v.to_string(),
+        (Literal::Float(v), Ty::Float32 | Ty::Float64) => float(*v),
+        // A `DateTime64` element must be quoted: 26.3 does not read an unquoted one with a fraction.
+        (Literal::Time(v), Ty::DateTime64) => quoted(&micros(*v)),
+        (Literal::Time(v), Ty::DateTime) => quoted(&seconds(*v)),
+        (Literal::Date(v), Ty::Date) => quoted(&v.to_string()),
+        (Literal::Enum(v), Ty::Enum8(kind)) => {
+            let variants = kind.variants();
+            let (name, _) = variants
+                .iter()
+                .find(|(_, value)| value == v)
+                .ok_or_else(|| RenderError::Literal(ty.to_string()))?;
+            quoted(name)
+        }
+        _ => return Err(RenderError::Literal(ty.to_string())),
+    })
+}
+
+/// The runs a list of elements of these text lengths is split into: as few as keep the text of each run's array
+/// (its elements, their commas and its brackets) within [`FIELD_VALUE_BYTES`]. An element too long for a run of
+/// its own fits no array; the store refuses its statement ([`Statement::oversize`]).
+fn runs(lens: &[usize]) -> Vec<std::ops::Range<usize>> {
+    let mut runs = Vec::new();
+    let (mut start, mut bytes) = (0, 2);
+    for (at, len) in lens.iter().enumerate() {
+        if at > start && bytes + 1 + len > FIELD_VALUE_BYTES {
+            runs.push(start..at);
+            (start, bytes) = (at, 2);
+        }
+        bytes += len + usize::from(at > start);
+    }
+    runs.push(start..lens.len());
+    runs
+}
+
+/// The disjunction of one or more conditions.
+fn any(mut parts: Vec<String>) -> String {
+    match parts.len() {
+        1 => parts.swap_remove(0),
+        _ => format!("({})", parts.join(" OR ")),
+    }
 }
 
 fn float(value: f64) -> String {
@@ -259,13 +429,37 @@ impl Binder {
         })
     }
 
-    /// A list padded to a power of two (contract 8.3), each element bound as `ty`.
+    /// A list padded to a power of two, each element bound as `ty`: the tokens of a text search.
     fn list(&mut self, ty: &Ty, values: &[Literal]) -> Result<String, RenderError> {
         let items = pad_in_list(values)
             .iter()
             .map(|v| self.literal(ty, v))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(items.join(", "))
+    }
+
+    /// Binds `items`, the texts of the elements of one list of type `element`, as array parameters, one per run
+    /// ([`runs`]): their placeholders.
+    fn arrays(&mut self, element: &str, items: &[String]) -> Vec<String> {
+        let lens: Vec<usize> = items.iter().map(String::len).collect();
+        runs(&lens)
+            .into_iter()
+            .map(|run| {
+                self.bind(
+                    format_args!("Array({element})"),
+                    format!("[{}]", items[run].join(",")),
+                )
+            })
+            .collect()
+    }
+
+    /// `values` for a column of type `ty`, bound as array parameters: their placeholders.
+    fn values(&mut self, ty: &Ty, values: &[Literal]) -> Result<Vec<String>, RenderError> {
+        let items = values
+            .iter()
+            .map(|value| element(ty, value))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self.arrays(&element_type(ty)?, &items))
     }
 }
 
@@ -323,7 +517,11 @@ fn pred(b: &mut Binder, p: &Pred) -> Result<String, RenderError> {
         }
         Pred::In(column, values) => {
             b.longest_in = b.longest_in.max(values.len());
-            format!("{} IN ({})", column.name(), b.list(column.ty(), values)?)
+            let lists = b.values(column.ty(), values)?;
+            any(lists
+                .iter()
+                .map(|list| format!("{} IN {list}", column.name()))
+                .collect())
         }
         Pred::StartsWith(column, prefix) => {
             format!("startsWith({}, {})", column.name(), b.string(prefix))
@@ -333,7 +531,58 @@ fn pred(b: &mut Binder, p: &Pred) -> Result<String, RenderError> {
                 Ty::Array(element) => *element,
                 other => return Err(RenderError::Literal(other.to_string())),
             };
-            format!("hasAny({}, [{}])", column.name(), b.list(element, values)?)
+            let lists = b.values(element, values)?;
+            any(lists
+                .iter()
+                .map(|list| format!("hasAny({}, {list})", column.name()))
+                .collect())
+        }
+        // The rows whose value is listed and that arrived before its instant: the instant is looked up at the
+        // value's position, for the rows the set test lets through.
+        Pred::ArrivedBefore {
+            column,
+            received_at,
+            before,
+        } => {
+            b.longest_in = b.longest_in.max(before.len());
+            let mut latest: Vec<(&Literal, Timestamp)> = Vec::with_capacity(before.len());
+            for (value, at) in before {
+                match latest.iter_mut().find(|(held, _)| *held == value) {
+                    Some((_, held)) => *held = (*held).max(*at),
+                    None => latest.push((value, *at)),
+                }
+            }
+            let values = latest
+                .iter()
+                .map(|(value, _)| element(column.ty(), value))
+                .collect::<Result<Vec<_>, _>>()?;
+            let instants: Vec<String> = latest.iter().map(|(_, at)| quoted(&micros(*at))).collect();
+            let lens: Vec<usize> = values
+                .iter()
+                .zip(&instants)
+                .map(|(value, at)| value.len().max(at.len()))
+                .collect();
+            let (value_type, (name, arrived)) = (
+                element_type(column.ty())?,
+                (column.name(), received_at.name()),
+            );
+            let parts = runs(&lens)
+                .into_iter()
+                .map(|run| {
+                    let listed = b.bind(
+                        format_args!("Array({value_type})"),
+                        format!("[{}]", values[run.clone()].join(",")),
+                    );
+                    let at = b.bind(
+                        format_args!("Array({})", Ty::DateTime64),
+                        format!("[{}]", instants[run].join(",")),
+                    );
+                    format!(
+                        "({name} IN {listed} AND {arrived} < arrayElement({at}, indexOf({listed}, {name})))"
+                    )
+                })
+                .collect();
+            any(parts)
         }
         Pred::MetadataEq { key, value } => {
             let item = format!("{key}={value}");
@@ -449,35 +698,43 @@ fn limit(b: &mut Binder, sql: &mut String, limit: Option<u32>) {
     }
 }
 
-/// Equality of `columns` with one of `keys`, the key list padded to a power of two.
+/// Equality of `columns` with one of `keys`: the keys are one array parameter (several for a long list), of
+/// tuples when the key has more than one column.
 fn key_in(
     b: &mut Binder,
     columns: &[ColumnRef],
     keys: &[Vec<Literal>],
 ) -> Result<String, RenderError> {
-    let mut padded: Vec<&Vec<Literal>> = keys.iter().collect();
-    if let Some(last) = keys.last() {
-        padded.resize(crucible_plan::padded_in_len(keys.len()), last);
-    }
-    let tuples = padded
-        .into_iter()
+    let types = columns
+        .iter()
+        .map(|column| element_type(column.ty()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let items = keys
+        .iter()
         .map(|key| {
             let values = columns
                 .iter()
                 .zip(key)
-                .map(|(column, value)| b.literal(column.ty(), value))
+                .map(|(column, value)| element(column.ty(), value))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(match values.as_slice() {
                 [one] => one.clone(),
-                many => format!("({})", many.join(", ")),
+                many => format!("({})", many.join(",")),
             })
         })
         .collect::<Result<Vec<_>, RenderError>>()?;
-    let left = match columns {
-        [one] => one.name().to_owned(),
-        many => format!("({})", names(many)),
+    let (left, element) = match (columns, types.as_slice()) {
+        ([one], [ty]) => (one.name().to_owned(), ty.clone()),
+        (many, types) => (
+            format!("({})", names(many)),
+            format!("Tuple({})", types.join(", ")),
+        ),
     };
-    Ok(format!("{left} IN ({})", tuples.join(", ")))
+    let lists = b.arrays(&element, &items);
+    Ok(any(lists
+        .iter()
+        .map(|list| format!("{left} IN {list}"))
+        .collect()))
 }
 
 /// The arrival bounds of a read of a plain table.
@@ -958,9 +1215,22 @@ pub fn plan(plan: &QueryPlan) -> Result<Statement, RenderError> {
     Ok(b.finish(sql))
 }
 
+/// Makes `statement` a read of every replica in a cluster (`clusterAllReplicas`). A replica it cannot reach is left
+/// out of the answer with `skip_unreachable`, and the caller counts it as not answering; without it the replica
+/// fails the read, whatever the caller's settings profile says about unavailable shards. Either way the replica is
+/// tried once: ClickHouse tries three times by default (`connections_with_failover_max_tries`), and each try at a
+/// replica that is down costs a connect timeout, or a failed lookup of its name.
+pub(crate) fn every_replica(statement: &mut Statement, skip_unreachable: bool) {
+    let skip = if skip_unreachable { "1" } else { "0" };
+    statement.settings.extend([
+        ("skip_unavailable_shards", skip.to_owned()),
+        ("connections_with_failover_max_tries", "1".to_owned()),
+    ]);
+}
+
 /// Renders a plan read on each of the replicas in `cluster` ([`QueryPlan::on_every_replica`]): each table reference
 /// reads the rows of all replicas together (`clusterAllReplicas`), and a replica that cannot answer fails the
-/// read, whatever the caller's settings profile says about unavailable shards.
+/// read ([`every_replica`]).
 pub fn plan_on_replicas(plan: &QueryPlan, cluster: &Ident) -> Result<Statement, RenderError> {
     let scope = Scope {
         project: plan.scope().project_id(),
@@ -973,10 +1243,84 @@ pub fn plan_on_replicas(plan: &QueryPlan, cluster: &Ident) -> Result<Statement, 
     };
     let sql = node(&mut b, &scope, plan.root())?;
     let mut statement = b.finish(sql);
-    statement
-        .settings
-        .push(("skip_unavailable_shards", "0".to_owned()));
+    every_replica(&mut statement, false);
     Ok(statement)
+}
+
+/// The settings every read carries besides its statement's own: the limits of its class and the fixed settings
+/// (contracts 8.4 and 8.5).
+pub fn class_settings(limits: ClassLimits) -> Vec<(&'static str, String)> {
+    let mut settings = vec![
+        (
+            "max_execution_time",
+            limits.max_execution_time_secs.to_string(),
+        ),
+        ("max_memory_usage", limits.max_memory_usage.to_string()),
+        ("max_threads", limits.max_threads.to_string()),
+    ];
+    if let Some(rows) = limits.max_rows_to_read {
+        settings.push(("max_rows_to_read", rows.to_string()));
+    }
+    if let Some(bytes) = limits.max_bytes_to_read {
+        settings.push(("max_bytes_to_read", bytes.to_string()));
+    }
+    settings.extend(
+        CLASS_FIXED_SETTINGS
+            .iter()
+            .map(|(name, value)| (*name, (*value).to_owned())),
+    );
+    settings
+}
+
+/// The fields of the request that reads `plan` ([`Statement::fields`] with its class settings), on one server
+/// or, for a plan read on every replica, on a cluster, whichever is more. The store refuses a read above
+/// [`FIELD_BUDGET`] before it sends it.
+pub fn read_fields(plan: &QueryPlan) -> Result<usize, RenderError> {
+    let settings = class_settings(plan.limits());
+    Ok(read_statements(plan)?
+        .iter()
+        .map(|statement| statement.fields(&settings))
+        .max()
+        .unwrap_or_default())
+}
+
+/// Why the store would not send the read of `plan` ([`Statement::oversize`] with its class settings), on one
+/// server or, for a plan read on every replica, on a cluster; `None` when it sends it. The store model refuses the
+/// same reads.
+pub fn read_oversize(plan: &QueryPlan) -> Result<Option<Oversize>, RenderError> {
+    let settings = class_settings(plan.limits());
+    Ok(read_statements(plan)?
+        .iter()
+        .find_map(|statement| statement.oversize(&settings)))
+}
+
+/// The statements that read `plan`: on one server and, for a plan read on every replica, on a cluster.
+fn read_statements(plan: &QueryPlan) -> Result<Vec<Statement>, RenderError> {
+    let mut statements = vec![self::plan(plan)?];
+    if plan.every_replica() {
+        let cluster = Ident::new("cluster").map_err(|_| RenderError::Set)?;
+        statements.push(plan_on_replicas(plan, &cluster)?);
+    }
+    Ok(statements)
+}
+
+/// A short name of a plan for logs: its root node, the table that node reads and its class, such as
+/// `PointLookup(span_payload) in class export`.
+pub fn describe(plan: &QueryPlan) -> String {
+    let (kind, table) = match plan.root() {
+        Node::Scan(n) => ("Scan", n.table()),
+        Node::PointLookup(n) => ("PointLookup", n.table()),
+        Node::Aggregate(n) => ("Aggregate", n.table()),
+        Node::SemiJoin(n) => ("SemiJoin", n.left().table()),
+        Node::TextSearch(n) => ("TextSearch", n.table()),
+        Node::TimeSeries(n) => ("TimeSeries", n.aggregate().table()),
+        Node::FieldRange(n) => ("FieldRange", n.table()),
+    };
+    format!(
+        "{kind}({}) in class {}",
+        table.name(),
+        plan.class().as_str()
+    )
 }
 
 /// `FROM crucible.<table> WHERE <the probe's predicate>`.
@@ -1019,9 +1363,7 @@ pub fn probe_replicas(probe: &BatchProbe, cluster: &Ident) -> Statement {
         "SELECT countIf(n > 0), count(), (SELECT count() FROM system.clusters WHERE cluster = {name}) FROM \
          clusterAllReplicas('{cluster}', view(SELECT count() AS n {source}))"
     ));
-    statement
-        .settings
-        .push(("skip_unavailable_shards", "1".to_owned()));
+    every_replica(&mut statement, true);
     statement
 }
 
@@ -1113,6 +1455,46 @@ mod tests {
                     .settings
                     .contains(&("skip_unavailable_shards", "1".to_owned()))
             );
+        }
+    }
+
+    /// Every read of every replica tries a replica it cannot reach once, not three times, and then leaves it out
+    /// (the probe, which counts the replicas that answered) or fails (a plan read on every replica).
+    #[test]
+    fn a_read_of_every_replica_tries_an_unreachable_replica_once() {
+        use crucible_records::{CivilDate, Lsn, PartitionId, ProjectId, TimeWindow, WalEpoch};
+
+        let cluster = Ident::new("crucible").unwrap();
+        let probe = crucible_plan::test_support::batch_probe(
+            TableId::SpanCore,
+            PartitionId::date(CivilDate::new(2026, 11, 17).unwrap()),
+            WalEpoch::from_bytes([7; 16]),
+            Lsn::new(5),
+        )
+        .unwrap();
+        let project = ProjectId::parse("0193a1b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b").unwrap();
+        let window = TimeWindow::new(Timestamp::EPOCH, Timestamp::from_micros(1_000_000)).unwrap();
+        let plan = crucible_plan::lifecycle_oldest(
+            crucible_auth::test_support::scope(project).unwrap(),
+            TableId::SpanCore,
+            window,
+            Pred::all(),
+        )
+        .unwrap()
+        .on_every_replica();
+        for (statement, skip) in [
+            (probe_replicas(&probe, &cluster), "1"),
+            (plan_on_replicas(&plan, &cluster).unwrap(), "0"),
+        ] {
+            for (name, value) in [
+                ("skip_unavailable_shards", skip),
+                ("connections_with_failover_max_tries", "1"),
+            ] {
+                assert!(
+                    statement.settings.contains(&(name, value.to_owned())),
+                    "{statement}"
+                );
+            }
         }
     }
 

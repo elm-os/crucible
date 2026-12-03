@@ -51,7 +51,7 @@ pub use dashboards::{
 };
 pub use data_bounds::{DataBounds, McpBounds, TimeRange};
 pub use enums::{
-    AuthorKind, Consistency, HeadKind, IoShape, Level, ObservationType, PartialReason,
+    AuthorKind, Consistency, CostSource, HeadKind, IoShape, Level, ObservationType, PartialReason,
     ScoreDataType, ScoreSource, StatusCode, TagOp,
 };
 pub use exports::{Export, ExportFormat, ExportList, ExportRequest, ExportState};
@@ -110,7 +110,7 @@ pub use sql::{
     SqlExportRequest, SqlLimits, SqlRelation, SqlResult, SqlRun, SqlRunKind, SqlRunList,
     SqlRunOutcome, SqlRunRequest, SqlRunStats, SqlSchema, SqlWorkspaceStatus,
 };
-pub use trace_detail::{Span, TraceDetail, TraceDetailParams};
+pub use trace_detail::{Span, TraceDetail, TraceDetailParams, TraceSummary};
 pub use traces::{TraceListItem, TraceListPage, TraceListParams};
 pub use users::{UserDetail, UserItem, UserListParams, UserPage, UserSessionItem, UserSessionPage};
 pub use wire::{MAX_SAFE_INTEGER, SafeI64, SafeU64, Saturation, usd_from_nanos};

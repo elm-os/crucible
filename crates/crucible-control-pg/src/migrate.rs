@@ -54,8 +54,12 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../migrations/V11__auth_provider_version.sql"),
     ),
     (
-        "V12__node_clock",
-        include_str!("../migrations/V12__node_clock.sql"),
+        "V12__export_last_error",
+        include_str!("../migrations/V12__export_last_error.sql"),
+    ),
+    (
+        "V13__node_clock",
+        include_str!("../migrations/V13__node_clock.sql"),
     ),
 ];
 

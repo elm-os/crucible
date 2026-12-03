@@ -29,7 +29,7 @@ expression: pretty(&traces)
     {
       "duration_us": 3001000,
       "environment": "default",
-      "error_count": 0,
+      "error_count": 1,
       "head_kind": "root",
       "input_tokens": 4,
       "level": "default",

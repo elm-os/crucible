@@ -366,7 +366,8 @@ pub struct McpServerSource {
     pub chosen: Option<CaptureClass>,
 }
 
-/// Latency percentiles in microseconds, from the deterministic histogram (contract 6.5); null without calls.
+/// Latency percentiles in microseconds, estimated from a histogram within 3.125% of the true value, so one can
+/// exceed the slowest call; exact values are in the SQL workspace. Null without calls.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, ToSchema, TS)]
 pub struct McpLatency {
     /// The median.
@@ -524,7 +525,7 @@ pub struct McpToolDetail {
     pub request_bytes: SafeU64,
     /// Response bytes of the calls counted.
     pub response_bytes: SafeU64,
-    /// The bucket width of `series`: the finest that keeps the window under 500 buckets.
+    /// The bucket width of `series`: the finest that splits the window into at most 200 buckets.
     pub granularity: Granularity,
     /// Every bucket of the window, oldest first.
     pub series: Vec<McpSeriesPoint>,

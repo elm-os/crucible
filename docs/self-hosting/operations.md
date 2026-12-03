@@ -1,22 +1,27 @@
 # Operations
 
 Upgrades, server clocks, backups, health checks, metrics and logs of a running deployment. The commands assume the
-Compose setup of the [quickstart](quickstart.md), run from `deploy/compose/` in a POSIX shell (Linux, macOS, or WSL on
-Windows).
+Compose setup of the [quickstart](quickstart.md), run from the folder that holds the Compose file in a POSIX shell
+(Linux, macOS, or WSL on Windows).
 
 ## Upgrades
 
-An upgrade is a new image and a restart. In the folder of the Compose file:
+An upgrade is a new image and a restart. In the folder that holds the Compose file, set `CRUCIBLE_IMAGE` in `.env`
+to the new version, for example `CRUCIBLE_IMAGE=ghcr.io/elm-os/crucible:0.1.4` (add the line if `.env` has none),
+then download the Compose file of the same release and start it:
 
 ```sh
+curl -fsSLO https://raw.githubusercontent.com/elm-os/crucible/v0.1.4/deploy/compose/compose.yaml
 docker compose pull && docker compose up -d
 curl -s http://127.0.0.1:8080/readyz     # "ready" once the new server is up
 ```
 
-The Compose file runs `ghcr.io/elm-os/crucible:latest`, so `pull` fetches the newest release. To stay on a release
-line, set `CRUCIBLE_IMAGE=ghcr.io/elm-os/crucible:0.1` in `.env`, or a full version such as
-`ghcr.io/elm-os/crucible:0.1.3` to choose each upgrade yourself. The image is published for linux/amd64 and
-linux/arm64. For an image you build yourself, build the new version under a new tag
+The download replaces `compose.yaml`: make your changes to it again, such as a published port or a line in
+`environment`, or keep them in `compose.override.yaml` beside it, which Compose also reads when no `-f` is given.
+Pinning the version keeps the image and the Compose file of one release together. Without `CRUCIBLE_IMAGE`, the
+Compose file runs `ghcr.io/elm-os/crucible:latest`, so `pull` moves to the newest release under the Compose file you
+have, and `ghcr.io/elm-os/crucible:0.1` moves along that release line the same way. The image is published for
+linux/amd64 and linux/arm64. For an image you build yourself, build the new version under a new tag
 ([building the image from source](quickstart.md#building-the-image-from-source)), set `CRUCIBLE_IMAGE` to it and run
 `docker compose up -d`.
 
@@ -64,10 +69,10 @@ is shipped. Stopping the old server lets it finish its open requests first: Comp
   With Postgres, a server that starts while another one copies waits for it: it stays not ready, logs that another
   node holds the migrations lease, and tries again until the copy has finished. Without Postgres there is no lease,
   so start one server at a time.
-- With several servers, upgrade every one of them. Servers of 0.1.3 and earlier cannot read the deletion request
+- With several servers, upgrade every one of them. Servers of 0.1.4 and earlier cannot read the deletion request
   that deleting a project makes, so while one of them runs, a project deletion waits to start its purge, and its
   list of deletion requests names the servers it waits for. Once a project deletion has started, do not start a
-  server of 0.1.3 or earlier again ([rolling upgrades](retention-and-deletion.md#rolling-upgrades-from-013-or-earlier)).
+  server of 0.1.4 or earlier again ([rolling upgrades](retention-and-deletion.md#rolling-upgrades-from-014-or-earlier)).
 - A copy that did not finish (its server stopped, or the hour ran out) leaves the step unfinished, and ClickHouse
   may still be running it after its server stopped. The next migration refuses the step, so the server stays not
   ready, with a message that says to stop every server, then, as the ClickHouse admin user, end the copy with
@@ -84,7 +89,7 @@ of each span against it, and retention and project deletion allow an hour betwee
 server's.
 
 Each server reports its clock with its heartbeat, every 5 seconds. While a running server's clock is more than 30
-minutes from the Postgres server's clock, or a server of 0.1.3 or earlier, which reports none, is running, a project
+minutes from the Postgres server's clock, or a server of 0.1.4 or earlier, which reports none, is running, a project
 deletion deletes the project's rows instead of dropping whole partitions, which is slower but correct whatever the
 clocks say. While a project deletion runs, the server that holds the `lifecycle` lease then logs a warning with each
 such server's WAL epoch and how far its clock is off, in seconds. Set the clock right and the next deletion drops
@@ -178,7 +183,7 @@ docker run --rm --network container:crucible-crucible-1 curlimages/curl:8.23.0 -
 | `crucible_build_info{version}` | gauge | The server's version; always 1 |
 | `crucible_http_requests_total{listener,status}` | counter | HTTP requests answered, by listener (`api`, `ingest`) and status |
 | `crucible_http_request_duration_microseconds` | histogram | Time from receipt to the response head |
-| `crucible_ingest_requests_total{outcome}` | counter | OTLP export requests, by outcome: `accepted`, `partial`, `malformed`, `unauthenticated`, `payload_too_large`, `rate_limited`, `internal` and the rest |
+| `crucible_ingest_requests_total{outcome}` | counter | OTLP export requests, by outcome: `accepted`, `partial`, `malformed`, `unauthenticated`, `forbidden` (a key without `ingest`), `payload_too_large`, `rate_limited`, `internal` and the rest |
 | `crucible_ingest_spans_total{outcome}` | counter | Spans of the acknowledged requests |
 | `crucible_ingest_inflight_bytes` | gauge | Request bytes held by ingest, against its budget |
 | `crucible_ingest_facts_total`, `crucible_ingest_fact_writes_total` | counter | Fact writes (tags, flags, scores, corrections) made durable, and their outcomes |
@@ -205,6 +210,9 @@ The server logs to standard error, one line per event, with the level, the modul
 listener, the WAL backend, whether the UI is embedded, and the mode (`clickhouse` or `ingest-only`, with
 `postgres` or without a control plane). A request that failed on the server side is logged with the request id that
 its response carried in `X-Request-Id`.
+
+`RUST_LOG` filters the log, for example `RUST_LOG=info,crucible_jobs=debug` for the background jobs' debug lines;
+unset or empty, the server logs info and above. The Compose files pass it from the environment or `.env`.
 
 ## Memory and disk
 

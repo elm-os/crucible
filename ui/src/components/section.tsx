@@ -7,6 +7,7 @@ import Link from "next/link";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { asUiError, type UiError } from "@/api/errors";
 import { currentPath, loginHref } from "@/lib/next-path";
+import { ErrorCode } from "./error-code";
 import { AlertIcon } from "./icons";
 import { ConnectTrigger } from "./shell/connect-dialog";
 
@@ -36,12 +37,15 @@ export function SectionFrame({
   title,
   busy = false,
   actions,
+  fill = false,
   className,
   children,
 }: {
   title: string;
   busy?: boolean;
   actions?: ReactNode;
+  // The body fills the frame as a column, so content can keep to its bottom in a row of taller frames.
+  fill?: boolean;
   className?: string;
   children: ReactNode;
 }) {
@@ -50,7 +54,7 @@ export function SectionFrame({
     <section
       aria-labelledby={headingId}
       aria-busy={busy || undefined}
-      className={`rounded-xl border border-ash-border bg-warm-sand ${className ?? ""}`}
+      className={`rounded-xl border border-ash-border bg-warm-sand ${fill ? "flex flex-col " : ""}${className ?? ""}`}
     >
       <div
         className={`flex flex-wrap items-center justify-between gap-2 border-b border-ash-border px-4 ${actions ? "py-1.5" : "py-2.5"}`}
@@ -60,7 +64,7 @@ export function SectionFrame({
         </h2>
         {actions}
       </div>
-      <div className="px-4 py-3">{children}</div>
+      <div className={fill ? "flex grow flex-col px-4 py-3" : "px-4 py-3"}>{children}</div>
     </section>
   );
 }
@@ -76,6 +80,7 @@ export function Section<T>({
   children,
   actions,
   label = title.toLowerCase(),
+  fill,
   className,
   errorCopy,
   errorActions,
@@ -89,6 +94,7 @@ export function Section<T>({
   actions?: ReactNode;
   // What "Loading" and "Retry" name, for a title that lowercasing would spoil.
   label?: string;
+  fill?: boolean;
   className?: string;
   // The section's own words for an error it understands better than the shared table does.
   errorCopy?: (error: UiError) => { title: string; detail: string } | null;
@@ -140,7 +146,13 @@ export function Section<T>({
   }
 
   return (
-    <SectionFrame title={title} busy={query.isPending} actions={actions} className={className}>
+    <SectionFrame
+      title={title}
+      busy={query.isPending}
+      actions={actions}
+      fill={fill}
+      className={className}
+    >
       {body}
     </SectionFrame>
   );
@@ -174,13 +186,13 @@ export function ErrorCard({
           <Link href={loginHref(currentPath()) as Route}>Sign in</Link>
         ) : null}
         {error.kind === "unauthenticated" ? <ConnectTrigger>Connect</ConnectTrigger> : null}
-        <Reference id={error.requestId} />
       </div>
+      <ErrorCode code={error.reference} label={label} />
     </div>
   );
 }
 
-function RefreshFailed({
+export function RefreshFailed({
   error,
   updatedAt,
   label,
@@ -192,25 +204,15 @@ function RefreshFailed({
   onRetry: () => Promise<unknown>;
 }) {
   return (
-    <div
-      data-error={error.kind}
-      className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-label text-ink-soft"
-    >
-      <span className="flex items-center gap-1.5">
-        <AlertIcon className="shrink-0" />
-        Couldn&apos;t refresh. Showing data from {updatedFormat.format(updatedAt)}.
-      </span>
-      <Button onClick={onRetry}>Retry {label}</Button>
-      <Reference id={error.requestId} />
+    <div data-error={error.kind} className="mb-3 flex flex-col items-start gap-2">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-label text-ink-soft">
+        <span className="flex items-center gap-1.5">
+          <AlertIcon className="shrink-0" />
+          Couldn&apos;t refresh. Showing data from {updatedFormat.format(updatedAt)}.
+        </span>
+        <Button onClick={onRetry}>Retry {label}</Button>
+      </div>
+      <ErrorCode code={error.reference} label={label} />
     </div>
-  );
-}
-
-function Reference({ id }: { id: string | null }) {
-  if (id === null) return null;
-  return (
-    <p className="text-label text-ink-soft">
-      Reference <span className="font-mono select-all">{id}</span>
-    </p>
   );
 }

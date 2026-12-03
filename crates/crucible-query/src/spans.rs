@@ -4,9 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use crucible_plan::{Row, TraceBounds, child_counts, trace_time_bounds};
+use crucible_plan::{Row, TraceBounds, Value, child_counts, trace_time_bounds};
 use crucible_recent::{ReadState, RecentSpan, SpanSummary, WalLocator};
-use crucible_records::{SpanId, TableId, Timestamp, TraceId};
+use crucible_records::{CostSource, SpanId, TableId, Timestamp, TraceId, Truncation, truncate_str};
+use crucible_schema::{Column, SpanCoreCol};
 
 use crate::context::QueryServiceError;
 use crate::decode::{self, Fields};
@@ -14,6 +15,10 @@ use crate::service::{Read, all_time};
 
 /// The tables a read of a trace's spans depends on, for the quarantine rule.
 pub(crate) const SPAN_TABLES: [TableId; 2] = [TableId::SpanCore, TableId::TraceStats];
+
+/// The most bytes of a status message a span carries on a read. The store keeps up to 8 KiB, and a trace of
+/// 5,000 spans with messages of that size would carry 40 MB.
+const STATUS_MESSAGE_READ_BYTES: usize = 1_024;
 
 /// Where a returned span came from.
 #[derive(Clone, PartialEq, Debug)]
@@ -39,6 +44,126 @@ pub struct TraceSpan {
 impl TraceSpan {
     pub(crate) fn key(&self) -> (Timestamp, SpanId) {
         (self.summary.start_time, self.summary.span_id)
+    }
+
+    /// The span's release. The recent index does not keep it, so a span that only the index holds has none.
+    pub fn release(&self) -> Option<&str> {
+        self.text(SpanCoreCol::Release)
+    }
+
+    /// The span's status message, cut to its first 1,024 bytes at a character boundary; empty when the span set
+    /// none. The recent index does not keep it, so a span that only the index holds has none.
+    pub fn status_message(&self) -> Option<&str> {
+        let message = self.text(SpanCoreCol::StatusMessage)?;
+        Some(truncate_str(message, STATUS_MESSAGE_READ_BYTES))
+    }
+
+    /// Where the span's cost came from. The recent index does not keep it, so a span that only the index holds
+    /// has none.
+    pub fn cost_source(&self) -> Option<CostSource> {
+        match self.core_value(SpanCoreCol::CostSource)? {
+            Value::Enum(value) => CostSource::from_value(*value),
+            _ => None,
+        }
+    }
+
+    /// The model the request named; empty when it named none. The recent index does not keep it, so a span that
+    /// only the index holds has none.
+    pub fn model_requested(&self) -> Option<&str> {
+        self.text(SpanCoreCol::ModelRequested)
+    }
+
+    /// The span's provider, as [`TraceSpan::model_requested`] says of the requested model.
+    pub fn provider(&self) -> Option<&str> {
+        self.text(SpanCoreCol::Provider)
+    }
+
+    /// Why the model stopped, in the span's order; empty when it gave no reason. The recent index does not keep
+    /// them, so a span that only the index holds has none.
+    pub fn finish_reasons(&self) -> Option<Vec<&str>> {
+        match self.core_value(SpanCoreCol::FinishReasons)? {
+            Value::Array(reasons) => Some(
+                reasons
+                    .iter()
+                    .filter_map(|reason| match reason {
+                        Value::String(reason) => Some(reason.as_str()),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// The name of the prompt the span used, as [`TraceSpan::model_requested`] says of the requested model.
+    pub fn prompt_name(&self) -> Option<&str> {
+        self.text(SpanCoreCol::PromptName)
+    }
+
+    /// The version of the prompt the span used, as [`TraceSpan::model_requested`] says of the requested model.
+    pub fn prompt_version(&self) -> Option<&str> {
+        self.text(SpanCoreCol::PromptVersion)
+    }
+
+    /// The span's version, as [`TraceSpan::model_requested`] says of the requested model.
+    pub fn version(&self) -> Option<&str> {
+        self.text(SpanCoreCol::Version)
+    }
+
+    /// The service that sent the span, from its resource's `service.name`; empty when the resource named none.
+    /// The recent index does not keep it, so a span that only the index holds has none.
+    pub fn service_name(&self) -> Option<&str> {
+        self.text(SpanCoreCol::ServiceName)
+    }
+
+    /// The version of the service that sent the span, from `service.version`, as
+    /// [`TraceSpan::service_name`] says of the service.
+    pub fn service_version(&self) -> Option<&str> {
+        self.text(SpanCoreCol::ServiceVersion)
+    }
+
+    /// When the first output token arrived; none when the span did not say, and for a span that only the
+    /// recent index holds, which does not keep it.
+    pub fn completion_start_time(&self) -> Option<Timestamp> {
+        match self.core_value(SpanCoreCol::CompletionStartTime)? {
+            Value::Time(at) => Some(*at),
+            _ => None,
+        }
+    }
+
+    /// Whether the span's input was cut at the size cap, which also names it in the payload's
+    /// `truncated_fields` (contract 3.1). The recent index does not keep it, so a span that only the index holds
+    /// has none.
+    pub fn input_truncated(&self) -> Option<bool> {
+        self.cut(SpanCoreCol::InputTruncation)
+    }
+
+    /// Whether the span's output was cut at the size cap, as [`TraceSpan::input_truncated`] says of the input.
+    pub fn output_truncated(&self) -> Option<bool> {
+        self.cut(SpanCoreCol::OutputTruncation)
+    }
+
+    fn cut(&self, column: SpanCoreCol) -> Option<bool> {
+        match self.core_value(column)? {
+            Value::Enum(value) => Some(*value == Truncation::CapExceeded.value()),
+            _ => None,
+        }
+    }
+
+    fn text(&self, column: SpanCoreCol) -> Option<&str> {
+        match self.core_value(column)? {
+            Value::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// A column of the span's `span_core` row, for a span the store serves.
+    fn core_value(&self, column: SpanCoreCol) -> Option<&Value> {
+        let SpanSource::Store(row) = &self.source else {
+            return None;
+        };
+        let at = SpanCoreCol::ALL.iter().position(|c| *c == column)?;
+        row.values().get(at)
     }
 }
 
@@ -122,10 +247,13 @@ impl Read<'_> {
         let mut counts: BTreeMap<SpanId, u64> = BTreeMap::new();
         if let (Some(trace), false) = (trace, spans.is_empty()) {
             let (scope, caller) = (self.ctx.scope, self.ctx.caller);
-            let plan = child_counts(scope, trace, &self.clamp, caller, &ids(spans));
-            for row in self.rows(plan).await? {
-                let f = Fields(row.values());
-                counts.insert(f.span_id(0)?, f.uint(1)?);
+            // One statement holds at most a list of `MAX_LIST` spans.
+            for parents in ids(spans).chunks(crucible_plan::MAX_LIST) {
+                let plan = child_counts(scope, trace, &self.clamp, caller, parents);
+                for row in self.rows(plan).await? {
+                    let f = Fields(row.values());
+                    counts.insert(f.span_id(0)?, f.uint(1)?);
+                }
             }
         }
         for child in recent.iter().filter(|span| span.lsn > state.watermark) {

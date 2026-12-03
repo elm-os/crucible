@@ -58,8 +58,8 @@ pub struct Node {
     pub wal_epoch: WalEpoch,
     /// The database clock at its latest heartbeat. Written by the store, not by the node.
     pub heartbeat_at: Timestamp,
-    /// The build version. A server that cannot read a deletion request of kind `project` (0.1.3 and earlier)
-    /// registers its bare release number, `0.1.3`; a server that reads them registers its release number followed
+    /// The build version. A server that cannot read a deletion request of kind `project` (0.1.4 and earlier)
+    /// registers its bare release number, `0.1.4`; a server that reads them registers its release number followed
     /// by `+project-deletions`.
     pub version: String,
     /// The node's checkpoint watermark at the heartbeat.
@@ -88,7 +88,7 @@ impl Node {
     }
 }
 
-/// Whether `version` is a bare release number, three numbers such as `0.1.3` and nothing more.
+/// Whether `version` is a bare release number, three numbers such as `0.1.4` and nothing more.
 fn bare_release(version: &str) -> bool {
     let parts: Vec<&str> = version.split('.').collect();
     parts.len() == 3

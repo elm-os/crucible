@@ -160,6 +160,19 @@ mirror! {
     }
 }
 
+mirror! {
+    /// Where a span's cost came from.
+    CostSource {
+        /// The span was not priced: it named no model, the price table lacks its model, or it reported no
+        /// usage.
+        None,
+        /// The span was sent with its cost.
+        Provided,
+        /// The cost was calculated from the price table.
+        Calculated,
+    }
+}
+
 /// Whether a response reflects every span this node acknowledged before the request arrived.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize, ToSchema, TS)]
 #[serde(rename_all = "snake_case")]
@@ -223,6 +236,9 @@ mod tests {
         }
         for &value in records::IoShape::ALL {
             assert_eq!(wire(IoShape::from(value)), value.as_str());
+        }
+        for &value in records::CostSource::ALL {
+            assert_eq!(wire(CostSource::from(value)), value.as_str());
         }
     }
 

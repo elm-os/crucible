@@ -8,7 +8,7 @@ server over OTLP/HTTP. It has two packages:
 | `crucible` | The process-wide exporter (`Init`, `Flush`, `Shutdown`), the session, user, tags and metadata of a trace carried in a `context.Context`, `Observe` for spans with input, output, model, usage and cost, and `SendFeedback` for scores |
 | `cruciblemcp` | Middleware for the official MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`, tested at v1.8.0) in both protocol eras: one span per MCP operation on the server, and trace context propagation from the client |
 
-It needs Go 1.26 or later. Add it with `go get github.com/elm-os/crucible/sdk/go@v0.1.3`.
+It needs Go 1.26 or later. Add it with `go get github.com/elm-os/crucible/sdk/go@v0.1.4`.
 
 ## Send traces from an agent
 
@@ -68,7 +68,8 @@ nothing and cost almost nothing.
 ## Export never blocks the caller
 
 Finished spans go on a bounded queue that one goroutine exports in batches. When the queue is full a span is dropped
-and counted; ending a span never waits for the network. `crucible.CurrentStats()` returns the counters (`Exported`,
+and counted; ending a span never waits for the network. The first failed export after `Init` writes one line through
+the standard `log` package with Crucible's reason. `crucible.CurrentStats()` returns the counters (`Exported`,
 `QueueFull`, `ExportFailed`, `QueuedBytes`, and `FeedbackSent`, `FeedbackDropped`, `FeedbackFailed` for scores),
 `Flush` exports what has ended, sends the queued scores and returns the export error if there is one, else why the
 last score that was not sent failed, and `Shutdown` gives up on spans and scores still queued when its context ends.

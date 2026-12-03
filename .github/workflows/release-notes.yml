@@ -1,0 +1,39 @@
+name: release-notes
+
+# The release notes hold no phrase that GitHub Actions masks as a credential (docs/releasing.md, step 3).
+# The runner masks "Bearer" followed by a word and drops a job output that holds a masked value. release.yml passes
+# cargo-dist's manifest, which holds the notes from CHANGELOG.md, from job to job as an output, so such a phrase skips
+# every build and fails the release, as it did for v0.1.4 (run 47019872601). This checks the "## [Unreleased]" section
+# and the first version section below it on every pull request that can change them or the check.
+
+on:
+  pull_request:
+    paths:
+      - CHANGELOG.md
+      - tools/release/**
+      - .github/workflows/release-notes.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-notes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: The check's tests
+        run: node --test tools/release/release-notes.test.mjs
+      - name: The release version tool's tests
+        run: node --test tools/release/sdk-version.test.mjs
+      - name: The release notes hold no phrase that GitHub Actions masks
+        run: node tools/release/release-notes.mjs check

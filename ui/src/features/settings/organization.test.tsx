@@ -144,8 +144,10 @@ describe("organization settings", () => {
 
     await act(() => fill("Allowed email domains", "Example.com, @example.org"));
     await act(() => fill("Project access", "Only projects they're added to"));
-    // Explicit access names the route that adds people to a project, which has no page.
-    await screen.findByText("POST /api/v1/projects/{project_id}/members");
+    // Explicit access says where people are added to a project.
+    await screen.findByText(
+      "Owners and admins are admins of every project either way. Add people to a project on its Settings > Project page, under Members.",
+    );
     await act(() => press("Save settings"));
     await screen.findByText("Saved.");
     const [patch] = requests(`PATCH ${ORG}`);
@@ -198,7 +200,7 @@ describe("organization settings", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("These settings changed since the page loaded.");
     expect(alert.textContent).toContain("Enter your change again, then save.");
-    expect(alert.textContent).toContain("req-9");
+    expect(alert.textContent).not.toContain("req-9");
     expect(alert.textContent).not.toContain("raw server title");
 
     await act(() => fill("Organization name", "Babbage and Co"));

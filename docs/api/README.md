@@ -51,9 +51,11 @@ scopes grant: `ingest` (send telemetry), `read` (every read, exports and the MCP
 (deletion requests) and `sql` (SQL runs). A new key has `ingest`, `read` and `write`. A key never manages keys,
 members, channels, alert rules or settings. `{project_id}` must be the key's project: any other id, a malformed one
 included, answers 404 `not_found`, so a key learns nothing about projects it cannot read. A missing or unknown key
-answers 401 `unauthenticated` with `WWW-Authenticate: Bearer`. Without Postgres the keys come from the server's keys
-file, each with the scopes `ingest`, `read` and `write`, and the API takes them as Bearer only: the key pair as Basic
-answers 401 there.
+answers 401 `unauthenticated` with `WWW-Authenticate: Bearer`. A key without the scope a route needs answers 403
+`forbidden`, with a message that names the scope, the scopes the key has and how to make a key with it; a route
+that no key may call, such as saving a query, says which role to sign in as. Without Postgres the keys come from
+the server's keys file, each with the scopes `ingest`, `read` and `write`, and the API takes them as Bearer only:
+the key pair as Basic answers 401 there.
 
 **A public key on its own** writes feedback and nothing else: `POST projects/{project_id}/feedback` takes it as
 `Authorization: Bearer <public key>`, acting as its key pair, so the pair needs the `write` scope. Its body may hold
@@ -71,18 +73,18 @@ before a session exists (sign-in, first-owner setup, password reset, accepting a
 `X-Crucible-CSRF: prelogin` and pass the same origin check.
 
 ```sh
-curl -s -c cookies.txt -X POST "$CRUCIBLE_URL/api/v1/auth/login" \
+CSRF=$(curl -s -c cookies.txt -X POST "$CRUCIBLE_URL/api/v1/auth/login" \
   -H 'Content-Type: application/json' -H 'X-Crucible-CSRF: prelogin' -H "Origin: $CRUCIBLE_URL" \
-  -d '{"email": "owner@example.com", "password": "<password>"}'
+  -d '{"email": "you@example.com", "password": "your password"}' | sed -n 's/.*"csrf_token":"\([^"]*\)".*/\1/p')
 ```
 
 The answer is the session: the user, the organization and the user's role in it, each project the user may see
 with the user's role and permissions there, the sign-in options, `csrf_token`, the session's expiry, and the
-server's features:
+server's features. The command above keeps its `csrf_token` in `CSRF`:
 
 ```json
 {
-  "user": {"id": "01a1f633-d59a-7014-8007-ae2dcfb94995", "email": "owner@example.com", "name": "Owner"},
+  "user": {"id": "01a1f633-d59a-7014-8007-ae2dcfb94995", "email": "you@example.com", "name": "Owner"},
   "org": {"id": "01a1f633-d59a-7014-8007-ae2dcfb94994", "name": "Acme", "role": "owner"},
   "projects": [
     {
@@ -98,7 +100,7 @@ server's features:
   "csrf_token": "<token>",
   "session": {"expires_at": "2026-12-20T00:11:32.825262Z", "idle_expires_at": "2026-11-27T00:38:46.795830Z", "auth_method": "password"},
   "features": {"sql_workspace": {"enabled": true}, "media": {"enabled": false, "max_bytes": 0}, "smtp": false, "signup_mode": "invite_only"},
-  "server": {"version": "0.1.3"}
+  "server": {"version": "0.1.4"}
 }
 ```
 
@@ -106,7 +108,7 @@ A write with the cookie then sends the token:
 
 ```sh
 curl -s -b cookies.txt -X POST "$CRUCIBLE_URL/api/v1/projects/$PROJECT_ID/api-keys" \
-  -H 'Content-Type: application/json' -H "X-Crucible-CSRF: <csrf_token>" -H "Origin: $CRUCIBLE_URL" \
+  -H 'Content-Type: application/json' -H "X-Crucible-CSRF: $CSRF" -H "Origin: $CRUCIBLE_URL" \
   -d '{"note": "exporter", "scopes": ["ingest"]}'
 ```
 
@@ -219,7 +221,8 @@ signed-in person, and `none` needs no credential.
 
 Every route takes `side` (`client` or `server`), `from` and `to`, and accepts `source` (`auto`, the default, `sdk`,
 `proxy` or `otlp`), `include_caller_faults` and `server`. Each answer names the capture source it read for each server
-(`capture_sources`); see the [MCP overview](../guides/mcp.md).
+(`capture_sources`); see the [MCP overview](../guides/mcp.md). Latency percentiles are estimates within 3.125%, as
+under [metrics](#metrics).
 
 | Method and path | What it does | Permission |
 |---|---|---|
@@ -562,6 +565,26 @@ children, each with `child_count`; read the levels below with the children route
 `GET projects/{project_id}/traces/{trace_id}/spans?parent_span_id=<span id>`, which pages through the direct
 children of one span in start order.
 
+The answer also holds `summary`, the head and the totals of the whole trace, also when `paged` is true, or null
+when `spans` is empty:
+
+- `name`: the head span's name. The head is the trace's root span (the earliest one when there are several), else
+  its earliest span; `head_kind` is `root`, or `provisional` while the root span has not been received.
+- `trace_name`: the root span's trace name, else the latest one a span set; empty when no span set one.
+- `start_time` and `duration_us`: from the first span's start to the last span's end.
+- `status_code` and `level`: the head span's.
+- `span_count`, and `error_count`: the spans whose status or level is `error`.
+- `total_cost_usd`, `input_tokens`, `output_tokens` and `total_tokens`: counted as the trace list counts them. A
+  span whose child spans report usage is left out, so a parent that repeats its children's usage counts once. Up to
+  5,000 spans they are exact; above that they are the stored sums plus the spans received since.
+- `user_id` and `session_id`: picked like the trace name; `environment` and `release`: the head span's (`release`
+  is empty until the store serves the head span).
+- `saturated`: whether a count stopped at 2^53 - 1.
+
+Span objects, here, in the children route and in search hits, carry `input_truncated` and `output_truncated`: true
+when the input or output was cut at the size limit, and is then stored as opaque text, false when it was not, and
+null for a span that has not reached ClickHouse.
+
 ## Lists and filters
 
 | List | Rows | Takes |
@@ -575,7 +598,9 @@ children of one span in start order.
 `GET .../sessions/{session_id}` and `GET .../users/{user_id}` return one session or user over a window.
 
 The trace and span lists take these filters as query parameters. Repeating a parameter matches any of its values;
-different parameters must all hold; each takes at most 100 values.
+different parameters must all hold; each takes at most 100 values. The trace list takes at most 256 values across
+all its filters; more answers 422 `validation_failed` with `too_many_values`. A single value longer than 131,072
+bytes answers 422 `query_too_broad`.
 
 | Filter | Matches |
 |---|---|
@@ -770,14 +795,42 @@ The answer above is cut to its first series; the query returns one series per me
 which granularity it used, whether the last bucket may still grow (`partial_last_bucket`), and where the measures
 were read (`source_tier`: the minute rollup or the span table).
 
+A percentile is read from a latency histogram, here and in the MCP analytics routes: it is an estimate within 3.125%
+of the true value, and can exceed the largest value observed. Exact values are in the
+[SQL workspace](../guides/sql-workspace.md).
+
+A `filter` is a tree of conditions. `{"in": {"field": ..., "values": [...]}}` holds when the field has one of the
+values; `and` and `or` take a list of conditions, and `not` takes one. An `in` condition takes 1 to 512 distinct
+values, a value repeated in one list counting once. A longer list answers 422 `validation_failed` with
+`too_many_values` at `/filter`: split the values into several `in` conditions of at most 512 values each, joined
+by `or`. An empty list answers `invalid_value`. `GET metrics/schema` lists each source's
+filter fields: `environment`, `release`, `level` and `observation_type` for `spans`, and none for `traces` and
+`mcp_ops`. This filter keeps the spans of production and the error spans of any environment, and leaves events out:
+
+```json
+{"and": [
+  {"or": [{"in": {"field": "environment", "values": ["production"]}},
+          {"in": {"field": "level", "values": ["error"]}}]},
+  {"not": {"in": {"field": "observation_type", "values": ["event"]}}}
+]}
+```
+
 ## Dashboards and widgets
 
 A dashboard is a grid of 12 columns holding at most 50 widgets. A widget has a `query`, which is the body of
 `POST metrics/query` without `from` and `to` (the dashboard's time range supplies the window), a `display` (its
-`kind`: `timeseries`, `stat`, `bar`, `table` or `markdown`; a `title`; `chart` `line` or `bar` for a time series;
-`text` for Markdown, which takes no query) and a `layout` in cells (`x`, `y`, `w`, `h`, each widget at most 12 by
-12, and no two widgets overlapping). The [dashboards guide](../guides/dashboards.md) lists what each kind may query
-and its smallest size.
+`kind`: `timeseries`, `stat`, `bar`, `table` or `markdown`; a `title`; `chart` `line` (the default), `bar` or
+`area` for a time series; `text` for Markdown, which takes no query) and a `layout` in cells (`x`, `y`, `w`, `h`,
+each widget at most 12 by 12, and no two widgets overlapping). The [dashboards guide](../guides/dashboards.md) lists
+what each kind may query and its smallest size. This widget draws the cost of production spans as an area, with
+the query's `filter` ([metrics](#metrics)):
+
+```json
+{"display": {"kind": "timeseries", "title": "Cost, production", "chart": "area"},
+ "layout": {"x": 6, "y": 0, "w": 6, "h": 3},
+ "query": {"source": "spans", "measures": [{"measure": "total_cost", "aggregation": "sum"}],
+           "filter": {"in": {"field": "environment", "values": ["production"]}}}}
+```
 
 `GET projects/{project_id}/dashboards` lists the project's dashboards, oldest first, then the built-in starters,
 whose `id` is their `builtin_key`:
@@ -803,7 +856,7 @@ and keys never do, so changes are made with a session. Creating one:
 
 ```sh
 curl -s -i -b cookies.txt -X POST "$CRUCIBLE_URL/api/v1/projects/$PROJECT_ID/dashboards" \
-  -H 'Content-Type: application/json' -H "X-Crucible-CSRF: <csrf_token>" -H "Origin: $CRUCIBLE_URL" \
+  -H 'Content-Type: application/json' -H "X-Crucible-CSRF: $CSRF" -H "Origin: $CRUCIBLE_URL" \
   -d '{"name": "Agent health",
        "widgets": [{"display": {"kind": "stat", "title": "Errors"}, "layout": {"x": 0, "y": 0, "w": 3, "h": 2},
                     "query": {"source": "spans", "measures": [{"measure": "error_count", "aggregation": "sum"}]}}]}'
@@ -834,7 +887,8 @@ The answer is 201 with the dashboard, each widget with its new `id`, and `ETag: 
   and read with `GET facts`; see [facts](../guides/facts.md).
 - **SQL workspace**: `GET sql/schema` lists the `crucible_sql.*` relations; `POST sql/run` runs one read-only
   statement over a window (`{from:DateTime64(6)}` and `{to:DateTime64(6)}`) and returns at most 10,000 rows;
-  `POST sql/export` returns the result as CSV, JSONL or Parquet; saved queries keep a statement with declared
+  `POST sql/export` returns the result as CSV, JSONL or Parquet; `GET sql/runs` lists a key's own runs, a person's
+  own runs, or, for a project admin, every run of the project; saved queries keep a statement with declared
   parameters. Each project's statements run as its own ClickHouse user
   ([SQL workspace](../self-hosting/sql-workspace.md)).
 - **MCP analytics**: servers, tools, errors, clients, users, sessions, operations, deploys and a compare of two
@@ -843,7 +897,8 @@ The answer is 201 with the dashboard, each widget with its new `id`, and `ETag: 
   would read now, each rule's history, and webhook, Slack and email channels with a test send; see
   [alerts](../guides/alerts.md).
 - **Exports**: `POST exports` starts a job that writes a project's spans of a window as `crucible-jsonl` or
-  `otlp-json`, optionally gzip-compressed; poll `GET exports/{export_id}` until `state` is `ready`, then download it
+  `otlp-json`, optionally gzip-compressed; poll `GET exports/{export_id}`, which also gives `attempts`, `waited_secs`
+  and `last_error` while it waits, until `state` is `ready`, then download it
   from `download_path`. With object storage the download answers `303` with a link to the file on the object store,
   valid for 5 minutes, which any server hands out. Files are kept 7 days, and a project may start 5 exports an
   hour.
@@ -986,6 +1041,7 @@ content-type: application/problem+json
 | `unauthenticated` | 401 | No credential, or one the server does not accept |
 | `invalid_credentials` | 401 | Sign-in with a wrong email or password |
 | `forbidden` | 403 | The role or scope does not grant the route's permission |
+| `key_scope_missing` | 403 | On `/mcp` and the compatibility media endpoint, a valid API key lacks the scope the request needs; `detail` names the scope, the scopes the key has and how to make a key with it. The REST API answers `forbidden` for the same case |
 | `csrf_invalid` | 403 | A cookie-authenticated write without the session's `X-Crucible-CSRF` token |
 | `origin_invalid` | 403 | A cookie-authenticated write from another origin |
 | `sql_forbidden` | 403 | SQL that is not read-only, or that ClickHouse refused for the workspace user |

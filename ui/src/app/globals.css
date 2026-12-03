@@ -120,6 +120,26 @@
   --ui-font-mono: var(--font-mono);
 }
 
+/* Password fields: the show and hide toggle is an eye icon that fills the end of the field's box, level with
+   the input, so typed text always ends before it. */
+[data-slot="password-input"] {
+  padding-inline-end: 0;
+}
+
+[data-slot="password-input-toggle"] {
+  align-self: stretch;
+  width: calc(var(--ui-spacing) * 8);
+  height: auto;
+  border-radius: 0;
+  border-start-end-radius: calc(var(--ui-radius) - 1px);
+  border-end-end-radius: calc(var(--ui-radius) - 1px);
+}
+
+[data-slot="password-input-toggle"]:focus-visible {
+  outline: 2px solid var(--ui-ring-border);
+  outline-offset: -2px;
+}
+
 body {
   background-color: var(--color-parchment-white);
   color: var(--color-midnight-ink);
@@ -264,4 +284,20 @@ body {
 [data-slot="dashboard-grid-box"][data-dragging] {
   z-index: 1;
   box-shadow: 0 4px 12px color-mix(in srgb, var(--color-midnight-ink) 18%, transparent);
+}
+
+/* The sign-in showcase's hairline grid on ink. Decoration only. */
+@utility showcase-grid {
+  background-image:
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--color-parchment-white) 7%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--color-parchment-white) 7%, transparent) 1px,
+      transparent 1px
+    );
+  background-size: 56px 56px;
 }

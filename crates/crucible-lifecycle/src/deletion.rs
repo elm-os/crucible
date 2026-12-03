@@ -1198,7 +1198,7 @@ pub(crate) fn earlier_deletion_id(project_id: ProjectId) -> DeletionRequestId {
     DeletionRequestId::from_uuid(project_id.uuid())
 }
 
-/// Why no project deletion request can be made now: a live node runs 0.1.3 or earlier, which cannot read one, and one
+/// Why no project deletion request can be made now: a live node runs 0.1.4 or earlier, which cannot read one, and one
 /// such row would fail its every read of deletion requests (contract 13.4). The text names each such node and what to
 /// do; `None` when every live node reads them.
 pub(crate) fn held(live: &[Node]) -> Option<String> {
@@ -1214,7 +1214,7 @@ pub(crate) fn held(live: &[Node]) -> Option<String> {
         .collect();
     (!earlier.is_empty()).then(|| {
         format!(
-            "the purge waits until every server runs a version later than 0.1.3, which can read it; still on an \
+            "the purge waits until every server runs a version later than 0.1.4, which can read it; still on an \
              earlier version: {}. Upgrade or stop it, and the purge starts within about 90 seconds",
             earlier.join(", ")
         )

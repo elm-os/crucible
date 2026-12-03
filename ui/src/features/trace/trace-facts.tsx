@@ -14,6 +14,8 @@ import type { Score } from "@/api/generated/Score";
 import type { ScoreValue } from "@/api/generated/ScoreValue";
 import type { TraceDetail } from "@/api/generated/TraceDetail";
 import type { TraceFacts } from "@/api/generated/TraceFacts";
+import { ErrorCode } from "@/components/error-code";
+import { failureCopy } from "@/components/form-alert";
 import { AlertIcon, CheckIcon } from "@/components/icons";
 import { SectionFrame, useLoadingPhase } from "@/components/section";
 
@@ -161,17 +163,12 @@ function FactsEditor({
               </Toggle>
             );
           })}
-          {flag.isError ? (
-            <Problem
-              text="Couldn't save the flag. Nothing changed; try again."
-              id={asUiError(flag.error).requestId}
-            />
-          ) : null}
+          {flag.isError ? <Problem failed="Couldn't save the flag." error={flag.error} /> : null}
         </div>
         <TagsEditor
           tags={facts.tags}
           pending={tag.isPending ? tag.variables : undefined}
-          failed={tag.isError ? (asUiError(tag.error).requestId ?? "") : null}
+          failed={tag.isError ? tag.error : null}
           onEdit={(name, op) => tag.mutate({ tag: name, op, key: newIdempotencyKey() })}
         />
         <Scores
@@ -188,13 +185,17 @@ function FactsEditor({
   );
 }
 
-function Problem({ text, id }: { text: string; id: string | null }) {
+// A failed write, beside the control that made it, in words for the kind of failure.
+function Problem({ failed, error }: { failed: string; error: unknown }) {
+  const copy = failureCopy(asUiError(error), failed);
   return (
-    <p role="alert" className="flex items-center gap-1.5 text-label">
-      <AlertIcon className="shrink-0" />
-      {text}
-      {id ? <span className="font-mono text-ink-soft">Reference {id}</span> : null}
-    </p>
+    <div role="alert" className="flex flex-col items-start gap-1 text-label">
+      <p className="flex items-center gap-1.5">
+        <AlertIcon className="shrink-0" />
+        {copy.title} {copy.detail}
+      </p>
+      <ErrorCode code={copy.reference ?? null} />
+    </div>
   );
 }
 
@@ -206,7 +207,7 @@ function TagsEditor({
 }: {
   tags: string[];
   pending: { tag: string; op: "add" | "remove" } | undefined;
-  failed: string | null;
+  failed: unknown;
   onEdit: (tag: string, op: "add" | "remove") => void;
 }) {
   const [draft, setDraft] = useState("");
@@ -250,7 +251,7 @@ function TagsEditor({
           ))}
         </ul>
       )}
-      <form onSubmit={submit} className="flex flex-wrap items-end gap-2" noValidate>
+      <form onSubmit={submit} className="flex flex-wrap items-start gap-2" noValidate>
         <Field name="tag" invalid={invalid !== null ? true : undefined}>
           <FieldLabel className="text-label">New tag</FieldLabel>
           <Input
@@ -266,13 +267,12 @@ function TagsEditor({
           <FieldDescription className="text-label text-ink-soft">Up to 256 bytes.</FieldDescription>
           {invalid ? <FieldError match>{invalid}</FieldError> : null}
         </Field>
-        <Button type="submit" disabled={pending !== undefined}>
+        {/* mt-6 is the label's 18px line and the field's 6px gap, so the button sits level with the input. */}
+        <Button type="submit" disabled={pending !== undefined} className="mt-6">
           {pending?.op === "add" ? "Adding tag" : "Add tag"}
         </Button>
       </form>
-      {failed !== null ? (
-        <Problem text="Couldn't save the tag. Nothing changed; try again." id={failed || null} />
-      ) : null}
+      {failed ? <Problem failed="Couldn't save the tag." error={failed} /> : null}
     </div>
   );
 }
@@ -368,7 +368,7 @@ function Scores({
       )}
       <form
         onSubmit={submit}
-        className="grid gap-2 sm:grid-cols-[1fr_1fr_2fr_auto] sm:items-end"
+        className="grid gap-2 sm:grid-cols-[1fr_1fr_2fr_auto] sm:items-start"
         noValidate
       >
         <Field name="score-name" invalid={invalid.name ? true : undefined}>
@@ -406,7 +406,7 @@ function Scores({
             value={comment}
             onValueChange={(next) => setComment(next)}
             rows={1}
-            className="text-data"
+            className="min-h-8 py-1 text-data"
           />
           {bytes(comment) > COMMENT_BYTES - 500 ? (
             <FieldDescription className="text-label text-ink-soft">
@@ -414,16 +414,12 @@ function Scores({
             </FieldDescription>
           ) : null}
         </Field>
-        <Button type="submit" disabled={write.isPending}>
+        {/* Beside the fields, level with their inputs, as Add tag is. */}
+        <Button type="submit" disabled={write.isPending} className="sm:mt-6">
           {write.isPending ? "Adding score" : "Add score"}
         </Button>
       </form>
-      {write.isError ? (
-        <Problem
-          text="Couldn't save the score. Nothing changed; try again."
-          id={asUiError(write.error).requestId}
-        />
-      ) : null}
+      {write.isError ? <Problem failed="Couldn't save the score." error={write.error} /> : null}
       {write.isSuccess ? (
         <p className="flex items-center gap-1.5 text-label text-ink-soft">
           <CheckIcon className="shrink-0" />
