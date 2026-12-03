@@ -31,7 +31,8 @@ use crucible_schema::{
     AccessParams, Granularity, Ident, MigrationStep, PROBE_PROJECTS, PasswordHash,
     RetentionSettings, ServiceIdentity, SqlProfile, TABLES, Variant, WorkspaceParams,
     access_service, access_workspace, schema_base, schema_mcp_tool_rollup_hourly,
-    schema_span_usage_aggregate, workspace_user,
+    schema_span_status_message_index, schema_span_usage_aggregate, schema_trace_heads_service_name,
+    workspace_user,
 };
 
 use crate::control::{ApplyStep, Applying, Control, Deferred, Misfit, Refusal};
@@ -266,7 +267,7 @@ impl ClickHouse {
 
     /// The steps `--migrate` applies, in ledger order, for the configured variant. `profile` is the SQL
     /// workspace's settings profile, fitted to the server.
-    pub(crate) fn steps(&self, profile: SqlProfile) -> anyhow::Result<[MigrationStep; 5]> {
+    pub(crate) fn steps(&self, profile: SqlProfile) -> anyhow::Result<[MigrationStep; 7]> {
         let variant = self.variant();
         let admin = Ident::new(&self.admin.user)
             .context("the ClickHouse admin user is not a plain identifier")?;
@@ -276,6 +277,8 @@ impl ClickHouse {
             access_workspace(&variant, &self.workspace_params(profile)?),
             schema_span_usage_aggregate(&variant),
             schema_mcp_tool_rollup_hourly(&variant, &admin),
+            schema_trace_heads_service_name(&variant),
+            schema_span_status_message_index(&variant),
         ])
     }
 }

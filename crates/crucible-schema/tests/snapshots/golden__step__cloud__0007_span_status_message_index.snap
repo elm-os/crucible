@@ -1,0 +1,5 @@
+---
+source: crates/crucible-schema/tests/golden.rs
+expression: script(&step)
+---
+ALTER TABLE crucible.span_core ADD INDEX IF NOT EXISTS idx_status_message status_message TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(status_message)) GRANULARITY 100000000 AFTER idx_name;

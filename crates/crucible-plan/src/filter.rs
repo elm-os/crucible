@@ -45,6 +45,8 @@ pub enum TextField {
     UserId,
     /// `session_id`.
     SessionId,
+    /// `service_name`: the span's `service.name`; on the trace list, the head span's.
+    ServiceName,
 }
 
 /// A field a filter can test. The wire names are those of the metrics schema's filter fields.
@@ -66,7 +68,7 @@ pub enum FilterField {
 
 impl FilterField {
     /// Every field.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Text(TextField::Environment),
         Self::Text(TextField::Release),
         Self::Text(TextField::Version),
@@ -74,6 +76,7 @@ impl FilterField {
         Self::ObservationType,
         Self::Text(TextField::UserId),
         Self::Text(TextField::SessionId),
+        Self::Text(TextField::ServiceName),
         Self::Tags,
         Self::Metadata,
         Self::Name,
@@ -87,6 +90,7 @@ impl FilterField {
             Self::Text(TextField::Version) => "version",
             Self::Text(TextField::UserId) => "user_id",
             Self::Text(TextField::SessionId) => "session_id",
+            Self::Text(TextField::ServiceName) => "service_name",
             Self::Level => "level",
             Self::ObservationType => "observation_type",
             Self::Tags => "tags",
@@ -114,6 +118,7 @@ impl FilterField {
             Self::Text(TextField::Version) => 12,
             Self::Text(TextField::UserId) => 13,
             Self::Text(TextField::SessionId) => 14,
+            Self::Text(TextField::ServiceName) => 15,
             Self::Level => 20,
             Self::ObservationType => 21,
             Self::Tags => 22,
@@ -152,13 +157,14 @@ impl FilterTarget {
     /// The column that carries a field, for the fields that are one column.
     pub(crate) fn column(self, field: FilterField) -> Option<ColumnRef> {
         use FilterField::{Level, ObservationType, Tags, Text};
-        use TextField::{Environment, Release, SessionId, UserId, Version};
+        use TextField::{Environment, Release, ServiceName, SessionId, UserId, Version};
         Some(match (self, field) {
             (Self::TraceHeads, Text(Environment)) => TraceHeadsCol::Environment.column_ref(),
             (Self::TraceHeads, Text(Release)) => TraceHeadsCol::Release.column_ref(),
             (Self::TraceHeads, Text(Version)) => TraceHeadsCol::Version.column_ref(),
             (Self::TraceHeads, Text(UserId)) => TraceHeadsCol::UserId.column_ref(),
             (Self::TraceHeads, Text(SessionId)) => TraceHeadsCol::SessionId.column_ref(),
+            (Self::TraceHeads, Text(ServiceName)) => TraceHeadsCol::ServiceName.column_ref(),
             (Self::TraceHeads, Level) => TraceHeadsCol::Level.column_ref(),
             (Self::TraceHeads, Tags) => TraceHeadsCol::Tags.column_ref(),
             (Self::SpanCore, Text(Environment)) => SpanCoreCol::Environment.column_ref(),
@@ -166,6 +172,7 @@ impl FilterTarget {
             (Self::SpanCore, Text(Version)) => SpanCoreCol::Version.column_ref(),
             (Self::SpanCore, Text(UserId)) => SpanCoreCol::UserId.column_ref(),
             (Self::SpanCore, Text(SessionId)) => SpanCoreCol::SessionId.column_ref(),
+            (Self::SpanCore, Text(ServiceName)) => SpanCoreCol::ServiceName.column_ref(),
             (Self::SpanCore, Level) => SpanCoreCol::Level.column_ref(),
             (Self::SpanCore, ObservationType) => SpanCoreCol::ObservationType.column_ref(),
             (Self::SpanCore, Tags) => SpanCoreCol::Tags.column_ref(),

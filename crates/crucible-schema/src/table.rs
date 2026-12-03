@@ -14,7 +14,8 @@ pub struct ColumnDef {
     /// The compression codec.
     pub codec: Codec,
     /// Whether the SQL workspace role may read the column (contract section 7.4): ingestion and marker columns,
-    /// `api_key_id` and `row_digest` are excluded.
+    /// `api_key_id` and `row_digest` are excluded, and so is a column that a later schema step adds to a table
+    /// with a curated view ([`ColumnDef::not_sql_readable`]).
     pub sql_readable: bool,
 }
 
@@ -61,6 +62,16 @@ impl ColumnDef {
             ty,
             codec,
             sql_readable,
+        }
+    }
+
+    /// The column kept from the SQL workspace. Access step A2 grants and views every readable column, and a
+    /// deployment applies A2 again before the later schema steps, so a readable column that a later step adds
+    /// to a table with a curated view would be named before it exists.
+    pub(crate) const fn not_sql_readable(self) -> Self {
+        Self {
+            sql_readable: false,
+            ..self
         }
     }
 }

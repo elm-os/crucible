@@ -6,8 +6,8 @@
 #
 # The statements applied are the committed golden snapshots under tests/snapshots (the rendered migration
 # steps), so the servers see exactly what the renderer emits. The base schema creates the tables in their
-# current shape, so before a later schema step is applied the column it adds is dropped: the step must then
-# bring the table back to the shape the base schema creates, which is what SHOW CREATE TABLE records. The outputs land under
+# current shape, so before a later schema step is applied the column or index it adds is dropped: the step must
+# then bring the table back to the shape the base schema creates, which is what SHOW CREATE TABLE records. The outputs land under
 # tests/conformance/expected/<tag>/ and are committed; tests/conformance.rs compares them with the TableDefs
 # and the routers, so CI needs no ClickHouse. Rerun this script when a snapshot changes.
 #
@@ -18,8 +18,8 @@
 #   partition_ids.tsv       _partition_id of sample rows (table, granularity, time in microseconds, id)
 #   service_identities.tsv  rows each identity counts in each table after access step A1, under both values of
 #                           users_without_row_policies_can_read_rows (a server-config switch, so two servers)
-#   checks.tsv              the later schema steps' checks from each base schema (cloud, week, day), then further
-#                           access checks (probe, constraints, maintenance privileges)
+#   checks.tsv              the later schema steps' checks from each base schema (cloud, week, day; see
+#                           later_steps), then further access checks (probe, constraints, maintenance privileges)
 # and cluster mode records cluster_day.sql, cluster_identities.tsv, and cluster_checks.tsv: the later schema steps'
 # checks on each replica.
 set -euo pipefail
@@ -79,14 +79,51 @@ apply() {
   snapshot "$name" | client "$container" "$ADMIN" --multiquery "$@"
 }
 
-# later_steps <container> <variant> <on cluster clause> [clickhouse-client args]: the schema steps after the
-# base schema, each from the shape before it, each twice (they must be idempotent).
+# later_steps <container> <variant> <on cluster clause> <checks file> <label> [clickhouse-client args]: the
+# schema steps after the base schema but step 0005 (see hourly_step), each from the shape before it, each twice
+# (they must be idempotent), applied on <container>. Before the steps, one span_core row is written without the
+# status message's text index (on a cluster, until both replicas hold it). Then, on every server of $REPLICAS (the
+# container by default), three rows land in <checks file> as `<label> <check> <outcome>`, the label being the
+# replica (r1, r2) when <label> is empty: span_core and trace_heads are as the base schema created them, and the
+# row is found by the lowercased words of its status message, through the index that step 0007 added without
+# building it for the row's part. The query runs only after the step, as a production read would. The row is
+# removed afterwards, because later checks count the rows of span_core.
 later_steps() {
-  local container=$1 variant=$2 on_cluster=$3
-  shift 3
+  local container=$1 variant=$2 on_cluster=$3 out=$4 label=$5
+  shift 5
+  local replicas=${REPLICAS:-$container} replica table step shapes=() i=0
+  for replica in $replicas; do
+    for table in span_core trace_heads; do
+      shapes+=("$(client "$replica" "$ADMIN" -q "SHOW CREATE TABLE crucible.$table FORMAT TSVRaw")")
+    done
+  done
   client "$container" "$ADMIN" "$@" -q "ALTER TABLE crucible.span_core$on_cluster DROP COLUMN usage_aggregate"
-  apply "$container" "step__${variant}__0004_span_usage_aggregate" "$@"
-  apply "$container" "step__${variant}__0004_span_usage_aggregate" "$@"
+  client "$container" "$ADMIN" "$@" -q "ALTER TABLE crucible.trace_heads$on_cluster DROP INDEX idx_service_name"
+  client "$container" "$ADMIN" "$@" -q "ALTER TABLE crucible.trace_heads$on_cluster DROP COLUMN service_name"
+  client "$container" "$ADMIN" "$@" -q "ALTER TABLE crucible.span_core$on_cluster DROP INDEX idx_status_message"
+  client "$container" "$ADMIN" -q "INSERT INTO crucible.span_core (project_id, start_time, status_message) VALUES ('$PROJECT', '2026-11-17 09:30:00', 'Disk Quota Exceeded')"
+  if [ -n "$on_cluster" ]; then
+    for replica in $replicas; do
+      client "$replica" "$ADMIN" -q "SYSTEM SYNC REPLICA crucible.span_core"
+    done
+  fi
+  for step in 0004_span_usage_aggregate 0006_trace_heads_service_name 0007_span_status_message_index; do
+    apply "$container" "step__${variant}__$step" "$@"
+    apply "$container" "step__${variant}__$step" "$@"
+  done
+  for replica in $replicas; do
+    for table in span_core trace_heads; do
+      if [ "$(client "$replica" "$ADMIN" -q "SHOW CREATE TABLE crucible.$table FORMAT TSVRaw")" = "${shapes[$i]}" ]; then
+        printf '%s\t%s_as_created\tsame\n' "${label:-${replica#crucible-conf-}}" "$table"
+      else
+        printf '%s\t%s_as_created\tdiffers\n' "${label:-${replica#crucible-conf-}}" "$table"
+      fi
+      i=$((i + 1))
+    done
+    printf '%s\tearlier_status_message_found\t%s\n' "${label:-${replica#crucible-conf-}}" \
+      "$(outcome "$replica" "$ADMIN" "SELECT count() FROM crucible.span_core WHERE hasAllTokens(status_message, ['disk', 'quota'])")"
+  done >>"$out"
+  client "$container" "$ADMIN" "$@" -q "TRUNCATE TABLE crucible.span_core$on_cluster"
 }
 
 # hourly_step <container> <variant> <on cluster clause> [clickhouse-client args]: step 0005 from the shape before
@@ -231,16 +268,16 @@ single() {
   client "$name" "$ADMIN" -q "SELECT version()" >"$out/version.txt"
   # The Cloud rendering must at least parse and apply on an open-source server.
   apply "$name" step__cloud__day__0001_schema_base
-  later_steps "$name" cloud ""
+  later_steps "$name" cloud "" "$out/checks.tsv" cloud
   client "$name" "$ADMIN" -q "DROP DATABASE crucible SYNC"
   apply "$name" step__single__week__0001_schema_base
-  later_steps "$name" single ""
+  later_steps "$name" single "" "$out/checks.tsv" week
   show_creates "$name" >"$out/single_week.sql"
   partition_ids "$name" week >"$out/partition_ids.tsv"
   client "$name" "$ADMIN" -q "DROP DATABASE crucible SYNC"
   apply "$name" step__single__day__0001_schema_base
   apply "$name" step__single__day__0001_schema_base
-  later_steps "$name" single ""
+  later_steps "$name" single "" "$out/checks.tsv" day
   show_creates "$name" >"$out/single_day.sql"
   partition_ids "$name" day >>"$out/partition_ids.tsv"
   access_checks "$name" permissive "$out"
@@ -298,6 +335,7 @@ XML
 cluster() {
   local tag=$1 out="$EXPECTED/$1" config=tests/conformance/.server-config.xml table identity
   mkdir -p "$out"
+  rm -f "$out/cluster_checks.tsv"
   NETWORK=crucible-conf
   docker network create "$NETWORK" >/dev/null 2>&1 || true
   cluster_config "$config" r1
@@ -313,7 +351,8 @@ cluster() {
   {
     apply crucible-conf-r1 step__cluster__day__0001_schema_base $settings >/dev/null
     apply crucible-conf-r1 step__cluster__day__0001_schema_base $settings >/dev/null
-    later_steps crucible-conf-r1 cluster " ON CLUSTER crucible" $settings >/dev/null
+    REPLICAS="crucible-conf-r1 crucible-conf-r2" later_steps crucible-conf-r1 cluster " ON CLUSTER crucible" \
+      "$out/cluster_checks.tsv" "" $settings >/dev/null
     apply crucible-conf-r1 step__cluster__0002_access_service $settings >/dev/null
     apply crucible-conf-r1 step__cluster__0002_access_service $settings >/dev/null
   }

@@ -60,18 +60,20 @@ macro_rules! columns {
         columns! { @emit $table, $enum, $cols, 0, []; $($rest)+ }
     };
     (@emit $table:ident, $enum:ident, $cols:ident, $offset:literal, [$($prefix:tt)*];
-     $($variant:ident $name:literal: $ty:expr $(=> $codec:expr)?;)+) => {
+     $($(#[$doc:meta])* $variant:ident $name:literal: $ty:expr $(=> $codec:expr)? $(, $build:ident)?;)+) => {
         #[doc = concat!("The columns of `", stringify!($cols), "` that a plan may name.")]
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         #[repr(u16)]
         pub enum $enum {
             $(
                 #[doc = concat!("`", $name, "`.")]
+                $(#[$doc])*
                 $variant,
             )+
         }
 
-        pub(crate) const $cols: &[ColumnDef] = &[$($prefix)* $(col!($name, $ty $(, $codec)?),)+];
+        pub(crate) const $cols: &[ColumnDef] =
+            &[$($prefix)* $(col!($name, $ty $(, $codec)?)$(.$build())?,)+];
 
         impl Column for $enum {
             const TABLE: TableId = TableId::$table;
@@ -367,6 +369,9 @@ columns! { TraceHeads, TraceHeadsCol, TRACE_HEADS, scoped;
     Environment "environment": LC;
     Release "release": STR;
     Version "version": STR;
+    /// Not SQL-readable: a readable column would change access step A2, which a deployment applies again before
+    /// step 0006 adds the column; `crucible_sql.spans` has every span's service.
+    ServiceName "service_name": LC, not_sql_readable;
     InputPreview "input_preview": STR;
     OutputPreview "output_preview": STR;
     WalEpoch "wal_epoch": Ty::Uuid;
