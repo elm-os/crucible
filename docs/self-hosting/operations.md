@@ -7,11 +7,11 @@ or WSL on Windows).
 ## Upgrades
 
 An upgrade is a new image and a restart. In the folder that holds the Compose file, set `CRUCIBLE_IMAGE` in `.env`
-to the new version, for example `CRUCIBLE_IMAGE=ghcr.io/elm-os/crucible:0.1.3` (add the line if `.env` has none),
+to the new version, for example `CRUCIBLE_IMAGE=ghcr.io/elm-os/crucible:0.1.4` (add the line if `.env` has none),
 then download the Compose file of the same release and start it:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/elm-os/crucible/v0.1.3/deploy/compose/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/elm-os/crucible/v0.1.4/deploy/compose/compose.yaml
 docker compose pull && docker compose up -d
 curl -s http://127.0.0.1:8080/readyz     # "ready" once the new server is up
 ```

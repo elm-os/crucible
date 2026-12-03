@@ -15,9 +15,9 @@ Make a folder for Crucible, download the Compose file of the release into it, an
 
 ```sh
 mkdir crucible && cd crucible
-curl -fsSLO https://raw.githubusercontent.com/elm-os/crucible/v0.1.3/deploy/compose/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/elm-os/crucible/v0.1.4/deploy/compose/compose.yaml
 printf '%s\n' "CLICKHOUSE_PASSWORD=$(openssl rand -hex 16)" "POSTGRES_PASSWORD=$(openssl rand -hex 16)" "CRUCIBLE_MASTER_KEY=$(openssl rand -hex 32)" > .env
-echo 'CRUCIBLE_IMAGE=ghcr.io/elm-os/crucible:0.1.3' >> .env
+echo 'CRUCIBLE_IMAGE=ghcr.io/elm-os/crucible:0.1.4' >> .env
 ```
 
 `.env` holds the ClickHouse admin password, the Postgres password, the master key, 32 random bytes as 64

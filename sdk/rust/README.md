@@ -15,19 +15,19 @@ Depend on it by git, pinned to the tag of a Crucible release:
 
 ```toml
 [dependencies]
-crucible-sdk = { git = "https://github.com/elm-os/crucible", tag = "v0.1.3" }
+crucible-sdk = { git = "https://github.com/elm-os/crucible", tag = "v0.1.4" }
 ```
 
 Add `features = ["mcp"]` to instrument an MCP server, or `features = ["mcp-client"]` for an MCP client. The crate
 needs Rust 1.95 or newer. It uses OpenTelemetry 0.33 and exports over hyper with rustls and the ring provider: it
 never links OpenSSL.
 
-Each release also carries the crate's source archive, `crucible-sdk-0.1.3.crate`: the gzipped tar that
+Each release also carries the crate's source archive, `crucible-sdk-0.1.4.crate`: the gzipped tar that
 `cargo package` writes. Cargo cannot depend on a `.crate` file by URL, so to build from it, unpack it and depend on
 the folder by path:
 
 ```sh
-curl -LO https://github.com/elm-os/crucible/releases/download/v0.1.3/crucible-sdk-0.1.3.crate
+curl -LO https://github.com/elm-os/crucible/releases/download/v0.1.4/crucible-sdk-0.1.4.crate
 mkdir crucible-sdk
 tar -xzf crucible-sdk-*.crate -C crucible-sdk --strip-components 1
 ```
@@ -51,7 +51,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-crucible-sdk = { git = "https://github.com/elm-os/crucible", tag = "v0.1.3" }
+crucible-sdk = { git = "https://github.com/elm-os/crucible", tag = "v0.1.4" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

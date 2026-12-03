@@ -13,18 +13,18 @@ including 3.0.
 
 ## Install
 
-Install the package, `crucible-sdk`, from the GitHub release of Crucible 0.1.3 into your project's environment; the
+Install the package, `crucible-sdk`, from the GitHub release of Crucible 0.1.4 into your project's environment; the
 SDK has the server's version:
 
 ```sh
-pip install "crucible-sdk @ https://github.com/elm-os/crucible/releases/download/v0.1.3/crucible_sdk-0.1.3-py3-none-any.whl"
+pip install "crucible-sdk @ https://github.com/elm-os/crucible/releases/download/v0.1.4/crucible_sdk-0.1.4-py3-none-any.whl"
 ```
 
 For MCP servers and clients, install it with the `mcp` extra, which adds `crucible_sdk.mcp` and the `mcp` package;
 without it, `import crucible_sdk.mcp` raises an `ImportError` that names the missing `mcp` package:
 
 ```sh
-pip install "crucible-sdk[mcp] @ https://github.com/elm-os/crucible/releases/download/v0.1.3/crucible_sdk-0.1.3-py3-none-any.whl"
+pip install "crucible-sdk[mcp] @ https://github.com/elm-os/crucible/releases/download/v0.1.4/crucible_sdk-0.1.4-py3-none-any.whl"
 ```
 
 `uv add` and `uv pip install` take the same requirements. To install from a checkout of the repository instead:
