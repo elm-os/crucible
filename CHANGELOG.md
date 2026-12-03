@@ -49,8 +49,8 @@ told which one and how to get it, and the web UI has a new sign-in page and plai
   with it. In 0.1.3 it got 401 `unauthenticated` with the message for a key the server does not know ("check that it
   was copied whole and that the server lists it"), which unknown, revoked and expired keys keep.
 - OTLP ingest refuses a known key without the `ingest` scope with 403 and a `google.rpc.Status` of code 7 on
-  `POST /v1/traces` and the compat ingest routes, with Bearer or Basic, and with `PERMISSION_DENIED` over gRPC, with
-  the message that names the missing scope; `crucible_ingest_requests_total` counts these under the new outcome
+  `POST /v1/traces` and the compat ingest routes, however the key is sent, and with `PERMISSION_DENIED` over gRPC,
+  with the message that names the missing scope; `crucible_ingest_requests_total` counts these under the new outcome
   `forbidden`. In 0.1.3 they were 401 and `UNAUTHENTICATED` with the unknown-key message, counted as
   `unauthenticated`. On ingest, `/mcp` and compat media, a Basic pair whose two halves belong to different keys gets
   the mismatch message whatever the keys' scopes; in 0.1.3 it got the unknown-key message when the secret key lacked
