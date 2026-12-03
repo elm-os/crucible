@@ -5,6 +5,7 @@ expression: pretty(&spans)
 {
   "data": [
     {
+      "cost_source": "none",
       "duration_us": 1000,
       "environment": "default",
       "level": "default",
@@ -17,12 +18,14 @@ expression: pretty(&spans)
       "span_id": "0000000000000028",
       "start_time": "2026-11-17T09:29:59.970000Z",
       "status_code": "ok",
+      "status_message": "",
       "total_cost_usd": 7e-9,
       "total_tokens": 3,
       "trace_id": "a5a5a5a5a5a5a5a50000000000000004",
       "user_id": "ada"
     },
     {
+      "cost_source": "none",
       "duration_us": 1000,
       "environment": "default",
       "level": "default",
@@ -35,12 +38,14 @@ expression: pretty(&spans)
       "span_id": "000000000000001e",
       "start_time": "2026-11-17T09:29:59.960000Z",
       "status_code": "ok",
+      "status_message": "",
       "total_cost_usd": 7e-9,
       "total_tokens": 3,
       "trace_id": "a5a5a5a5a5a5a5a50000000000000003",
       "user_id": "bob"
     },
     {
+      "cost_source": "none",
       "duration_us": 1000,
       "environment": "default",
       "level": "error",
@@ -52,13 +57,15 @@ expression: pretty(&spans)
       "session_id": "s1",
       "span_id": "0000000000000015",
       "start_time": "2026-11-17T09:29:59.950000Z",
-      "status_code": "ok",
+      "status_code": "error",
+      "status_message": "disk quota exceeded",
       "total_cost_usd": 7e-9,
       "total_tokens": 3,
       "trace_id": "a5a5a5a5a5a5a5a50000000000000002",
       "user_id": "ada"
     },
     {
+      "cost_source": "none",
       "duration_us": 1000,
       "environment": "default",
       "level": "default",
@@ -71,12 +78,14 @@ expression: pretty(&spans)
       "span_id": "0000000000000014",
       "start_time": "2026-11-17T09:29:59.949000Z",
       "status_code": "ok",
+      "status_message": "",
       "total_cost_usd": 7e-9,
       "total_tokens": 3,
       "trace_id": "a5a5a5a5a5a5a5a50000000000000002",
       "user_id": "ada"
     },
     {
+      "cost_source": "none",
       "duration_us": 1000,
       "environment": "default",
       "level": "default",
@@ -89,12 +98,14 @@ expression: pretty(&spans)
       "span_id": "000000000000000b",
       "start_time": "2026-11-17T09:29:59.941000Z",
       "status_code": "ok",
+      "status_message": "",
       "total_cost_usd": 7e-9,
       "total_tokens": 3,
       "trace_id": "a5a5a5a5a5a5a5a50000000000000001",
       "user_id": "ada"
     },
     {
+      "cost_source": "none",
       "duration_us": 1000,
       "environment": "default",
       "level": "default",
@@ -107,6 +118,7 @@ expression: pretty(&spans)
       "span_id": "000000000000000a",
       "start_time": "2026-11-17T09:29:59.940000Z",
       "status_code": "ok",
+      "status_message": "",
       "total_cost_usd": 7e-9,
       "total_tokens": 3,
       "trace_id": "a5a5a5a5a5a5a5a50000000000000001",

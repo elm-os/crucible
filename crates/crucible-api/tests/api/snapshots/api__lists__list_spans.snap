@@ -5,6 +5,7 @@ expression: spans.pretty()
 {
   "data": [
     {
+      "cost_source": "none",
       "duration_us": 1000,
       "environment": "default",
       "level": "default",
@@ -17,12 +18,14 @@ expression: spans.pretty()
       "span_id": "000000000000001e",
       "start_time": "2026-11-17T09:29:40.000000Z",
       "status_code": "ok",
+      "status_message": "",
       "total_cost_usd": 7e-9,
       "total_tokens": 3,
       "trace_id": "a5a5a5a5a5a5a5a50000000000000003",
       "user_id": "ada"
     },
     {
+      "cost_source": "none",
       "duration_us": 1000,
       "environment": "default",
       "level": "default",
@@ -35,12 +38,14 @@ expression: spans.pretty()
       "span_id": "0000000000000015",
       "start_time": "2026-11-17T09:29:21.000000Z",
       "status_code": "ok",
+      "status_message": "",
       "total_cost_usd": 7e-9,
       "total_tokens": 3,
       "trace_id": "a5a5a5a5a5a5a5a50000000000000002",
       "user_id": "bob"
     },
     {
+      "cost_source": "none",
       "duration_us": 1000,
       "environment": "default",
       "level": "default",
@@ -53,6 +58,7 @@ expression: spans.pretty()
       "span_id": "0000000000000014",
       "start_time": "2026-11-17T09:29:20.000000Z",
       "status_code": "ok",
+      "status_message": "",
       "total_cost_usd": 7e-9,
       "total_tokens": 3,
       "trace_id": "a5a5a5a5a5a5a5a50000000000000002",

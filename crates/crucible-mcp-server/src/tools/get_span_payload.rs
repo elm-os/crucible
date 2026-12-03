@@ -95,9 +95,10 @@ pub(crate) struct Output {
 impl Tool for GetSpanPayload {
     const NAME: &'static str = "get_span_payload";
     const DESCRIPTION: &'static str = "Read one payload field of one span: its input, output, system \
-        instructions, attributes, resource attributes, events, links, tool definitions or tool calls. Give the \
-        span's trace_id, span_id and start_time as get_trace returns them. At most 32 KiB of text per call, cut at \
-        a character boundary; when `next_offset` is not null, call again with it as `offset` to read on.";
+        instructions, attributes, resource attributes, events, links, tool definitions or tool calls. An \
+        exception the span recorded is in `events`. Give the span's trace_id, span_id and start_time as get_trace \
+        returns them. At most 32 KiB of text per call, cut at a character boundary; when `next_offset` is not \
+        null, call again with it as `offset` to read on.";
     type Args = Args;
     type Output = Output;
 

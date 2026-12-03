@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use serde_json::Value;
 
-use crate::world::{GRACE, NOW, World, span, trace};
+use crate::world::{GRACE, NOW, World, failed_generation, span, trace};
 use crate::{api, api_without_store, get, other_key, path, run, send, window};
 
 const SECOND: i64 = 1_000_000;
@@ -35,14 +35,15 @@ fn forget_settled(world: &mut World) {
     world.writer.maintain();
 }
 
-/// Trace 1 is served by the store only: root 10 with children 11 and 12, and 13 under 11. Trace 2 is only in
-/// the recent index: root 20 and its child 21.
+/// Trace 1 is served by the store only: root 10 with children 11 and 12 (a failed generation), and 13 under 11.
+/// Trace 2 is only in the recent index: root 20 and its child 21.
 fn two_traces() -> World {
     let mut world = World::new(100);
+    let failed = failed_generation(&mut world, 1, 12, 10, ago(58));
     world.ack(vec![
         span(1, 10, 0, ago(60)),
         span(1, 11, 10, ago(59)),
-        span(1, 12, 10, ago(58)),
+        failed,
         span(1, 13, 11, ago(57)),
     ]);
     world.settle();
@@ -107,8 +108,21 @@ fn every_endpoint_answers_with_its_wire_shape() {
         assert_eq!(spans[0]["parent_span_id"], Value::Null);
         assert_eq!(spans[3]["parent_span_id"], "000000000000000b");
         assert_eq!(spans[0]["child_count"], Value::Null);
+        // What only the store keeps: the failed generation's status message and cost source, and an empty
+        // message on a span that set none.
+        assert_eq!(spans[2]["status_message"], "disk quota exceeded");
+        assert_eq!(spans[2]["cost_source"], "calculated");
+        assert_eq!(spans[0]["status_message"], "");
+        assert_eq!(spans[0]["cost_source"], "none");
         assert_whole(&detail.body);
         insta::assert_snapshot!("trace_detail", detail.pretty());
+        // A trace only the recent index holds has none of it yet.
+        let recent = get(&api, &path(1, &format!("/traces/{}", trace(2)))).await;
+        assert_eq!(recent.status, StatusCode::OK, "{:#}", recent.body);
+        for span in recent.body["spans"].as_array().unwrap() {
+            assert_eq!(span["status_message"], Value::Null, "{span:#}");
+            assert_eq!(span["cost_source"], Value::Null, "{span:#}");
+        }
         // `hint_time` is accepted in place of a window, and changes nothing.
         let hinted = path(1, &format!("/traces/{}?hint_time={}", trace(1), ago(60)));
         assert_eq!(get(&api, &hinted).await.body, detail.body);
@@ -128,6 +142,11 @@ fn every_endpoint_answers_with_its_wire_shape() {
         );
         assert_eq!(children.body["data"][0]["child_count"], 1);
         assert_eq!(children.body["data"][1]["child_count"], 0);
+        assert_eq!(
+            children.body["data"][1]["status_message"],
+            "disk quota exceeded"
+        );
+        assert_eq!(children.body["data"][1]["cost_source"], "calculated");
         assert_whole(&children.body);
         insta::assert_snapshot!("span_children", children.pretty());
 

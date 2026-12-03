@@ -12294,6 +12294,15 @@
         },
         "additionalProperties": false
       },
+      "CostSource": {
+        "type": "string",
+        "description": "Where a span's cost came from.",
+        "enum": [
+          "none",
+          "provided",
+          "calculated"
+        ]
+      },
       "Dashboard": {
         "type": "object",
         "description": "A dashboard with its widgets.",
@@ -14203,7 +14212,7 @@
       },
       "McpLatency": {
         "type": "object",
-        "description": "Latency percentiles in microseconds, from the deterministic histogram (contract 6.5); null without calls.",
+        "description": "Latency percentiles in microseconds, estimated from a histogram within 3.125% of the true value, so one can\nexceed the slowest call; exact values are in the SQL workspace. Null without calls.",
         "required": [
           "p50_us",
           "p90_us",
@@ -17663,9 +17672,11 @@
           "end_time",
           "duration_us",
           "status_code",
+          "status_message",
           "level",
           "model",
           "total_cost_usd",
+          "cost_source",
           "input_tokens",
           "output_tokens",
           "total_tokens",
@@ -17681,6 +17692,17 @@
               {
                 "$ref": "#/components/schemas/SafeU64",
                 "description": "The number of direct children, on paged traces and on children pages; null otherwise."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cost_source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CostSource",
+                "description": "Where `total_cost_usd` came from: `calculated` from the price table, `provided` with the span, or `none`\nwhen it was not priced (no model named, a model the price table lacks, or no usage). Null while only the\nrecent index holds the span."
               },
               {
                 "type": "null"
@@ -17769,6 +17791,13 @@
             "$ref": "#/components/schemas/StatusCode",
             "description": "The span's status."
           },
+          "status_message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The span's status message, cut to its first 1,024 bytes; the SQL workspace's spans view holds all of it.\nEmpty when the span set none; null while only the recent index holds the span."
+          },
           "total_cost_usd": {
             "type": "number",
             "format": "double",
@@ -17792,16 +17821,29 @@
           "start_time",
           "duration_us",
           "status_code",
+          "status_message",
           "level",
           "model",
           "environment",
           "user_id",
           "session_id",
           "total_cost_usd",
+          "cost_source",
           "total_tokens",
           "saturated"
         ],
         "properties": {
+          "cost_source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CostSource",
+                "description": "Where `total_cost_usd` came from: `calculated` from the price table, `provided` with the span, or `none`\nwhen it was not priced (no model named, a model the price table lacks, or no usage). Null while only the\nrecent index holds the span."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "duration_us": {
             "$ref": "#/components/schemas/SafeU64",
             "description": "`end_time - start_time` in microseconds."
@@ -17853,6 +17895,13 @@
           "status_code": {
             "$ref": "#/components/schemas/StatusCode",
             "description": "The span's status."
+          },
+          "status_message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The span's status message, cut to its first 1,024 bytes; the SQL workspace's spans view holds all of it.\nEmpty when the span set none; null while only the recent index holds the span."
           },
           "total_cost_usd": {
             "type": "number",

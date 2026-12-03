@@ -36,7 +36,7 @@ expression: list.pretty()
     {
       "duration_us": 3001000,
       "environment": "default",
-      "error_count": 0,
+      "error_count": 1,
       "facts": {
         "bookmarked": false,
         "correction": null,

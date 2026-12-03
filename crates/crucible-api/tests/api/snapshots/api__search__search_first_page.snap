@@ -28,6 +28,7 @@ expression: first.pretty()
       ],
       "span": {
         "child_count": null,
+        "cost_source": "none",
         "duration_us": 1000,
         "end_time": "2026-11-17T09:30:00.001000Z",
         "input_tokens": 1,
@@ -44,6 +45,7 @@ expression: first.pretty()
         "span_id": "000000000000000a",
         "start_time": "2026-11-17T09:30:00.000000Z",
         "status_code": "ok",
+        "status_message": "",
         "total_cost_usd": 7e-9,
         "total_tokens": 3
       },

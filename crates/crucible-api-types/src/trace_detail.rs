@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use utoipa::{IntoParams, ToSchema};
 
-use crate::enums::{HeadKind, IoShape, Level, ObservationType, StatusCode};
+use crate::enums::{CostSource, HeadKind, IoShape, Level, ObservationType, StatusCode};
 use crate::facts::TraceFacts;
 use crate::meta::Meta;
 use crate::wire::SafeU64;
@@ -31,12 +31,21 @@ pub struct Span {
     pub duration_us: SafeU64,
     /// The span's status.
     pub status_code: StatusCode,
+    /// The span's status message, cut to its first 1,024 bytes; the SQL workspace's spans view holds all of it.
+    /// Empty when the span set none; null while only the recent index holds the span.
+    #[schema(required = true)]
+    pub status_message: Option<String>,
     /// The span's level.
     pub level: Level,
     /// The model the provider reported; empty for spans without one.
     pub model: String,
     /// The span's cost in USD.
     pub total_cost_usd: f64,
+    /// Where `total_cost_usd` came from: `calculated` from the price table, `provided` with the span, or `none`
+    /// when it was not priced (no model named, a model the price table lacks, or no usage). Null while only the
+    /// recent index holds the span.
+    #[schema(required = true)]
+    pub cost_source: Option<CostSource>,
     /// Input tokens.
     pub input_tokens: SafeU64,
     /// Output tokens.

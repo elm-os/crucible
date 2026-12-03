@@ -63,6 +63,9 @@ fn search_finds_spans_by_their_words_and_their_metadata_entries() {
         let hit = &found["data"][0];
         assert_eq!(hit["trace_id"], trace(1).to_string());
         assert_eq!(hit["span"]["input_preview"], "preview");
+        // Search reads the store only, so every hit has what only the store keeps.
+        assert_eq!(hit["span"]["status_message"], "");
+        assert_eq!(hit["span"]["cost_source"], "none");
         let fragments = hit["matches"][0]["fragments"].as_array().unwrap();
         let marked: Vec<&Value> = fragments
             .iter()

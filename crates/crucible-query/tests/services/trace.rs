@@ -15,12 +15,14 @@ use crucible_query::{
 };
 use crucible_recent::{Frame, QuarantineReach, QuarantinedPair};
 use crucible_records::{
-    Level, Lsn, NanoUsd, ObservationType, PartitionId, SpanId, StatusCode, TableId, Truncation,
+    CostSource, Level, Lsn, NanoUsd, ObservationType, PartitionId, SpanId, StatusCode, TableId,
+    Truncation,
 };
 
 use crate::list::window;
 use crate::world::{
-    GRACE, NOW, World, ctx, project, run, span, span_core_row, span_id, trace, trace_stats_rows,
+    GRACE, NOW, World, ctx, failed_generation, project, run, span, span_core_row, span_id, trace,
+    trace_stats_rows,
 };
 
 fn ids(spans: &[TraceSpan]) -> Vec<SpanId> {
@@ -680,6 +682,95 @@ fn columns_the_index_does_not_keep_come_from_the_stored_row() {
         (other.release(), other.input_truncated()),
         (Some(""), Some(false))
     );
+}
+
+/// The children of span 10 in trace 1, on one page.
+fn children_of_root(world: &World) -> Vec<TraceSpan> {
+    let query = SpanChildrenQuery {
+        trace_id: trace(1),
+        parent: span_id(10),
+        cursor: None,
+        limit: None,
+    };
+    run(world.service.span_children(&ctx(1), query))
+        .unwrap()
+        .data
+}
+
+/// A span's status message is in its `span_core` row, which the index does not keep: a span only the index
+/// holds has none, a stored span that set none has an empty one, and a long one is cut to its first 1,024 bytes
+/// at a character boundary.
+#[test]
+fn the_status_message_comes_from_the_stored_row_cut_to_1024_bytes() {
+    let mut world = World::new(100);
+    let failed = failed_generation(&mut world, 1, 11, 10, NOW.saturating_add_micros(1));
+    // 1,201 bytes, whose 1,024th byte starts a two-byte character.
+    let long = format!("a{}", "é".repeat(600));
+    let verbose = span(1, 12, 10, NOW.saturating_add_micros(2));
+    world.set_stored_columns(
+        &verbose,
+        vec![("status_message", Value::String(long.clone()))],
+    );
+    world.ack(vec![span(1, 10, 0, NOW), failed, verbose]);
+    world.settle();
+    world.ack(vec![span(1, 13, 10, NOW.saturating_add_micros(3))]);
+
+    let found = detail(&world, 1).unwrap();
+    assert!(whole(&found));
+    let expected = [
+        Some(""),
+        Some("disk quota exceeded"),
+        Some(&long[..1_023]),
+        None,
+    ];
+    let messages: Vec<Option<&str>> = found.spans.iter().map(TraceSpan::status_message).collect();
+    assert_eq!(messages, expected);
+    let children = children_of_root(&world);
+    let messages: Vec<Option<&str>> = children.iter().map(TraceSpan::status_message).collect();
+    assert_eq!(messages, expected[1..]);
+}
+
+/// Where a span's cost came from is in its `span_core` row: a generation priced from the price table, one sent
+/// with its own cost and one whose model the price table lacks are `calculated`, `provided` and `none`, and a
+/// span only the index holds has no cost source.
+#[test]
+fn the_cost_source_comes_from_the_stored_row() {
+    let mut world = World::new(100);
+    let chat = |id: u64, model: &str, nanos: i64| {
+        let mut entry = span(1, id, 10, NOW.saturating_add_micros(id as i64));
+        entry.summary.observation_type = ObservationType::Generation;
+        entry.summary.model = model.into();
+        entry.summary.total_cost_nusd = NanoUsd::from_nanos(nanos);
+        entry
+    };
+    let priced = chat(11, "gpt-4o-mini", 177_000);
+    let sent = chat(12, "acme-ft-support-v3", 250_000);
+    let unpriced = chat(13, "acme-ft-support-v3", 0);
+    for (entry, source) in [
+        (&priced, CostSource::Calculated),
+        (&sent, CostSource::Provided),
+        (&unpriced, CostSource::None),
+    ] {
+        world.set_stored_columns(entry, vec![("cost_source", Value::Enum(source.value()))]);
+    }
+    world.ack(vec![span(1, 10, 0, NOW), priced, sent, unpriced]);
+    world.settle();
+    world.ack(vec![chat(14, "gpt-4o-mini", 177_000)]);
+
+    let found = detail(&world, 1).unwrap();
+    assert!(whole(&found));
+    let expected = [
+        Some(CostSource::None),
+        Some(CostSource::Calculated),
+        Some(CostSource::Provided),
+        Some(CostSource::None),
+        None,
+    ];
+    let sources: Vec<Option<CostSource>> = found.spans.iter().map(TraceSpan::cost_source).collect();
+    assert_eq!(sources, expected);
+    let children = children_of_root(&world);
+    let sources: Vec<Option<CostSource>> = children.iter().map(TraceSpan::cost_source).collect();
+    assert_eq!(sources, expected[1..]);
 }
 
 /// Above the inline limit the response holds the roots and their children only, so the summary takes the

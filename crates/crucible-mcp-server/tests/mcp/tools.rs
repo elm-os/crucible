@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use crate::world::{GRACE, NOW, World, span, trace};
+use crate::world::{GRACE, NOW, World, failed_generation, span, trace};
 use crate::{Client, key, mcp, run, window};
 
 const SECOND: i64 = 1_000_000;
@@ -22,14 +22,15 @@ fn day() -> Value {
     )
 }
 
-/// Trace 1 is served by the store only: root 10 with children 11 and 12, and 13 under 11. Trace 2 is only in
-/// the recent index: root 20 and its child 21.
+/// Trace 1 is served by the store only: root 10 with children 11 and 12 (a failed generation), and 13 under 11.
+/// Trace 2 is only in the recent index: root 20 and its child 21.
 fn two_traces() -> World {
     let mut world = World::new(100);
+    let failed = failed_generation(&mut world, 1, 12, 10, ago(58));
     world.ack(vec![
         span(1, 10, 0, ago(60)),
         span(1, 11, 10, ago(59)),
-        span(1, 12, 10, ago(58)),
+        failed,
         span(1, 13, 11, ago(57)),
     ]);
     world.settle();
@@ -88,6 +89,12 @@ fn every_tool_answers_with_its_shape() {
         assert_eq!(spans[3]["parent_span_id"], "000000000000000b");
         assert_eq!(spans[0]["input_preview"], "preview");
         assert_eq!(spans[0]["output_preview"], "");
+        // What only the store keeps: the failed generation's status message and cost source, and an empty
+        // message on a span that set none.
+        assert_eq!(spans[2]["status_message"], "disk quota exceeded");
+        assert_eq!(spans[2]["cost_source"], "calculated");
+        assert_eq!(spans[0]["status_message"], "");
+        assert_eq!(spans[0]["cost_source"], "none");
         assert_whole(&stored);
         insta::assert_snapshot!("get_trace", pretty(&stored));
 
@@ -98,6 +105,8 @@ fn every_tool_answers_with_its_shape() {
         assert_eq!(spans.len(), 2);
         assert!(spans.iter().all(|span| span["input_preview"].is_null()));
         assert!(spans.iter().all(|span| span["output_preview"].is_null()));
+        assert!(spans.iter().all(|span| span["status_message"].is_null()));
+        assert!(spans.iter().all(|span| span["cost_source"].is_null()));
 
         let children = client
             .output(
@@ -109,6 +118,8 @@ fn every_tool_answers_with_its_shape() {
         assert_eq!(data.len(), 2);
         assert_eq!(data[0]["child_count"], 1);
         assert_eq!(data[1]["child_count"], 0);
+        assert_eq!(data[1]["status_message"], "disk quota exceeded");
+        assert_eq!(data[1]["cost_source"], "calculated");
         assert_eq!(children["has_more"], false);
         assert_whole(&children);
         insta::assert_snapshot!("get_span_children", pretty(&children));

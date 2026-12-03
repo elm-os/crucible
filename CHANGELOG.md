@@ -4,6 +4,17 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 
 ## [Unreleased]
 
+- Span rows carry the span's status message as `status_message`, cut to its first 1,024 bytes: in
+  `GET .../traces/{trace_id}`, its children pages, `GET .../spans` and search hits, and in the MCP tools get_trace,
+  get_span_children, list_spans and search_spans. It is empty when the span set none and null while only the recent
+  index holds the span; the SQL workspace's spans view holds the whole message. get_trace and get_span_payload say
+  that the exceptions a span recorded are in the payload field `events`.
+- Span rows say where their cost came from as `cost_source`, on the same REST rows and MCP tools: `calculated` from
+  the price table, `provided` with the span, or `none` when it was not priced (no model named, a model the price
+  table lacks, or no usage); null while only the recent index holds the span.
+- The API reference says the MCP latency percentiles (`p50_us`, `p90_us`, `p99_us`) are estimates within 3.125% of
+  the true value, so one can exceed the slowest call, and that exact values are in the SQL workspace.
+
 ## [0.1.4] - 2026-12-03
 
 Exports of any size complete and long reads stay within ClickHouse's request limits, the trace page shows the

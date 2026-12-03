@@ -200,6 +200,10 @@ fn hits_come_newest_first_with_highlights_and_page_by_cursor() {
         assert_eq!(first.header("content-type"), Some("application/json"));
         insta::assert_snapshot!("search_first_page", first.pretty());
         assert_eq!(first.body["has_more"], true);
+        // Search reads the store only, so every hit has what only the store keeps.
+        let span = &first.body["data"][0]["span"];
+        assert_eq!(span["status_message"], "");
+        assert_eq!(span["cost_source"], "none");
 
         body["cursor"] = first.body["next_cursor"].clone();
         let second = search(&api, &body).await;

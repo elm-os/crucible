@@ -6,6 +6,7 @@ expression: children.pretty()
   "data": [
     {
       "child_count": 1,
+      "cost_source": "none",
       "duration_us": 1000,
       "end_time": "2026-11-17T09:29:01.001000Z",
       "input_tokens": 1,
@@ -22,27 +23,30 @@ expression: children.pretty()
       "span_id": "000000000000000b",
       "start_time": "2026-11-17T09:29:01.000000Z",
       "status_code": "ok",
+      "status_message": "",
       "total_cost_usd": 7e-9,
       "total_tokens": 3
     },
     {
       "child_count": 0,
+      "cost_source": "calculated",
       "duration_us": 1000,
       "end_time": "2026-11-17T09:29:02.001000Z",
       "input_tokens": 1,
       "input_truncated": false,
       "io_shape": "raw",
-      "level": "default",
+      "level": "error",
       "model": "",
       "name": "span-12",
-      "observation_type": "span",
+      "observation_type": "generation",
       "output_tokens": 2,
       "output_truncated": false,
       "parent_span_id": "000000000000000a",
       "saturated": false,
       "span_id": "000000000000000c",
       "start_time": "2026-11-17T09:29:02.000000Z",
-      "status_code": "ok",
+      "status_code": "error",
+      "status_message": "disk quota exceeded",
       "total_cost_usd": 7e-9,
       "total_tokens": 3
     }

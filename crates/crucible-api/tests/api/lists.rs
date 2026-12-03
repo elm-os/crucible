@@ -9,7 +9,7 @@ use crucible_recent::SpanEntry;
 use crucible_records::{Level, ObservationType, Timestamp};
 use serde_json::Value;
 
-use crate::world::{NOW, World, span, trace};
+use crate::world::{NOW, World, span, text, trace};
 use crate::{api, api_without_store, get, path, run, window};
 
 const SECOND: i64 = 1_000_000;
@@ -37,13 +37,15 @@ fn of(mut entry: SpanEntry, session: &str, user: &str) -> SpanEntry {
     entry
 }
 
-/// Trace 1 (ada, session `s 1`, a root and an erring tool span), trace 2 (bob, `s2`, a generation), trace 3
+/// Trace 1 (ada, session `s 1`, a root and a failed tool span), trace 2 (bob, `s2`, a generation), trace 3
 /// (ada, `s2`); all in the store.
 fn world() -> World {
     let mut world = World::new(100);
     let mut tool = of(span(1, 11, 10, ago(59)), "s 1", "ada");
     tool.summary.observation_type = ObservationType::Tool;
+    tool.summary.status_code = crucible_records::StatusCode::Error;
     tool.summary.level = Level::Error;
+    world.set_stored_columns(&tool, vec![("status_message", text("disk quota exceeded"))]);
     world.ack(vec![of(span(1, 10, 0, ago(60)), "s 1", "ada"), tool]);
     let mut generation = of(span(2, 21, 20, ago(39)), "s2", "bob");
     generation.summary.observation_type = ObservationType::Generation;
@@ -124,7 +126,7 @@ fn sessions_and_users_answer_with_their_wire_shapes() {
 #[test]
 fn the_span_list_and_the_trace_filters_answer_with_their_wire_shapes() {
     run(|env| async move {
-        let world = world();
+        let mut world = world();
         let api = api(&env, &world);
 
         let spans = get(&api, &uri("/spans", "&limit=3")).await;
@@ -134,11 +136,17 @@ fn the_span_list_and_the_trace_filters_answer_with_their_wire_shapes() {
             ["000000000000001e", "0000000000000015", "0000000000000014"]
         );
         assert_eq!(spans.body["has_more"], true);
+        assert_eq!(spans.body["data"][0]["status_message"], "");
+        assert_eq!(spans.body["data"][0]["cost_source"], "none");
         assert_whole(&spans.body);
         insta::assert_snapshot!("list_spans", spans.pretty());
 
         let errors = get(&api, &uri("/spans", "&level=error")).await;
         assert_eq!(field(&errors.body["data"], "span_id"), ["000000000000000b"]);
+        assert_eq!(
+            errors.body["data"][0]["status_message"],
+            "disk quota exceeded"
+        );
         let typed = get(
             &api,
             &uri(
@@ -163,6 +171,14 @@ fn the_span_list_and_the_trace_filters_answer_with_their_wire_shapes() {
         );
         let both = get(&api, &uri("/traces", "&user_id=ada&environment=default")).await;
         assert_eq!(both.body["data"].as_array().unwrap().len(), 2);
+
+        // A span only the recent index holds has none of what only the store keeps.
+        world.ack(vec![span(4, 40, 0, ago(10))]);
+        let spans = get(&api, &uri("/spans", "&limit=1")).await;
+        assert_eq!(field(&spans.body["data"], "span_id"), ["0000000000000028"]);
+        assert_eq!(spans.body["data"][0]["status_message"], Value::Null);
+        assert_eq!(spans.body["data"][0]["cost_source"], Value::Null);
+        assert_whole(&spans.body);
     });
 }
 
