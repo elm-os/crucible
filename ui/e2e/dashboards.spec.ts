@@ -1,4 +1,4 @@
-import type { Page, Request, Route } from "@playwright/test";
+import type { Locator, Page, Request, Route } from "@playwright/test";
 import type { Dashboard } from "../src/api/generated/Dashboard";
 import type { DashboardSummary } from "../src/api/generated/DashboardSummary";
 import type { MetricsSchema } from "../src/api/generated/MetricsSchema";
@@ -255,6 +255,18 @@ function metricsByQuery(api: Api, onRequest?: (body: Record<string, unknown>) =>
 const NOTHING = () => {};
 
 const region = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
+
+// Every part of the sheet a person can scroll fits its width. The sheet's own scrollWidth counts the drawer's
+// cover for a drag past the edge, which hangs outside the sheet on purpose.
+async function expectNoSheetScrollX(sheet: Locator): Promise<void> {
+  const overflows = await sheet.evaluate((root) =>
+    [root, ...root.querySelectorAll("*")]
+      .filter((el) => ["auto", "scroll"].includes(getComputedStyle(el).overflowX))
+      .map((el) => el.scrollWidth - el.clientWidth),
+  );
+  expect(overflows.length, "the sheet has a scroll area").toBeGreaterThan(0);
+  expect(Math.max(...overflows), "the sheet scrolls sideways").toBeLessThanOrEqual(0);
+}
 
 test.describe("dashboards: list", () => {
   test("loading, then success: the project's dashboards and the starters", async ({
@@ -714,6 +726,74 @@ test.describe("dashboard: editor", () => {
         ],
       },
     });
+  });
+
+  test("the widget sheet doesn't scroll sideways, for a new widget or one with filters", async ({
+    page,
+    api,
+  }) => {
+    editor(api);
+    const spans = SCHEMA.sources[0] as MetricsSchema["sources"][number];
+    api.on(
+      SCHEMA_PATH,
+      json({
+        sources: [
+          {
+            ...spans,
+            filter_fields: [
+              { field: "environment", operator: "in" },
+              { field: "release", operator: "in" },
+            ],
+          },
+        ],
+      }),
+    );
+    api.on(
+      VALUES_PATH,
+      json({
+        data: [],
+        truncated: false,
+        saturated: false,
+        meta: { as_of: AS_OF, partial: false, consistency: "strong" },
+      }),
+    );
+    metricsByQuery(api);
+    const release = "checkout-agent@1f9c2ab7e5d4c3b2a1908f7e6d5c4b3a2918f7e6+build.8812";
+    const filtered = widget("w-filtered", {
+      query: {
+        source: "spans",
+        measures: [{ measure: "count", aggregation: "sum" }],
+        dimensions: ["model"],
+        filter: {
+          and: [
+            { in: { field: "environment", values: ["production", "staging"] } },
+            { in: { field: "release", values: [release] } },
+          ],
+        },
+      },
+      display: { kind: "timeseries", title: "Production spans", chart: "line" },
+      layout: { x: 0, y: 0, w: 6, h: 3 },
+    });
+    api.on(ONE_PATH, json(dashboard({ widgets: [filtered] })));
+    // 768 pixels is the narrowest screen the editor opens on.
+    for (const width of [1280, 768]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(EDIT_URL);
+      await page.getByRole("button", { name: "Add widget" }).click();
+      const added = page.getByRole("dialog", { name: "Add a widget" });
+      await expect(added.getByRole("form", { name: "Filter the widget's data" })).toBeVisible();
+      await expectNoSheetScrollX(added);
+      await added.getByRole("button", { name: "Cancel" }).click();
+      await expect(added).toBeHidden();
+      await expect(page.locator("[inert]")).toHaveCount(0);
+      await page.getByRole("button", { name: "Configure Production spans" }).click();
+      const configured = page.getByRole("dialog", { name: "Configure the widget" });
+      await expect(
+        configured.getByRole("button", { name: `Remove filter Release is ${release}` }),
+      ).toBeVisible();
+      await expect(configured.locator("svg [data-series]").first()).toBeVisible();
+      await expectNoSheetScrollX(configured);
+    }
   });
 
   test("an MCP widget reads the side and capture source chosen in the sheet, offered only for MCP operations", async ({
