@@ -102,9 +102,7 @@ asyncio.run(main())
 ```
 
 Each prints the project's data bounds; they were run with `@modelcontextprotocol/client` 2.4.0 on Node.js 24 and
-with `mcp` 2.3.0 on Python 3.12. The tools' output schemas give integer fields the formats `uint64` and `uint32`,
-which JSON Schema does not define, so the TypeScript MCP SDK logs `unknown format "uint64" ignored in schema` (or
-`"uint32"`) for each such field when it lists the tools; the tools work as described.
+with `mcp` 2.3.0 on Python 3.12.
 
 A request without a usable key answers 401 with a problem document that says how to send one. A key that lacks the
 `read` scope answers 403 `key_scope_missing`, whose `detail` names the scope, the scopes the key has and how to make
@@ -150,8 +148,13 @@ session the server does not hold, such as one from before it restarted; the clie
   hour returns every session or user with spans on that day, with the day's totals.
 - Latency percentiles (`p50_us`, `p90_us`, `p99_us`) are estimates within 3.125% and can exceed the slowest call;
   exact values are in the SQL workspace ([MCP analytics](mcp-analytics.md#percentiles)).
-- `compare_mcp_deploys` takes any deploy id: one that the server never reported reads as a deploy with no calls.
-  `get_mcp_tool` lists the deploys of a tool's servers.
+- `compare_mcp_deploys` refuses a side with no calls whose deploy the server did not run in the window: the answer
+  is an error, `validation_failed` (422), whose message names the deploys the server ran there, newest first, such as
+  `server "orders-mcp" has no deploy "9.9.9" in this window; its deploys in this window are "1.4.2" and "1.4.1"`.
+  A server with no deploys in the window is refused with a message to widen the window or check the name with
+  `list_mcp_servers`. A deploy the server ran without calls on that side, and any deploy while the read of the
+  server's deploys is partial (`meta.partial`), still read as 0 calls. `get_mcp_tool` lists the deploys of a tool's
+  servers. The REST compare route answers 0 calls for such a deploy, as before.
 - A result stays under 64 KiB. A tool that cut its result returns a `next_cursor` to pass back as `cursor`, with the
   same other arguments, for the rest; cursors expire after 24 hours.
 - Results carry previews, never whole payloads: `get_span_payload` reads a payload in pieces.
