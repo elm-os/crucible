@@ -149,6 +149,39 @@ test.describe("search: results", () => {
     expect(api.count(SEARCH_PATH)).toBe(2);
   });
 
+  test("status messages: checking Status message searches them, and a hit names the field", async ({
+    page: browser,
+    api,
+  }) => {
+    const bodies: { fields?: string[] }[] = [];
+    api.on(SEARCH_PATH, async (route) => {
+      const body = route.request().postDataJSON() as { fields?: string[] };
+      bodies.push(body);
+      const found = hit("a000000000000005", "disk check", [
+        ["Disk", true],
+        [" quota exceeded", false],
+      ]);
+      found.matches = found.matches.map((match) => ({
+        ...match,
+        field: "status_message",
+        cut_after: false,
+      }));
+      const status = body.fields?.includes("status_message") ?? false;
+      await route.fulfill(json(page(status ? [found] : [])));
+    });
+    await browser.goto(searchUrl());
+    await browser.getByRole("checkbox", { name: "Status message" }).click();
+    await browser.getByRole("searchbox", { name: "Find" }).fill("disk");
+    await browser.getByRole("button", { name: "Search" }).click();
+    const results = browser.getByRole("list", { name: "Matching spans" });
+    await expect(results.getByRole("link", { name: "disk check" })).toBeVisible();
+    await expect(results.getByText("Status message", { exact: true })).toBeVisible();
+    await expect(results.locator("mark")).toHaveText(["Disk"]);
+    expect(bodies.at(-1)?.fields).toEqual(["input", "output", "status_message"]);
+    await expect(browser).toHaveURL(/fields=input%2Coutput%2Cstatus_message/);
+    await expectAccessible(browser, "search of status messages");
+  });
+
   test("filters: the list filter bar narrows the search, lives in the URL, and an empty answer offers to clear it", async ({
     page: browser,
     api,

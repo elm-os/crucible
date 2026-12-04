@@ -206,6 +206,7 @@ export function traceItem(fields: Partial<TraceListItem> = {}): TraceListItem {
     session_id: "",
     environment: "production",
     release: "",
+    service_name: "",
     tags: [],
     saturated: false,
     ...fields,

@@ -1,5 +1,5 @@
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { createAgent } from "@ui-sdk/react/agent";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { TraceListItem } from "@/api/generated/TraceListItem";
@@ -67,6 +67,7 @@ function item(fields: Partial<TraceListItem> = {}): TraceListItem {
     session_id: "",
     environment: "prod",
     release: "",
+    service_name: "",
     tags: [],
     saturated: false,
     ...fields,
@@ -82,6 +83,13 @@ function page(data: TraceListItem[], fields: Partial<TraceListPage> = {}): Trace
     meta: { as_of: "2026-11-17T14:00:05.000000Z", partial: false, consistency: "strong" },
     ...fields,
   };
+}
+
+// The cell under `column` in the row whose link has this name.
+function cellOf(name: string, column: string) {
+  const headers = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
+  const row = screen.getByRole("link", { name }).closest("tr");
+  return row?.querySelectorAll("td")[headers.indexOf(column)]?.textContent;
 }
 
 // The status cell of the row whose link has this name: its state, its words and its tooltip.
@@ -159,7 +167,7 @@ describe("with the API answering", () => {
       trace: "4bf92f3577b34da6a3ce929d0e0e4736",
     });
     const headers = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
-    expect(headers).toEqual(["Started", "Name", "Duration", "Spans", "Cost", "Status"]);
+    expect(headers).toEqual(["Started", "Name", "Service", "Duration", "Spans", "Cost", "Status"]);
     const status = screen.getByText("2 errors");
     expect(status.getAttribute("data-status")).toBe("error");
     expect(status.querySelector("svg")).toBeTruthy();
@@ -180,6 +188,44 @@ describe("with the API answering", () => {
     const to = Date.parse(url.searchParams.get("to") ?? "");
     expect(url.searchParams.get("to")).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\.000000Z$/);
     expect(to - from).toBe(7 * 24 * 60 * 60 * 1000);
+  });
+
+  test("the Service column shows each trace's head span service, and nothing for a trace without one", async () => {
+    fetchMock.mockResolvedValue(
+      json(
+        page([
+          item({ trace_name: "orders run", service_name: "go-orders-service" }),
+          item({ trace_id: "a".repeat(32), trace_name: "older run", service_name: "" }),
+        ]),
+      ),
+    );
+    renderSection();
+    await screen.findByRole("link", { name: "orders run" });
+    expect(cellOf("orders run", "Service")).toBe("go-orders-service");
+    expect(cellOf("older run", "Service")).toBe("");
+  });
+
+  test("the filter bar offers Service, typed, and a service filters the list by service_name", async () => {
+    window.history.replaceState(null, "", "/traces/?project=p-1");
+    fetchMock.mockImplementation(async () => json(page([item()])));
+    renderSection();
+    await screen.findByRole("link", { name: "checkout agent" });
+    const result = await agent.act({
+      steps: [{ ref: "Filter by", action: "setValue", args: ["Service"] }],
+    });
+    expect(result.ok, result.error?.message).toBe(true);
+    const value = screen.getByRole("textbox", { name: "Value" });
+    expect(value.getAttribute("placeholder")).toBe("service name");
+    fireEvent.input(value, { target: { value: "go-orders-service" } });
+    await act(async () => screen.getByRole("button", { name: "Add filter" }).click());
+    expect(new URLSearchParams(window.location.search).getAll("service_name")).toEqual([
+      "go-orders-service",
+    ]);
+    const url = new URL(String(fetchMock.mock.calls.at(-1)?.[0]), "http://localhost");
+    expect(url.searchParams.getAll("service_name")).toEqual(["go-orders-service"]);
+    expect(
+      screen.getByRole("button", { name: "Remove filter Service: go-orders-service" }),
+    ).toBeTruthy();
   });
 
   test("a trace without errors whose head set no status reads No error, and an unnamed trace falls back to its head span", async () => {
