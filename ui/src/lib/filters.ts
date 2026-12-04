@@ -32,6 +32,7 @@ export interface FilterField {
 
 export const FILTER_FIELDS: readonly FilterField[] = [
   { key: "environment", label: "Environment", placeholder: "production" },
+  { key: "service_name", label: "Service", placeholder: "service name" },
   { key: "level", label: "Level", values: LEVELS },
   { key: "observation_type", label: "Type", values: OBSERVATION_TYPES },
   { key: "user_id", label: "User", placeholder: "user id" },

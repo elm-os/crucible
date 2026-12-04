@@ -43,6 +43,7 @@ const MODES: { value: SearchMode; label: string }[] = [
 const FIELDS: { value: SearchField; label: string }[] = [
   { value: "input", label: "Input" },
   { value: "output", label: "Output" },
+  { value: "status_message", label: "Status message" },
   { value: "metadata", label: "Metadata" },
 ];
 
@@ -55,6 +56,12 @@ const SKELETON_ROWS = Array.from({ length: 6 }, (_, row) => `skeleton-row-${row}
 
 function parseMode(value: string | null): SearchMode {
   return MODES.find((mode) => mode.value === value)?.value ?? "all";
+}
+
+function withoutMetadata(filters: ListFilters): ListFilters {
+  const next = { ...filters };
+  delete next.metadata;
+  return next;
 }
 
 function parseFields(value: string | null): SearchField[] {
@@ -86,7 +93,7 @@ export function SearchView() {
     <>
       <PageHeader
         title="Search"
-        description="Find spans by the words in their input and output, or by metadata entries."
+        description="Find spans by the words in their input, output or status message, or by metadata entries."
       />
       <search aria-label="Spans" className="mb-4 block">
         <form
@@ -108,8 +115,8 @@ export function SearchView() {
               <Button type="submit">Search</Button>
             </div>
             <FieldDescription className="text-label text-ink-soft">
-              Input and output match whole words, without regard to case. Metadata matches whole
-              key=value entries, such as tenant=acme.
+              Input, output and status messages match whole words, without regard to case. Metadata
+              matches whole key=value entries, such as tenant=acme.
             </FieldDescription>
           </Field>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -155,6 +162,21 @@ export function SearchView() {
           <EmptyState kind="filtered" title="Type what to find.">
             Search covers {RANGE_PHRASE[range]}, the time range above. A search for words finds
             spans whose input or output holds each of them.
+          </EmptyState>
+        </SectionFrame>
+      ) : fields.includes("status_message") && filters.metadata !== undefined ? (
+        // Status messages are kept where metadata isn't, so the server refuses the pair.
+        <SectionFrame title="Results">
+          <EmptyState
+            kind="filtered"
+            title="Status messages can't be searched with a Metadata filter."
+            action={
+              <Button onClick={() => setFilters(withoutMetadata(filters))}>
+                Remove the Metadata filter
+              </Button>
+            }
+          >
+            Remove the Metadata filter, or uncheck Status message.
           </EmptyState>
         </SectionFrame>
       ) : (
@@ -317,6 +339,7 @@ function SearchResults({
 const FIELD_LABEL: Record<SearchField, string> = {
   input: "Input",
   output: "Output",
+  status_message: "Status message",
   metadata: "Metadata",
 };
 

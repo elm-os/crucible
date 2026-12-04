@@ -23,7 +23,7 @@ import { metaOf, rowsOf, usePagedList } from "@/lib/paged-list";
 import { useProject } from "@/lib/project";
 import { RANGE_PHRASE, type Range, useTimeRange } from "@/lib/time-range";
 
-const COLUMNS = ["Started", "Name", "Duration", "Spans", "Cost", "Status"] as const;
+const COLUMNS = ["Started", "Name", "Service", "Duration", "Spans", "Cost", "Status"] as const;
 const SKELETON_ROWS = Array.from({ length: 12 }, (_, row) => `skeleton-row-${row}`);
 const POLL_MS = 5_000;
 
@@ -222,7 +222,7 @@ function traceHref(project: string, row: TraceListItem): Route {
 export function TracesTable({ rows, project }: { rows: TraceListItem[]; project: string }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[42rem] text-start text-data">
+      <table className="w-full min-w-[48rem] text-start text-data">
         <thead>
           <tr className="text-label text-ink-soft">
             {COLUMNS.map((column) => (
@@ -243,6 +243,7 @@ export function TracesTable({ rows, project }: { rows: TraceListItem[]; project:
                   {row.trace_name || row.name || "Unnamed trace"}
                 </Link>
               </td>
+              <td className="max-w-40 truncate pe-4">{row.service_name}</td>
               <td className="pe-4 whitespace-nowrap tabular-nums">
                 {formatDuration(row.duration_us)}
               </td>
