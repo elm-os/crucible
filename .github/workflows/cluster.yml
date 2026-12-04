@@ -445,7 +445,7 @@ jobs:
           if out=$("$RUNNER_TEMP/bin/crucible" migrate 2>&1); then
             fail "crucible migrate passed while clickhouse-2 was stopped: $out"
           fi
-          grep -m1 "^Error" <<<"$out"
+          grep -m1 "^Error" <<<"$out" || true
           grep -q "replica clickhouse-3:9000 in cluster crucible lacks Crucible's tables" <<<"$out" \
             || fail "the failure does not name clickhouse-3"
           grep -q "clickhouse-2:9000 did not answer" <<<"$out" || fail "the failure does not name clickhouse-2"
@@ -456,7 +456,7 @@ jobs:
             "$RUNNER_TEMP/bin/crucible" migrate 2>&1); then
             fail "crucible migrate passed with another master key: $out"
           fi
-          grep -m1 "^Error" <<<"$out"
+          grep -m1 "^Error" <<<"$out" || true
           grep -q "refuse this server's master key" <<<"$out" || fail "the failure does not name the master key"
           [ "$(ch 3 "SELECT count() FROM system.tables WHERE database = 'crucible'")" = 0 ] \
             || fail "clickhouse-3 holds tables after the migrations that failed"
