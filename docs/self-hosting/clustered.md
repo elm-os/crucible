@@ -119,14 +119,14 @@ The file runs these services:
 
 With two replicas an insert needs both, so while one is down ClickHouse refuses inserts and Crucible keeps what it
 acknowledged in its write-ahead log until the replica is back. With three replicas, inserts continue while one is
-down. To run three, add a `clickhouse-3` service and a third `<replica>` to the cluster definition in the file before
-the first start ([adding a replica](#adding-a-replica)).
+down. To run three, add a `clickhouse-3` service and a third `<replica>` to the cluster definition in the file, before
+the first start, or later and then restart `crucible`: it starts with `--migrate`, which creates Crucible's tables,
+users and row policies on a replica that lacks them ([adding a replica](#adding-a-replica)).
 
 ## Point Crucible at a cluster you run
 
-1. Set up every replica the cluster will have, each as the list below says. Crucible creates its tables, users and
-   row policies only on the replicas that are in the cluster when it first migrates, and nothing on a replica added
-   later ([adding a replica](#adding-a-replica)).
+1. Set up the replicas, each as the list below says. A replica added later gets Crucible's tables, users and row
+   policies from `crucible migrate` or a start with `--migrate` ([adding a replica](#adding-a-replica)).
 2. Set `clickhouse.url` and `clickhouse.cluster`, as the table below says, and give the deployment a Postgres
    database of its own. The migrations ledger in the database of a deployment on another ClickHouse, such as a
    single-server one, records steps that created service users the cluster does not hold, and Crucible refuses it
@@ -146,7 +146,10 @@ The cluster needs the following. Before any statement runs on the cluster, Cruci
 Keeper, the macros and the server setting on the replica it talks to, and the tables on every replica that answers,
 and refuses to start with a message that names what to change. It checks the version and the settings once it has
 migrated, as on a single server. A replica without the admin user fails the first `ON CLUSTER` statement with that
-replica's error.
+replica's error. At every start and migration Crucible also reads what each replica holds: its tables, service
+users and row policies, the SQL workspace's role, views and probe users, and the `replica` macro. It warns about a
+replica that lacks any of them and creates them when it migrates ([adding a replica](#adding-a-replica)); a start
+without `--migrate` through such a replica stays not ready.
 
 - **One shard.** The named cluster has one shard with two or more replicas. A cluster of several shards is refused.
 - **A cluster secret.** The cluster's entry in `remote_servers` holds a `<secret>` on every replica, so a query that
@@ -227,6 +230,7 @@ delete is followed by a read of the work it started, and a replica that lags beh
 | A replica, in the middle of an insert | The insert's outcome is unknown. Crucible sends it again only after every replica has answered without it, and counts it stored once a majority holds it |
 | The replica that `clickhouse.url` names | Crucible cannot reach ClickHouse, as with a single server that is down: ingest continues into the write-ahead log, the trace list and trace detail answer from memory and say the answer is partial, and other reads answer `telemetry_store_unavailable`. A balancer that fails over to another replica keeps Crucible connected |
 | Keeper | The replicated tables are read-only: reads work, and inserts wait in the write-ahead log |
+| A replica that lacks Crucible's tables, users or row policies, such as one added later or rebuilt empty | Every start and migration warns and names it. `crucible migrate`, or a start with `--migrate`, creates them, and replication brings the rows ([adding a replica](#adding-a-replica)). A start without `--migrate` through that replica stays not ready |
 | A replica, while a migration step applies | The step fails and the ledger does not record it. `crucible migrate` exits with 1, and a server started with `--migrate` stays not ready; both name the replica, for example `clickhouse-2:9000 in cluster crucible did not answer, and every replica runs the ON CLUSTER statements: start it, then migrate again` |
 
 The write-ahead log grows while inserts wait. When it reaches its high-water mark, or the disk is nearly full, ingest
@@ -248,10 +252,46 @@ time (`insert_quorum_parallel = 0`), and Crucible runs several inserts into one 
 
 ## Adding a replica
 
-Crucible creates its tables, users and row policies on the replicas that are in the cluster when each migration step
-applies, and the ledger in Postgres applies each step once. It does not create them on a replica added to the cluster
-later, or on one rebuilt from an empty disk, so give the cluster all its replicas before the first start. A replica
-that lacks Crucible's tables makes the checks that read every replica wait or fail, as a replica that is down does.
+A replica added to the cluster in `remote_servers` after the first migration, or one rebuilt from an empty disk, also
+under its old replica name, lacks Crucible's databases, tables, users, roles, row policies and views. With
+`clickhouse.cluster` set, `crucible migrate` and a start with `--migrate` create them on it while another replica holds
+all of them. No data statement runs: the rows reach the replica by replication, and the migrations ledger does not
+change.
+
+1. Set the replica up as [the list above](#point-crucible-at-a-cluster-you-run) says, and add it to the cluster's entry
+   in `remote_servers` on every replica. ClickHouse reads a changed `remote_servers` without a restart.
+2. Run `crucible migrate`, or start one server with `--migrate`, with the master key that the deployment was migrated
+   with. The log says `created Crucible's tables, users and row policies on a replica that lacked them; it fetches the
+   existing rows from the other replicas`, with the replica in `replica`.
+
+The repair needs:
+
+- **A ledger of this version.** With Postgres, the migrations ledger records every ClickHouse step of this version with
+  its current content. Otherwise the migration refuses before it changes anything, so add a replica only once the
+  version's migration has applied.
+- **Every replica, to repair another.** For a replica other than the one `clickhouse.url` names, the statements run
+  `ON CLUSTER`, so every replica has to answer. While one does not, `crucible migrate` exits with 1 and names both
+  replicas, and a start with `--migrate` logs at warn `replicas in the cluster lack Crucible's tables, users or row
+  policies, and creating them waits; the start goes on without them` and goes on with its start.
+- **One replica, to repair itself.** When `clickhouse.url` names the replica that lacks the objects, the statements run
+  on that replica only, and no other replica has to answer except one that holds the service users: from the replica,
+  `crucible_maint` signs in to it over the replicas' native port, which they already reach for replication, to check the
+  master key. That replica's `query_log` shows the password as `[HIDDEN]`.
+- **The master key** that the deployment was migrated with. Under another key, nothing is created.
+
+A replica rebuilt under its old name leaves the registrations of its old tables in Keeper, which the repair drops first,
+logging `dropped the registration that a replica rebuilt under the same name left in Keeper, so it can create the table
+again` with `replica` and `table`. When the old server crashed rather than shut down, Keeper keeps those registrations
+running until its session times out (30 seconds by default), and the repair waits up to 60 seconds for that.
+
+Until the repair has run, every start and migration warns, naming each replica and what it lacks, and a start without
+`--migrate` through a replica that lacks the objects stays not ready
+([troubleshooting](troubleshooting.md#the-server-is-not-ready)). Its startup check inserts with a majority quorum, so
+with three replicas, one down and one that lacks the tables, it stays not ready (`TOO_FEW_LIVE_REPLICAS`) and retries;
+each retry migrates again, so once the replica that was down answers, the next retry repairs the other one.
+
+The repair also creates the SQL workspace's role, profile, quota, views and probe users on the replica. Each project's
+own workspace users reach it within an hour, when Crucible next confirms them.
 
 ## Upgrades
 
@@ -260,7 +300,11 @@ that lacks Crucible's tables makes the checks that read every replica wait or fa
   the write-ahead log while one restarts.
 - A Crucible version that adds a migration step applies it `ON CLUSTER`, so every replica must be up. A start with a
   replica down stays not ready, names the replica, and applies the step once the replica answers.
+- With Postgres, add a replica only once the version's migration has applied. A replica that lacks Crucible's
+  objects while a step of this version is still to apply is refused before anything changes: the message says to
+  remove the replica from `remote_servers` on every replica, migrate, then add the replica back and migrate again.
 - Without Postgres there is no migrations ledger, so `--migrate` applies every step at each start, and each start
-  needs every replica.
+  needs every replica. Each start first creates what a replica lacks, and runs a step's data statements only after
+  the replica that `clickhouse.url` names has fetched the tables they read.
 - The rest of [operations](operations.md#upgrades) applies as on a single server: keep the master key, and take a
   backup before an upgrade.
