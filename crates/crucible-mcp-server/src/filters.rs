@@ -34,6 +34,9 @@ pub(crate) struct ListFilter {
     /// Session ids.
     #[serde(default)]
     session_id: Vec<String>,
+    /// Services, from each span's resource `service.name`. On list_traces it tests the head span's service.
+    #[serde(default)]
+    service_name: Vec<String>,
     /// Levels: `debug`, `default`, `warning` or `error`.
     #[serde(default)]
     level: Vec<String>,
@@ -68,6 +71,7 @@ impl ListFilter {
             observation_type: some(filter.observation_type),
             user_id: some(filter.user_id),
             session_id: some(filter.session_id),
+            service_name: some(filter.service_name),
             tags: some(filter.tags),
             metadata: some(filter.metadata),
             name: filter.name,

@@ -56,8 +56,9 @@ impl Tool for ListTraces {
     const NAME: &'static str = "list_traces";
     const DESCRIPTION: &'static str = "List the project's traces whose head span (the root, or the earliest \
         span while the root has not arrived) started in the window [from, to), newest first: name, status, \
-        duration, span and error counts, cost, tokens, user, session, environment, release and tags. `filter` \
-        narrows the list by environment, release, version, user, session, level, observation type, tags, \
+        duration, span and error counts, cost, tokens, user, session, environment, release, the head span's \
+        service (`service_name`) and tags. `filter` narrows the list by environment, release, version, user, \
+        session, service (`service_name`, which tests the head span's service), level, observation type, tags, \
         metadata or name. At most 50 traces and 64 KiB per call; pass `next_cursor` back as `cursor`, with the \
         same window and filter, for more. Read one trace, with previews of its spans' inputs and outputs, with \
         get_trace.";

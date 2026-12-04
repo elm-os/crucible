@@ -53,6 +53,10 @@ user_id?: Array<string>,
  */
 session_id?: Array<string>, 
 /**
+ * Keep spans whose service is one of these.
+ */
+service_name?: Array<string>, 
+/**
  * Keep spans that carry at least one of these tags.
  */
 tags?: Array<string>, 

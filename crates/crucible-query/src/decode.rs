@@ -163,6 +163,9 @@ pub struct TraceHeadView {
     pub release: Arc<str>,
     /// Empty for a head that is only in the recent index.
     pub version: Arc<str>,
+    /// The head span's `service.name`. Empty for a head that is only in the recent index, and for a head stored
+    /// before schema step 0006 gave trace heads a service.
+    pub service_name: Arc<str>,
     /// Empty for a head that is only in the recent index.
     pub input_preview: Arc<str>,
     /// Empty for a head that is only in the recent index.
@@ -200,6 +203,7 @@ pub(crate) fn head(row: &Row) -> Decoded<TraceHeadView> {
         environment: f.text(at(C::Environment))?,
         release: f.text(at(C::Release))?,
         version: f.text(at(C::Version))?,
+        service_name: f.text(at(C::ServiceName))?,
         input_preview: f.text(at(C::InputPreview))?,
         output_preview: f.text(at(C::OutputPreview))?,
         lsn: Lsn::new(f.uint(at(C::Lsn))?),

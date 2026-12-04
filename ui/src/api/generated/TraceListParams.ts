@@ -59,6 +59,11 @@ user_id?: Array<string>,
  */
 session_id?: Array<string>, 
 /**
+ * Keep traces whose head span's service (`service.name`) is one of these. Traces received before 0.1.5 have
+ * no service here.
+ */
+service_name?: Array<string>, 
+/**
  * Keep traces whose effective tags hold at least one of these: the head span's tags, plus the tags added and
  * minus the tags removed with `POST tags`. At most 20.
  */

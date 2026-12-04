@@ -65,6 +65,11 @@ pub struct SpanListParams {
     #[param(style = Form, explode)]
     #[ts(optional)]
     pub session_id: Option<Vec<String>>,
+    /// Keep spans whose service is one of these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[param(style = Form, explode)]
+    #[ts(optional)]
+    pub service_name: Option<Vec<String>>,
     /// Keep spans that carry at least one of these tags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[param(style = Form, explode)]

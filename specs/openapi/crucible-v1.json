@@ -8414,6 +8414,20 @@
             "explode": true
           },
           {
+            "name": "service_name",
+            "in": "query",
+            "description": "Keep spans whose service is one of these.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
             "name": "tags",
             "in": "query",
             "description": "Keep spans that carry at least one of these tags.",
@@ -10202,6 +10216,20 @@
             "name": "session_id",
             "in": "query",
             "description": "Keep traces whose head span names one of these sessions.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "service_name",
+            "in": "query",
+            "description": "Keep traces whose head span's service (`service.name`) is one of these. Traces received before 0.1.5 have\nno service here.",
             "required": false,
             "schema": {
               "type": "array",
@@ -13681,6 +13709,16 @@
               "type": "string"
             },
             "description": "Releases."
+          },
+          "service_name": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Services, from each span's resource `service.name`."
           },
           "session_id": {
             "type": [
@@ -18813,6 +18851,7 @@
           "session_id",
           "environment",
           "release",
+          "service_name",
           "tags",
           "facts",
           "saturated"
@@ -18861,6 +18900,10 @@
           "saturated": {
             "type": "boolean",
             "description": "Whether a count above saturated at 2^53 - 1."
+          },
+          "service_name": {
+            "type": "string",
+            "description": "The head span's service (`service.name`); empty until the store serves the head, and for traces received\nbefore 0.1.5."
           },
           "session_id": {
             "type": "string",

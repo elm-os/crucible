@@ -47,6 +47,10 @@ pub struct ListFilter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub session_id: Option<Vec<String>>,
+    /// Services, from each span's resource `service.name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub service_name: Option<Vec<String>>,
     /// Tags; a row with any of them matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

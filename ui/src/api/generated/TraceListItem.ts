@@ -83,6 +83,11 @@ environment: string,
  */
 release: string, 
 /**
+ * The head span's service (`service.name`); empty until the store serves the head, and for traces received
+ * before 0.1.5.
+ */
+service_name: string, 
+/**
  * The effective trace tags: the head's tags, which are empty until the store serves the head, plus the
  * tags added by edits, minus the removed ones.
  */

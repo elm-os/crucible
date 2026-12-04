@@ -86,6 +86,7 @@ pub fn plan_filter(filter: &ListFilter, list: FilterList) -> Result<Filter, Vec<
         ("version", TextField::Version, &filter.version),
         ("user_id", TextField::UserId, &filter.user_id),
         ("session_id", TextField::SessionId, &filter.session_id),
+        ("service_name", TextField::ServiceName, &filter.service_name),
     ];
     for (member, field, values) in texts {
         if let Some(values) = values.as_ref().filter(|v| held(member, v.len())) {
@@ -157,6 +158,7 @@ pub fn plan_filter(filter: &ListFilter, list: FilterList) -> Result<Filter, Vec<
             ("version", filter.version.as_ref()),
             ("user_id", filter.user_id.as_ref()),
             ("session_id", filter.session_id.as_ref()),
+            ("service_name", filter.service_name.as_ref()),
             ("tags", filter.tags.as_ref()),
             ("metadata", filter.metadata.as_ref()),
         ];
@@ -208,6 +210,7 @@ pub(crate) fn list_filter(params: &mut Params, list: FilterList) -> Filter {
     let mut text = |name: &str| Some(params.all(name)).filter(|values| !values.is_empty());
     let (environment, release, version) = (text("environment"), text("release"), text("version"));
     let (user_id, session_id) = (text("user_id"), text("session_id"));
+    let service_name = text("service_name");
     let (tags, metadata) = (text("tags"), text("metadata"));
     let (level, observation_type) = (text("level"), text("observation_type"));
     let name = params.optional("name");
@@ -219,6 +222,7 @@ pub(crate) fn list_filter(params: &mut Params, list: FilterList) -> Filter {
         observation_type,
         user_id,
         session_id,
+        service_name,
         tags,
         metadata,
         name,

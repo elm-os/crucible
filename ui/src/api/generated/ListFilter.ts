@@ -37,6 +37,10 @@ user_id?: Array<string>,
  */
 session_id?: Array<string>, 
 /**
+ * Services, from each span's resource `service.name`.
+ */
+service_name?: Array<string>, 
+/**
  * Tags; a row with any of them matches.
  */
 tags?: Array<string>, 
