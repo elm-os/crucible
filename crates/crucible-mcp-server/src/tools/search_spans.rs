@@ -1,14 +1,17 @@
-//! `search_spans`: full-text search over the spans' input and output, and over metadata entries (contract 8.7),
-//! newest first, each hit with highlighted fragments around its first match.
+//! `search_spans`: full-text search over the spans' input, output and status messages, and over metadata entries
+//! (contract 8.7), newest first, each hit with highlighted fragments around its first match, under the filter of
+//! `list_spans` (contract 12.5).
 
 use crucible_cursor::{CursorError, FilterHash, Position, Route, Sort};
-use crucible_plan::{Filter, SearchField, SearchKey, TokenMode};
+use crucible_api::{FilterList, search_conflict};
+use crucible_plan::{SearchField, SearchKey, TokenMode};
 use crucible_query::{SEARCH_MAX_TOKENS, SearchCursor, SearchHit, SearchQuery, search_tokens};
 use crucible_records::{TimeWindow, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ToolError;
+use crate::filters::ListFilter;
 use crate::shape::{Meta, SpanRow, fit, meta};
 use crate::tools::{Call, Check, Tool, check_window};
 
@@ -29,6 +32,8 @@ pub(crate) enum FieldArg {
     Input,
     /// The output, like the input.
     Output,
+    /// The status message, like the input. A search that includes it cannot filter by metadata.
+    StatusMessage,
     /// Metadata entries: each term of the query is one whole `key=value` entry, case included.
     Metadata,
 }
@@ -38,6 +43,7 @@ impl FieldArg {
         match self {
             Self::Input => SearchField::Input,
             Self::Output => SearchField::Output,
+            Self::StatusMessage => SearchField::StatusMessage,
             Self::Metadata => SearchField::Metadata,
         }
     }
@@ -63,18 +69,23 @@ pub(crate) struct Args {
     from: String,
     /// The end of the window, RFC 3339 (exclusive). Required; at most the project's maximum window after `from`.
     to: String,
-    /// What to find: words for `input` and `output`, `key=value` entries for `metadata`; at most 1,024 bytes.
+    /// What to find: words for `input`, `output` and `status_message`, `key=value` entries for `metadata`; at
+    /// most 1,024 bytes.
     query: String,
     /// The fields to search; `input` and `output` when absent.
     #[serde(default)]
     fields: Option<Vec<FieldArg>>,
+    /// Keeps only the hits whose span matches, each condition testing the span's own value as list_spans does.
+    /// A search that includes `status_message` cannot filter by `metadata`.
+    #[serde(default)]
+    filter: Option<ListFilter>,
     /// How the words combine; `all` when absent.
     #[serde(default)]
     mode: Option<ModeArg>,
     /// Hits per page, from 1 to 20; 20 when absent.
     #[serde(default)]
     limit: Option<u32>,
-    /// The `next_cursor` of the previous page, with the same other arguments.
+    /// The `next_cursor` of the previous page, with the same other arguments, `filter` included.
     #[serde(default)]
     cursor: Option<String>,
 }
@@ -91,7 +102,7 @@ pub(crate) struct Fragment {
 /// Where a hit matched.
 #[derive(Clone, Serialize, JsonSchema)]
 pub(crate) struct Match {
-    /// `input`, `output` or `metadata`.
+    /// `input`, `output`, `status_message` or `metadata`.
     field: &'static str,
     /// The snippet around the field's first match, in order; empty for a metadata match.
     fragments: Vec<Fragment>,
@@ -156,10 +167,12 @@ pub(crate) struct Output {
 impl Tool for SearchSpans {
     const NAME: &'static str = "search_spans";
     const DESCRIPTION: &'static str = "Search the text of the project's spans that started in the window [from, \
-        to): the words of their input and output, or whole `key=value` metadata entries, newest first. Each hit \
-        is a span with its trace id, previews of its input and output, and highlighted fragments around its first \
-        match. Words combine as all (default), any or a phrase. At most 20 hits and 64 KiB per call; pass \
-        `next_cursor` back as `cursor`, with the same other arguments, for more.";
+        to): the words of their input and output (the default fields), of their status message (`fields` \
+        `status_message`), or whole `key=value` metadata entries, newest first. Each hit is a span with its trace \
+        id, previews of its input and output, and highlighted fragments around its first match. Words combine as \
+        all (default), any or a phrase. `filter` keeps the hits whose span matches, as list_spans' filter does; a \
+        search that includes `status_message` cannot filter by metadata. At most 20 hits and 64 KiB per call; \
+        pass `next_cursor` back as `cursor`, with the same other arguments, for more.";
     type Args = Args;
     type Output = Output;
 
@@ -179,6 +192,11 @@ impl Tool for SearchSpans {
             .map(FieldArg::plan)
             .collect();
         check_terms(&mut check, &args.query, &fields, mode);
+        let filter = ListFilter::parse(args.filter, &mut check, FilterList::Spans);
+        if let Some(problem) = search_conflict(&fields, &filter) {
+            let member = format!("filter/{}", problem.member);
+            check.error(&member, problem.code, &problem.message);
+        }
         check.finish()?;
         let Some(window) = window else {
             return Err(ToolError::validation(Vec::new()));
@@ -189,7 +207,7 @@ impl Tool for SearchSpans {
             text: args.query,
             mode,
             fields,
-            filter: Filter::all(),
+            filter,
             limit: Some(limit),
             cursor: None,
         };
@@ -241,8 +259,8 @@ impl Tool for SearchSpans {
 /// gives the fields' kinds something to search for, within the caps.
 fn check_terms(check: &mut Check, text: &str, fields: &[SearchField], mode: TokenMode) {
     if fields.is_empty() {
-        let message =
-            "name at least one of `input`, `output` and `metadata`, or leave `fields` out";
+        let message = "name at least one of `input`, `output`, `status_message` and `metadata`, or leave \
+                       `fields` out";
         check.error("fields", "required", message);
     }
     if fields
@@ -268,8 +286,8 @@ fn check_terms(check: &mut Check, text: &str, fields: &[SearchField], mode: Toke
         .map(|kind| search_tokens(text, kind, mode).len())
         .collect();
     if counts.iter().all(|count| *count == 0) {
-        let message = "the query has nothing to search for: `input` and `output` need a letter or a digit, \
-                       `metadata` a `key=value` entry";
+        let message = "the query has nothing to search for: `input`, `output` and `status_message` need a \
+                       letter or a digit, `metadata` a `key=value` entry";
         check.error("query", "no_tokens", message);
     } else if counts.iter().any(|count| *count > SEARCH_MAX_TOKENS) {
         let message = format!("the query has more than {SEARCH_MAX_TOKENS} words; shorten it");

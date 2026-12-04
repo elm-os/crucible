@@ -20,7 +20,7 @@ use super::cursor_invalid;
 use crate::access::{ApiState, Project};
 use crate::convert::{meta, span};
 use crate::cursor::Cursors;
-use crate::filters::{FilterList, plan_filter};
+use crate::filters::{FilterList, plan_filter, search_conflict};
 use crate::params::check_window;
 use crate::problem::{ApiError, field_error, problem, request_id};
 
@@ -42,8 +42,8 @@ pub(super) struct Paths;
 
 /// Search span payloads
 ///
-/// The spans that started in the window whose input, output or metadata hold the query, newest first, each
-/// with the matching part of its fields. `filters` keeps the spans that match, with the conditions of the span
+/// The spans that started in the window whose input, output, status message or metadata hold the query, newest
+/// first, each with the matching part of its fields. `filters` keeps the spans that match, with the conditions of the span
 /// list, `name` among them. Search reads the store only: a span acknowledged moments ago may be missing, and
 /// the page then says `consistency: lagging`.
 #[utoipa::path(
@@ -193,6 +193,7 @@ const fn plan_field(field: wire::SearchField) -> SearchField {
     match field {
         wire::SearchField::Input => SearchField::Input,
         wire::SearchField::Output => SearchField::Output,
+        wire::SearchField::StatusMessage => SearchField::StatusMessage,
         wire::SearchField::Metadata => SearchField::Metadata,
     }
 }
@@ -201,6 +202,7 @@ const fn wire_field(field: SearchField) -> wire::SearchField {
     match field {
         SearchField::Input => wire::SearchField::Input,
         SearchField::Output => wire::SearchField::Output,
+        SearchField::StatusMessage => wire::SearchField::StatusMessage,
         SearchField::Metadata => wire::SearchField::Metadata,
     }
 }
@@ -246,7 +248,7 @@ fn checked(
             &mut errors,
             "fields",
             "required",
-            "name at least one of `input`, `output` and `metadata`, or leave `fields` out",
+            "name at least one of `input`, `output`, `status_message` and `metadata`, or leave `fields` out",
         );
     }
     if fields
@@ -269,8 +271,8 @@ fn checked(
             .map(|kind| search_tokens(&request.query, kind, mode).len())
             .collect();
         if counts.iter().all(|count| *count == 0) {
-            let message = "the query has nothing to search for: `input` and `output` need a letter or a \
-                           digit, `metadata` a `key=value` entry";
+            let message = "the query has nothing to search for: `input`, `output` and `status_message` need a \
+                           letter or a digit, `metadata` a `key=value` entry";
             error(&mut errors, "query", "no_tokens", message);
         } else if counts.iter().any(|count| *count > SEARCH_MAX_TOKENS) {
             let message = format!("the query has more than {SEARCH_MAX_TOKENS} tokens; shorten it");
@@ -293,6 +295,10 @@ fn checked(
         }),
         None => Filter::all(),
     };
+    if let Some(problem) = search_conflict(&fields, &filter) {
+        let member = format!("filters/{}", problem.member);
+        error(&mut errors, &member, problem.code, &problem.message);
+    }
     match window {
         Some(window) if errors.is_empty() => Ok((
             SearchQuery {

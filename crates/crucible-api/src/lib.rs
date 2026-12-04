@@ -53,7 +53,7 @@ use crucible_sqlws::SqlWorkspace;
 
 pub use authz::{Access, ROUTES, RouteAccess, authz_matrix};
 pub use cursor::{span_list_cursor, span_list_position};
-pub use filters::{FilterList, FilterProblem, MAX_FILTER_VALUES, plan_filter};
+pub use filters::{FilterList, FilterProblem, MAX_FILTER_VALUES, plan_filter, search_conflict};
 pub use layers::{BODY_LIMIT, REQUEST_TIMEOUT, SQL_REQUEST_TIMEOUT, X_REQUEST_ID, common_layers};
 pub use openapi::{openapi, openapi_json};
 pub use problem::{PROBLEM_JSON, problem, request_id};

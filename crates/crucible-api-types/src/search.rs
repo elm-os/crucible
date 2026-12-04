@@ -33,6 +33,9 @@ pub enum SearchField {
     Input,
     /// The span's output, tokenized as `input`.
     Output,
+    /// The span's status message as stored (up to 8 KiB), tokenized as `input`. A search that includes it cannot
+    /// filter by metadata.
+    StatusMessage,
     /// The span's metadata. Its tokens are whole `key=value` entries, compared as written.
     Metadata,
 }
@@ -41,8 +44,9 @@ pub enum SearchField {
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize, ToSchema, TS)]
 #[serde(deny_unknown_fields)]
 pub struct SearchRequest {
-    /// What to find, at most 1,024 bytes. For `input` and `output` it is split into tokens as those fields
-    /// are; for `metadata` its whitespace-separated terms are `key=value` entries. At most 64 tokens.
+    /// What to find, at most 1,024 bytes. For `input`, `output` and `status_message` it is split into tokens as
+    /// those fields are; for `metadata` its whitespace-separated terms are `key=value` entries. At most 64
+    /// tokens.
     pub query: String,
     /// How the tokens combine; default `all`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

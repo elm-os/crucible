@@ -7888,7 +7888,7 @@
           "search"
         ],
         "summary": "Search span payloads",
-        "description": "The spans that started in the window whose input, output or metadata hold the query, newest first, each\nwith the matching part of its fields. `filters` keeps the spans that match, with the conditions of the span\nlist, `name` among them. Search reads the store only: a span acknowledged moments ago may be missing, and\nthe page then says `consistency: lagging`.",
+        "description": "The spans that started in the window whose input, output, status message or metadata hold the query, newest\nfirst, each with the matching part of its fields. `filters` keeps the spans that match, with the conditions of the span\nlist, `name` among them. Search reads the store only: a span acknowledged moments ago may be missing, and\nthe page then says `consistency: lagging`.",
         "operationId": "search",
         "parameters": [
           {
@@ -17034,6 +17034,7 @@
         "enum": [
           "input",
           "output",
+          "status_message",
           "metadata"
         ]
       },
@@ -17220,7 +17221,7 @@
           },
           "query": {
             "type": "string",
-            "description": "What to find, at most 1,024 bytes. For `input` and `output` it is split into tokens as those fields\nare; for `metadata` its whitespace-separated terms are `key=value` entries. At most 64 tokens."
+            "description": "What to find, at most 1,024 bytes. For `input`, `output` and `status_message` it is split into tokens as\nthose fields are; for `metadata` its whitespace-separated terms are `key=value` entries. At most 64\ntokens."
           },
           "to": {
             "type": "string",

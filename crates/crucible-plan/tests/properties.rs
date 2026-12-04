@@ -211,6 +211,7 @@ fn node_names<'a>(node: &'a Node, columns: &mut Vec<ColumnRef>, preds: &mut Vec<
             node_names(join.right(), columns, preds);
         }
         Node::TextSearch(search) => {
+            columns.extend_from_slice(search.key());
             columns.extend_from_slice(search.fields());
             if let Some(order) = search.order() {
                 columns.extend_from_slice(order.columns());

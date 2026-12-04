@@ -3,4 +3,4 @@
 /**
  * A field that search covers.
  */
-export type SearchField = "input" | "output" | "metadata";
+export type SearchField = "input" | "output" | "status_message" | "metadata";

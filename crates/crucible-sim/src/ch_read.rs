@@ -1658,7 +1658,7 @@ impl<'a> Interp<'a> {
                 }
             })
         };
-        let out = indexes(def, &def.key_columns())?;
+        let out = indexes(def, n.key())?;
         let snippets = indexes(def, &n.snippet_fields())?;
         // The needles of the position function: it folds ASCII case on both sides.
         let needles: Vec<Vec<u8>> = n

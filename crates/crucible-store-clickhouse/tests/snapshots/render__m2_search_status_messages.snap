@@ -1,0 +1,23 @@
+---
+source: crates/crucible-store-clickhouse/tests/render.rs
+expression: rendered(&status.hits)
+---
+SELECT start_minute, trace_hash, span_id, multiSearchFirstPositionCaseInsensitive(status_message, [{p5:String}, {p6:String}, {p7:String}, {p8:String}]) AS s0, substring(status_message, if(s0 > {p9:UInt64}, s0 - {p9:UInt64}, 1), {p10:UInt64}) FROM crucible.span_core WHERE project_id = {p0:UUID} AND start_time >= {p1:DateTime64(6, 'UTC')} AND start_time < {p2:DateTime64(6, 'UTC')} AND start_minute >= {p3:DateTime('UTC')} AND start_minute <= {p4:DateTime('UTC')} AND received_at <= {p11:DateTime64(6, 'UTC')} AND (hasAllTokens(status_message, [{p5:String}, {p6:String}, {p7:String}, {p8:String}])) AND (user_id IN {p12:Array(String)} AND level IN {p13:Array(String)}) AND (start_minute, trace_hash, span_id) < ({p14:DateTime('UTC')}, {p15:UInt32}, unhex({p16:String})) ORDER BY start_minute DESC, trace_hash DESC, span_id DESC LIMIT {p17:UInt64}
+p0: UUID = "0193a1b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b"
+p1: DateTime64(6, 'UTC') = "1794907800.000000"
+p2: DateTime64(6, 'UTC') = "1794911400.000001"
+p3: DateTime('UTC') = "1794907800"
+p4: DateTime('UTC') = "1794911400"
+p5: String = "rate"
+p6: String = "limit"
+p7: String = "exceeded"
+p8: String = "exceeded"
+p9: UInt64 = "80"
+p10: UInt64 = "240"
+p11: DateTime64(6, 'UTC') = "1794911400.000000"
+p12: Array(String) = "['u1']"
+p13: Array(String) = "['error']"
+p14: DateTime('UTC') = "1794907800"
+p15: UInt32 = "1524766824"
+p16: String = "0101010101010101"
+p17: UInt64 = "21"

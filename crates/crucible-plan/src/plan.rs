@@ -109,7 +109,7 @@ impl QueryPlan {
     /// | `Scan`, `PointLookup` | the node's columns, in the order given |
     /// | `Aggregate` | the group dimensions, then one column per measure, in the order given |
     /// | `SemiJoin` | the columns of the left scan |
-    /// | `TextSearch` | the table's key columns (`TableDef::key_columns`); with snippets, then `<field>_match` (`UInt64`) and `<field>_snippet` (`String`) per searched string field |
+    /// | `TextSearch` | its key columns (`TextSearch::key`: the table's key columns, `TableDef::key_columns`, unless `TextSearch::keyed` named others); with snippets, then `<field>_match` (`UInt64`) and `<field>_snippet` (`String`) per searched string field |
     /// | `TimeSeries` | `bucket` (the bucket's first instant, `DateTime('UTC')`), then the aggregate's output |
     /// | `FieldRange` | the field; the bytes of the range follow the `String` rule of [`crate::Value`]; with the total, then `<field>_bytes` (`UInt64`) |
     ///

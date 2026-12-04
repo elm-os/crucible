@@ -7,7 +7,10 @@
 
 use crucible_api_types::ListFilter;
 pub use crucible_plan::MAX_FILTER_VALUES;
-use crucible_plan::{Filter, FilterTarget, TRACE_LIST_MAX_TAGS, TRACE_LIST_MAX_VALUES, TextField};
+use crucible_plan::{
+    Filter, FilterField, FilterTarget, SearchField, TRACE_LIST_MAX_TAGS, TRACE_LIST_MAX_VALUES,
+    TextField,
+};
 use crucible_records::{Level, ObservationType};
 
 use crate::params::Params;
@@ -192,6 +195,22 @@ pub fn plan_filter(filter: &ListFilter, list: FilterList) -> Result<Filter, Vec<
     } else {
         Err(problems)
     }
+}
+
+/// The refusal of a search of `fields` under `filter` that the search's tables cannot serve together: status
+/// messages are searched in `span_core`, which holds no metadata, so a search that includes them cannot filter by
+/// metadata. Every surface that searches checks it before any read and reports it under its own pointer.
+pub fn search_conflict(fields: &[SearchField], filter: &Filter) -> Option<FilterProblem> {
+    let status = fields.contains(&SearchField::StatusMessage);
+    (status && filter.unsupported(FilterTarget::SpanCore) == Some(FilterField::Metadata)).then(|| {
+        FilterProblem {
+            member: "metadata",
+            code: "unsupported",
+            message: "a search of `status_message` cannot filter by metadata; remove the metadata filter, or \
+                      leave `status_message` out of `fields`"
+                .to_owned(),
+        }
+    })
 }
 
 /// The conditions that trace heads do not carry are evaluated on one span table, `span_core` or `span_payload`

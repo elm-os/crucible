@@ -1,6 +1,6 @@
-//! Full-text search (contracts 8.7 and 12.6): the hits from the text indexes of `span_payload`, newest first
-//! along the table's key and paged by a keyset cursor, with a snippet of each searched string field for
-//! highlighting, then the core rows of the hits.
+//! Full-text search (contracts 8.7 and 12.6): the hits from the text indexes of `span_payload` and of the status
+//! messages of `span_core`, newest first along one key, `(start_minute, trace_hash, span_id)`, and paged by a
+//! keyset cursor, with a snippet of each searched string field for highlighting, then the core rows of the hits.
 //!
 //! The `name` field of the route is not searched here: a name match is the list filter's `name` condition
 //! (`Filter::Name`), which the core step applies.
@@ -30,7 +30,7 @@ pub const SEARCH_SNIPPET: Snippet = Snippet {
     len: 240,
 };
 
-/// A field of `span_payload` that search covers.
+/// A field that search covers: three of `span_payload`, and the status message of `span_core`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SearchField {
     /// `input`: tokens are its runs of ASCII letters and digits, without regard to ASCII case.
@@ -39,6 +39,8 @@ pub enum SearchField {
     Output,
     /// `metadata`: a token is one whole `key=value` entry, case included.
     Metadata,
+    /// `status_message`, of `span_core`: as `input`.
+    StatusMessage,
 }
 
 impl SearchField {
@@ -48,24 +50,42 @@ impl SearchField {
             Self::Input => "input",
             Self::Output => "output",
             Self::Metadata => "metadata",
+            Self::StatusMessage => "status_message",
         }
     }
 
     fn column(self) -> ColumnRef {
         match self {
-            Self::Input => SpanPayloadCol::Input,
-            Self::Output => SpanPayloadCol::Output,
-            Self::Metadata => SpanPayloadCol::MetadataKv,
+            Self::Input => SpanPayloadCol::Input.column_ref(),
+            Self::Output => SpanPayloadCol::Output.column_ref(),
+            Self::Metadata => SpanPayloadCol::MetadataKv.column_ref(),
+            Self::StatusMessage => SpanCoreCol::StatusMessage.column_ref(),
         }
-        .column_ref()
     }
 
     /// Whether the field's index lowers ASCII letters, so the tokens it is searched for must be lowered too.
     pub const fn lowered(self) -> bool {
         match self {
-            Self::Input | Self::Output => true,
+            Self::Input | Self::Output | Self::StatusMessage => true,
             Self::Metadata => false,
         }
+    }
+}
+
+/// The key of a hit in `table`: `(start_minute, trace_hash, span_id)`, the key of `span_payload`, which
+/// `span_core` holds too, so the hits of both tables merge by it.
+fn hit_key(table: TableId) -> [ColumnRef; 3] {
+    match table {
+        TableId::SpanCore => [
+            SpanCoreCol::StartMinute.column_ref(),
+            SpanCoreCol::TraceHash.column_ref(),
+            SpanCoreCol::SpanId.column_ref(),
+        ],
+        _ => [
+            SpanPayloadCol::StartMinute.column_ref(),
+            SpanPayloadCol::TraceHash.column_ref(),
+            SpanPayloadCol::SpanId.column_ref(),
+        ],
     }
 }
 
@@ -78,7 +98,8 @@ pub struct SearchRequest {
     /// How the tokens combine. A phrase is read as all of its tokens; the caller verifies the order on the
     /// snippets, which a phrase search anchors on the phrase ([`TextSearch::needles`]).
     pub mode: TokenMode,
-    /// The fields to search: `input` and `output`, or `metadata`, whose tokens are whole entries.
+    /// The fields to search: `input` and `output`, or `metadata`, whose tokens are whole entries, or
+    /// `status_message`.
     pub fields: Vec<SearchField>,
     /// The filter; [`Filter::all`] for none.
     pub filter: Filter,
@@ -93,19 +114,24 @@ pub struct SearchRequest {
 /// The first step of a search.
 #[derive(Clone, PartialEq, Debug)]
 pub struct SearchPlan {
-    /// The hits, ordered by the key of `span_payload` (`start_minute`, `trace_hash`, `span_id`) descending,
-    /// after the cursor: at most `limit + 1`, so that the caller knows whether another page exists. The
-    /// outputs are, in order: that key, then for each searched string field, in request order,
-    /// `<field>_match` and `<field>_snippet` ([`TextSearch::with_snippets`], with [`SEARCH_SNIPPET`]).
+    /// The hits, ordered by their key (`start_minute`, `trace_hash`, `span_id`) descending, after the cursor:
+    /// at most `limit + 1`, so that the caller knows whether another page exists. The outputs are, in order:
+    /// that key, then for each searched string field, in request order, `<field>_match` and `<field>_snippet`
+    /// ([`TextSearch::with_snippets`], with [`SEARCH_SNIPPET`]).
     pub hits: QueryPlan,
     /// The conjuncts of the filter the hits do not apply, because `span_payload` lacks their fields.
-    /// [`search_spans`] applies them.
+    /// [`search_spans`] applies them. Empty for a search of status messages, whose hits apply the whole filter.
     pub rest: Filter,
 }
 
-/// Search, step 1: the hits. Conditions on `user_id`, `session_id` and `metadata` that are top-level conjuncts
-/// of the filter restrict the hits; the rest is returned for step 2. One search covers fields whose indexes
-/// tokenize alike: `metadata` with `input` or `output` is [`PlanError::Tokenizers`].
+/// Search, step 1: the hits of one table. For the fields of `span_payload`, conditions on `user_id`,
+/// `session_id` and `metadata` that are top-level conjuncts of the filter restrict the hits, and the rest is
+/// returned for step 2. For `status_message`, of `span_core`, the whole filter restricts the hits; it cannot
+/// test `metadata`, which `span_core` does not hold ([`PlanError::UnsupportedFilter`]). The hits of either
+/// table are keyed by `(start_minute, trace_hash, span_id)`, so those of several searches merge by key, which
+/// `span_core`'s own key (with `start_time` before `span_id`) would not allow. One search covers fields of one
+/// table whose indexes tokenize alike: `metadata` with `input` or `output` is [`PlanError::Tokenizers`], and
+/// `status_message` with a field of `span_payload` is [`PlanError::ForeignColumn`].
 pub fn search(
     scope: ProjectScope,
     window: TimeWindow,
@@ -124,9 +150,18 @@ pub fn search(
     {
         return Err(PlanError::Tokenizers);
     }
-    let (payload, rest) = request.filter.split(FilterTarget::SpanPayload);
-    // Refuse now what step 2 could not evaluate, before any read runs.
-    rest.pred(FilterTarget::SpanCore)?;
+    let table = request
+        .fields
+        .first()
+        .map_or(TableId::SpanPayload, |field| field.column().table());
+    let (pred, rest) = if table == TableId::SpanCore {
+        (request.filter.pred(FilterTarget::SpanCore)?, Filter::all())
+    } else {
+        let (payload, rest) = request.filter.split(FilterTarget::SpanPayload);
+        // Refuse now what step 2 could not evaluate, before any read runs.
+        rest.pred(FilterTarget::SpanCore)?;
+        (payload.pred(FilterTarget::SpanPayload)?, rest)
+    };
     let tokens = request
         .tokens
         .iter()
@@ -139,13 +174,14 @@ pub fn search(
         })
         .collect();
     let mut hits = TextSearch::new(
-        TableId::SpanPayload,
+        table,
         request.fields.iter().map(|field| field.column()),
         request.mode,
         tokens,
-        payload.pred(FilterTarget::SpanPayload)?,
+        pred,
         request.limit + 1,
     )?
+    .keyed(hit_key(table))?
     .with_snippets(SEARCH_SNIPPET)?
     .ordered(Direction::Desc)
     .arrived(ArrivalBounds {

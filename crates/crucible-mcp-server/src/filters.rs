@@ -1,6 +1,6 @@
-//! The list filter of `list_traces` and `list_spans` (contract 8.8 and 12.5): the filter parameters of the REST
-//! trace and span lists as one `filter` argument, turned into the REST lists' filter DTO and parsed into the
-//! filter AST of `crucible-plan` by the REST API's one conversion. Each member is one condition and all of them
+//! The list filter of `list_traces`, `list_spans` and `search_spans` (contract 8.8 and 12.5): the filter
+//! parameters of the REST trace and span lists as one `filter` argument, turned into the REST lists' filter DTO
+//! and parsed into the filter AST of `crucible-plan` by the REST API's one conversion. Each member is one condition and all of them
 //! must hold; a member with several values holds when any value matches.
 
 use crucible_api::{FilterList, plan_filter};

@@ -1116,13 +1116,9 @@ async fn status_message_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
         as_of: T0,
     };
     let keys = async |cursor| -> Result<Vec<Value>> {
-        let plan = live(search(
-            f.scope,
-            f.window,
-            &clamp(),
-            Caller::Session,
-            &page(cursor),
-        )?)?;
+        let request = page(cursor);
+        let plan = search(f.scope, f.window, &clamp(), Caller::Session, &request)?;
+        let plan = plan.context("the builder returned no plan: the window has expired")?;
         Ok(rows(ctx, plan.hits)
             .await?
             .iter()

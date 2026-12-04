@@ -1,11 +1,12 @@
-//! Full-text search (contract 8.7 and 12.6): the hits from the text indexes of `span_payload`, newest first and
-//! paged by the key of the hits, with each searched field's snippet turned into highlight fragments here, then
-//! the core rows of the page's spans.
+//! Full-text search (contract 8.7 and 12.6): the hits from the text indexes of `span_payload` and of the status
+//! messages of `span_core`, newest first and paged by the key of the hits, with each searched field's snippet
+//! turned into highlight fragments here, then the core rows of the page's spans.
 //!
-//! - **Tokens.** `input` and `output` are searched for the query's tokens as their indexes split text: runs of
-//!   characters other than ASCII punctuation, spaces and controls, with ASCII letters lowered. `metadata` is
-//!   searched for whole `key=value` entries, case included: the query's whitespace-separated terms. A query over
-//!   both is two plans, merged by key.
+//! - **Tokens.** `input`, `output` and `status_message` are searched for the query's tokens as their indexes
+//!   split text: runs of characters other than ASCII punctuation, spaces and controls, with ASCII letters
+//!   lowered. `metadata` is searched for whole `key=value` entries, case included: the query's
+//!   whitespace-separated terms. A query is one plan per table and kind of field (the payload's text fields, its
+//!   metadata, the status messages), merged by key.
 //! - **Phrases.** The floor server has no phrase match, so a phrase plan finds every token (contract 8.9) and
 //!   anchors its snippets on the phrase written with single spaces (on the field's start when that does not
 //!   occur). A hit is kept when one of its snippets holds the phrase's tokens in order and adjacent, so a
@@ -14,8 +15,9 @@
 //! - **Paging.** Each plan reads one hit more than the page after the cursor. The merge is complete down to the
 //!   newest last hit of a plan that came back full, so the page and its cursor come from the hit stream, never
 //!   from the rows that survive the core lookup or the phrase check: a page whose hits all drop still moves on.
-//! - **Filters.** The list filter's conditions on `user_id`, `session_id` and `metadata` restrict the hits; the
-//!   others test the core rows of the page, so a filter, like a phrase, can leave a page with fewer hits.
+//! - **Filters.** The list filter's conditions on `user_id`, `session_id` and `metadata` restrict the payload's
+//!   hits, and the others test the core rows of the page, so a filter, like a phrase, can leave a page with fewer
+//!   hits. The status messages' hits meet the whole filter, which therefore cannot test `metadata`.
 //! - **`meta`.** The recent index holds no payloads, so search reads the store only: an unavailable store fails
 //!   the request, and the answer is `lagging` while the index holds spans of the window that the store may not
 //!   serve yet (contract 8.9).
@@ -24,8 +26,9 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use crucible_plan::{
-    Filter, MAX_SNIPPET_TOKENS, Row, SEARCH_MAX_LIMIT, SEARCH_SNIPPET, SEARCH_SPANS_PER_LOOKUP,
-    SearchField, SearchKey, SearchRequest, TokenMode, search, search_spans,
+    Filter, FilterTarget, MAX_SNIPPET_TOKENS, Row, SEARCH_MAX_LIMIT, SEARCH_SNIPPET,
+    SEARCH_SPANS_PER_LOOKUP, SearchField, SearchKey, SearchRequest, TokenMode, search,
+    search_spans,
 };
 use crucible_recent::Consistency;
 use crucible_records::{ProjectId, ProjectScope, TableId, TimeWindow, Timestamp};
@@ -100,7 +103,8 @@ pub struct SearchQuery {
     /// The fields to search, at least one, each once.
     pub fields: Vec<SearchField>,
     /// Keeps only the hits whose span matches: conditions on `user_id`, `session_id` and `metadata` restrict the
-    /// hits themselves, the others test the spans' core rows, so a page can hold fewer hits than its size.
+    /// payload's hits themselves, the others test the spans' core rows, so a page can hold fewer hits than its
+    /// size. A search of status messages cannot test `metadata`.
     pub filter: Filter,
     /// The page size; default 50, at most 200.
     pub limit: Option<u32>,
@@ -122,6 +126,7 @@ impl SearchQuery {
             SearchField::Input,
             SearchField::Output,
             SearchField::Metadata,
+            SearchField::StatusMessage,
         ] {
             if !self.fields.contains(&field) {
                 continue;
@@ -148,8 +153,9 @@ fn put(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(text.as_bytes());
 }
 
-/// The tokens `text` is searched for in `field`. For `input` and `output`: the runs of characters other than
-/// ASCII punctuation, spaces and controls, ASCII letters lowered, as their indexes split the stored text. For
+/// The tokens `text` is searched for in `field`. For `input`, `output` and `status_message`: the runs of
+/// characters other than ASCII punctuation, spaces and controls, ASCII letters lowered, as their indexes split
+/// the stored text. For
 /// `metadata`: the whitespace-separated terms with an `=`, as written, each a whole `key=value` entry (a term
 /// without one can match no entry). Repeats are kept only in a phrase, whose tokens are its order.
 pub fn search_tokens(text: &str, field: SearchField, mode: TokenMode) -> Vec<String> {
@@ -450,9 +456,9 @@ fn matches(hit: &Hit, tokens: &[String], mode: TokenMode) -> (Vec<SearchMatch>, 
 }
 
 impl QueryService {
-    /// One page of a full-text search (contract 8.7): the hits of the text indexes of `span_payload` in the
-    /// window, newest first, each with its core row and highlights. The first page fixes `as_of`; later pages
-    /// read only rows that arrived by then.
+    /// One page of a full-text search (contract 8.7): the hits of the text indexes of `span_payload` and of the
+    /// status messages of `span_core` in the window, newest first, each with its core row and highlights. The
+    /// first page fixes `as_of`; later pages read only rows that arrived by then.
     pub async fn search(
         &self,
         ctx: &ReadContext,
@@ -476,27 +482,18 @@ impl QueryService {
         };
         let base = self.consistency();
 
-        let text_fields: Vec<SearchField> = query
-            .fields
-            .iter()
-            .copied()
-            .filter(|f| f.lowered())
-            .collect();
-        let metadata = query.fields.contains(&SearchField::Metadata);
         let text_tokens = search_tokens(&query.text, SearchField::Input, query.mode);
-        let mut sources = Vec::with_capacity(2);
-        // The filter's conditions that the hits cannot apply, which the core rows of the page then do.
-        let mut rest = Filter::all();
+        let group = |kind: &[SearchField]| -> Vec<SearchField> {
+            let fields = query.fields.iter().copied();
+            fields.filter(|field| kind.contains(field)).collect()
+        };
+        // One plan per table and kind of field, each built before any reads, so a refused one reads nothing.
         let groups = [
-            (text_fields.clone(), false),
-            (
-                metadata
-                    .then_some(SearchField::Metadata)
-                    .into_iter()
-                    .collect(),
-                true,
-            ),
+            (group(&[SearchField::Input, SearchField::Output]), false),
+            (group(&[SearchField::Metadata]), true),
+            (group(&[SearchField::StatusMessage]), false),
         ];
+        let mut plans = Vec::with_capacity(groups.len());
         for (fields, is_metadata) in groups {
             let Some(first) = fields.first() else {
                 continue;
@@ -524,24 +521,27 @@ impl QueryService {
                 as_of,
             };
             let plan = search(scope, query.window, &read.clamp, ctx.caller, &request)?;
-            let plan = plan.map(|plan| {
-                rest = plan.rest;
-                plan.hits
-            });
+            // The text plans' snippet columns follow their fields; metadata has none.
+            let snippets = if is_metadata { Vec::new() } else { fields };
+            plans.push((plan.map(|plan| plan.hits), snippets, is_metadata));
+        }
+        if plans.is_empty() {
+            return Err(QueryServiceError::Validation("query"));
+        }
+        let mut sources = Vec::with_capacity(plans.len());
+        for (plan, snippets, is_metadata) in plans {
             let rows = read.rows(Ok(plan)).await?;
-            // The text plan's snippet columns follow its fields; metadata has none.
-            let snippet_fields: &[SearchField] = if is_metadata { &[] } else { &fields };
             let hits = rows
                 .iter()
-                .map(|row| Hit::decode(row, snippet_fields, is_metadata))
+                .map(|row| Hit::decode(row, &snippets, is_metadata))
                 .collect::<Result<Vec<_>, _>>()?;
             sources.push(hits);
         }
-        if sources.is_empty() {
-            return Err(QueryServiceError::Validation("query"));
-        }
         let (page, has_more) = merge(sources, limit as usize);
 
+        // The filter's conditions that `span_payload` cannot evaluate test the core rows of every hit: the
+        // payload's hits need them, and the status messages' hits, which meet the whole filter, keep meeting them.
+        let (_, rest) = query.filter.split(FilterTarget::SpanPayload);
         let spans = read.page_spans(query.window, &page, &rest).await?;
         let data = page
             .iter()
