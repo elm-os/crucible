@@ -32,7 +32,7 @@ The time range is the shell's, at most the project's maximum window (30 days by 
 | Sessions | The MCP sessions |
 | Operations | Every operation, newest first, a page at a time: its start, method, target, server, client, duration and status. **Failed calls only** keeps the failures; a filter by target, client, session or user comes from a link on another page. The API also filters by method and by error class |
 | Operation | One operation: its captured arguments and result (the first 16 KiB of each), the other side's record of it, and the rounds of a multi-round call |
-| Deploys | Each server's deploys: version, who observed it, first and last seen |
+| Deploys | Each server's deploys: deploy id, version, first and last seen, and a link that compares a deploy with the one before it. Who observed them shows in the page's source note, such as "Read orders-mcp from the SDK.", not in a column; the API gives it per deploy as `capture_source` |
 | Compare | Two deploys of one server: the tools added, removed or with a changed schema, and each tool's calls, error rate, p50 and p99 in both. The API also compares a time range against an earlier one |
 
 A server is named by `crucible.mcp.server.name`, else its resource's `service.name`. A deploy is the resource's
