@@ -8,7 +8,11 @@
 //! token, so two nodes that migrate at once never interleave, even over a step that runs longer than the lease
 //! lives, and a step whose content changed applies once. A server started without `--migrate` waits until the
 //! ledger records every step ([`ensure_migrated`]). Without Postgres there is no ledger and every step is applied
-//! each time, which their idempotence allows.
+//! each time, which their idempotence allows ([`apply_without_ledger`]).
+//!
+//! A replica added to the cluster later, or rebuilt empty, lacks the objects that the recorded steps created on the
+//! others: under the same lease, and before any step, the migration creates them on it from this version's steps,
+//! without a data statement ([`ApplyStep::repair`]). The ledger stays as it was.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -43,6 +47,58 @@ pub(crate) type Refusal<'a> = Pin<Box<dyn Future<Output = Option<String>> + Send
 pub(crate) type Misfit<'a> =
     Pin<Box<dyn Future<Output = anyhow::Result<Option<String>>> + Send + 'a>>;
 
+/// Which replicas lack Crucible's objects that another replica holds, or `None` when none does.
+pub(crate) type Incomplete<'a> =
+    Pin<Box<dyn Future<Output = anyhow::Result<Option<String>>> + Send + 'a>>;
+
+/// A repair of the replicas that lack Crucible's objects.
+pub(crate) type Repairing<'a> = Pin<Box<dyn Future<Output = anyhow::Result<Repaired>> + Send + 'a>>;
+
+/// What a repair of the replicas that lacked Crucible's objects did.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Repaired {
+    /// The replicas it created the objects on.
+    pub(crate) replicas: Vec<String>,
+    /// The registrations it dropped first: each the replica and the table.
+    pub(crate) dropped: Vec<(String, String)>,
+    /// The replicas it created nothing on, when it waits.
+    pub(crate) unrepaired: Option<Unrepaired>,
+}
+
+/// Replicas that lack Crucible's tables, users or row policies, and whose repair waits: for a replica that is down,
+/// or for the master key the deployment was migrated with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Unrepaired {
+    /// Which replicas, what they lack, why the repair waits and what to do.
+    pub(crate) reason: String,
+    /// Whether the replica that `clickhouse.url` names is one of them.
+    pub(crate) local: bool,
+}
+
+impl std::fmt::Display for Unrepaired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+/// What a migration left for a later one.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Unfinished {
+    /// Changed steps wait for the master key the deployment was migrated with.
+    Deferred(Deferred),
+    /// The repair of replicas that lack Crucible's objects waits.
+    Unrepaired(Unrepaired),
+}
+
+impl std::fmt::Display for Unfinished {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Deferred(deferred) => deferred.fmt(f),
+            Self::Unrepaired(unrepaired) => unrepaired.fmt(f),
+        }
+    }
+}
+
 /// What applies a step to ClickHouse.
 pub(crate) trait ApplyStep: Sync {
     /// Applies the step. It is idempotent, so a step that failed part-way is applied again.
@@ -58,6 +114,14 @@ pub(crate) trait ApplyStep: Sync {
     /// deployment's when a new cluster was given its Postgres. `None` when it holds any of them; then a refused key is
     /// a wrong master key (contract 1.7).
     fn without_service_users(&self) -> Misfit<'_>;
+
+    /// Which replicas in the cluster lack Crucible's tables, users or row policies that another replica holds, as a
+    /// phrase that names each and what it lacks; `None` when none does, as on a single server.
+    fn incomplete(&self) -> Incomplete<'_>;
+
+    /// Creates Crucible's objects on those replicas from the statements of `steps` that build each replica's objects,
+    /// and runs no data statement (contract 6.6).
+    fn repair<'a>(&'a self, steps: &'a [MigrationStep]) -> Repairing<'a>;
 }
 
 /// The steps that changed since the ledger recorded them and were not applied again, because the service identities
@@ -123,14 +187,15 @@ impl Control {
         Arc::new(self.store.clone())
     }
 
-    /// Applies the Postgres migrations, then the steps of `steps` that the ledger does not hold. Answers the
-    /// changed steps that wait for another master key.
+    /// Applies the Postgres migrations, then the steps of `steps` that the ledger does not hold, or the repair of the
+    /// replicas that lack Crucible's objects. Answers the changed steps that wait for another master key, or a repair
+    /// that waits.
     pub(crate) async fn migrate(
         &self,
         env: &Env,
         steps: &[MigrationStep],
         apply: &dyn ApplyStep,
-    ) -> anyhow::Result<Option<Deferred>> {
+    ) -> anyhow::Result<Option<Unfinished>> {
         self.migrate_postgres(env).await?;
         let holder = format!("migrate-{}", env.new_id());
         apply_steps(env, &self.store, &holder, steps, apply).await
@@ -252,33 +317,36 @@ async fn record(
     }
 }
 
-/// Applies `step` while renewing `lease` every 5 s (contract 11.7), so that a step that runs longer than the
-/// lease lives, such as the copy of step 0005, keeps it, and a node that starts meanwhile waits instead of
-/// applying the step beside it. `asked` is when the last renewal was sent. The step ends with an error when the
-/// lease is lost: Postgres says so, or the lease's local window ends before a renewal got through. ClickHouse
-/// may still finish the statement in flight; the step is idempotent, so the next run applies it again.
-async fn apply_holding(
+/// Renews `lease` before a step or a repair, which then holds it from now on.
+async fn renewed(store: &dyn ControlStore, lease: &Lease) -> anyhow::Result<Lease> {
+    store
+        .leases()
+        .renew(lease, LEASE_TTL)
+        .await
+        .context("renewing the migrations lease")?
+        .context("the migrations lease was lost; run the migration again")
+}
+
+/// Runs `work`, a step or a repair, while renewing `lease` every 5 s (contract 11.7), so that work that runs longer
+/// than the lease lives, such as the copy of step 0005, keeps it, and a node that starts meanwhile waits instead of
+/// running the same work beside it. `asked` is when the last renewal was sent. The work ends with `lost()` when the
+/// lease is lost: Postgres says so, or the lease's local window ends before a renewal got through. ClickHouse may
+/// still finish the statement in flight; the work is idempotent, so the next run does it again.
+async fn holding<T>(
     env: &Env,
     store: &dyn ControlStore,
     lease: &mut Lease,
     mut asked: Instant,
-    apply: &dyn ApplyStep,
-    step: &MigrationStep,
-) -> anyhow::Result<()> {
-    let lost = || {
-        anyhow::anyhow!(
-            "the migrations lease was lost while step {} ran, so it is not recorded. Run the migration \
-             again: the step is idempotent",
-            step.id
-        )
-    };
+    lost: impl Fn() -> anyhow::Error,
+    work: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
     let window = LEASE_TTL.saturating_sub(LEASE_SAFETY_MARGIN);
     let mut next = asked.saturating_add(LEASE_RENEW_EVERY);
-    let mut applying = apply.apply(step);
+    let mut work = std::pin::pin!(work);
     loop {
         tokio::select! {
             biased;
-            applied = &mut applying => return applied,
+            done = &mut work => return done,
             () = env.clock.sleep_until(next) => {}
         }
         let until = asked.saturating_add(window);
@@ -299,15 +367,78 @@ async fn apply_holding(
             Ok(Ok(None)) | Err(_) => return Err(lost()),
             // Nothing was renewed, or the outcome is unknown: the last renewal still bounds this node.
             Ok(Err(error)) => {
-                tracing::debug!(
-                    %error,
-                    step = step.id,
-                    "renewing the migrations lease failed; trying again"
-                );
+                tracing::debug!(%error, "renewing the migrations lease failed; trying again");
                 next = env.clock.now().saturating_add(RETRY_EVERY);
             }
         }
     }
+}
+
+/// Whether the ledger records `step` with its current content: the checksum without the password digests, or the
+/// one over the whole statements that rows written before them hold.
+fn recorded(ledger: &BTreeMap<String, String>, step: &MigrationStep) -> bool {
+    ledger
+        .get(step.id)
+        .is_some_and(|held| *held == checksum(step) || *held == checksum_with_digests(step))
+}
+
+/// The refusal of a repair of `lacking` replicas while the ledger does not record `pending`, steps of this version,
+/// with their current content (contract 1.7): the repair creates each table as this version's steps leave it, and a
+/// step still to apply changes tables that those replicas lack.
+fn pending_refusal(lacking: &str, pending: &[&str]) -> String {
+    let (steps, they) = if pending.len() == 1 {
+        ("step", "it changes")
+    } else {
+        ("steps", "they change")
+    };
+    format!(
+        "{lacking}, and the migrations ledger in Postgres does not record ClickHouse migration {steps} {} with this \
+         version's content, so nothing was changed: {they} tables that the replica lacks. Remove the replica from the \
+         cluster in remote_servers on every replica, migrate (crucible migrate, or start one server with --migrate), \
+         then add the replica back and migrate again",
+        pending.join(", ")
+    )
+}
+
+/// Logs what a repair dropped and created.
+fn log_repair(repaired: &Repaired) {
+    for (replica, table) in &repaired.dropped {
+        tracing::info!(
+            replica = replica.as_str(),
+            table = table.as_str(),
+            "dropped the registration that a replica rebuilt under the same name left in Keeper, so it can create \
+             the table again"
+        );
+    }
+    for replica in &repaired.replicas {
+        tracing::info!(
+            replica = replica.as_str(),
+            "created Crucible's tables, users and row policies on a replica that lacked them; it fetches the existing \
+             rows from the other replicas"
+        );
+    }
+}
+
+/// Applies every step without a ledger, as their idempotence allows: the repair of the replicas that lack
+/// Crucible's objects first, then each step. Answers a repair that waits, and then applies no step: the steps would
+/// create the same objects without the checks the repair waits for, a master key the service identities accept and
+/// every replica answering.
+pub(crate) async fn apply_without_ledger(
+    steps: &[MigrationStep],
+    apply: &dyn ApplyStep,
+) -> anyhow::Result<Option<Unrepaired>> {
+    if apply.incomplete().await?.is_some() {
+        let repaired = apply.repair(steps).await?;
+        log_repair(&repaired);
+        if let Some(unrepaired) = repaired.unrepaired {
+            return Ok(Some(unrepaired));
+        }
+    }
+    for step in steps {
+        apply.apply(step).await?;
+        tracing::info!(step = step.id, "migration step applied");
+    }
+    Ok(None)
 }
 
 /// Refuses unless the ledger records every step of this version (`crucible_schema::LEDGER_ORDER`), and when it
@@ -346,13 +477,18 @@ pub(crate) async fn ensure_migrated(
 /// Applies the steps the ledger does not hold, in order, under the `migrations` lease, and records each with the
 /// checksum of what was applied. A step that the ledger holds with other content applies again too, unless the
 /// service identities refuse this node's master key ([`ApplyStep::refusal`]); such steps are answered.
+///
+/// Replicas that lack Crucible's objects which another replica holds ([`ApplyStep::incomplete`]) get them first,
+/// under the lease: when the ledger records every step of `steps` with its current content, one repair creates them
+/// from those steps and no step applies; a repair that waits is answered. Otherwise the migration refuses before it
+/// changes anything, and says how to bring the replica in.
 pub(crate) async fn apply_steps(
     env: &Env,
     store: &dyn ControlStore,
     holder: &str,
     steps: &[MigrationStep],
     apply: &dyn ApplyStep,
-) -> anyhow::Result<Option<Deferred>> {
+) -> anyhow::Result<Option<Unfinished>> {
     if steps.is_empty() {
         return Ok(None);
     }
@@ -373,15 +509,34 @@ pub(crate) async fn apply_steps(
         {
             anyhow::bail!(reason);
         }
+        if let Some(lacking) = apply.incomplete().await? {
+            let pending: Vec<&str> = steps
+                .iter()
+                .filter(|step| !recorded(&ledger, step))
+                .map(|step| step.id)
+                .collect();
+            if !pending.is_empty() {
+                anyhow::bail!(pending_refusal(&lacking, &pending));
+            }
+            let asked = env.clock.now();
+            lease = renewed(store, &lease).await?;
+            let lost = || {
+                anyhow::anyhow!(
+                    "the migrations lease was lost while the replicas that lack Crucible's tables, users or row \
+                     policies were given them. Run the migration again, which creates what is still missing"
+                )
+            };
+            let repaired = holding(env, store, &mut lease, asked, lost, apply.repair(steps)).await?;
+            log_repair(&repaired);
+            return Ok(repaired.unrepaired.map(Unfinished::Unrepaired));
+        }
         // Asked once, and only when a recorded step changed.
         let mut refusal = None;
         let mut deferred = Vec::new();
         for step in steps {
             let checksum = checksum(step);
             match ledger.get(step.id) {
-                Some(recorded)
-                    if *recorded == checksum || *recorded == checksum_with_digests(step) =>
-                {
+                Some(_) if recorded(&ledger, step) => {
                     tracing::debug!(step = step.id, "migration step already recorded");
                     continue;
                 }
@@ -409,13 +564,15 @@ pub(crate) async fn apply_steps(
                 None => {}
             }
             let asked = env.clock.now();
-            lease = store
-                .leases()
-                .renew(&lease, LEASE_TTL)
-                .await
-                .context("renewing the migrations lease")?
-                .context("the migrations lease was lost; run the migration again")?;
-            apply_holding(env, store, &mut lease, asked, apply, step).await?;
+            lease = renewed(store, &lease).await?;
+            let lost = || {
+                anyhow::anyhow!(
+                    "the migrations lease was lost while step {} ran, so it is not recorded. Run the migration \
+                     again: the step is idempotent",
+                    step.id
+                )
+            };
+            holding(env, store, &mut lease, asked, lost, apply.apply(step)).await?;
             let entry = LedgerEntry {
                 id: step.id.to_owned(),
                 kind: match step.kind {
@@ -429,10 +586,10 @@ pub(crate) async fn apply_steps(
             tracing::info!(step = step.id, "migration step applied and recorded");
         }
         Ok(match refusal {
-            Some(Some(reason)) if !deferred.is_empty() => Some(Deferred {
+            Some(Some(reason)) if !deferred.is_empty() => Some(Unfinished::Deferred(Deferred {
                 steps: deferred,
                 reason,
-            }),
+            })),
             _ => None,
         })
     }
@@ -491,6 +648,14 @@ mod tests {
         steal: Option<PgModel>,
         /// Make Postgres unavailable, then run for two lease lifetimes on this clock.
         cut_off: Option<(Arc<dyn crucible_env::Clock>, PgModel)>,
+        /// A replica lacks Crucible's objects: what `incomplete` answers.
+        incomplete: Option<&'static str>,
+        /// Each repair: how many steps had applied before it, and the ids of the steps it was given.
+        repairs: Mutex<Vec<(usize, Vec<&'static str>)>>,
+        /// The repair fails.
+        repair_fails: bool,
+        /// The repair waits, for this reason.
+        repair_waits: Option<&'static str>,
     }
 
     impl Fake {
@@ -502,6 +667,29 @@ mod tests {
         fn steps(&self) -> Vec<&'static str> {
             self.log.lock().unwrap().clone()
         }
+
+        /// The repairs so far, in order.
+        fn repairs(&self) -> Vec<(usize, Vec<&'static str>)> {
+            self.repairs.lock().unwrap().clone()
+        }
+
+        /// With `outlive`, runs for three lease lifetimes while another node tries every second to take the lease.
+        async fn outlive_the_lease(&self) -> anyhow::Result<()> {
+            if let Some((clock, other)) = &self.outlive {
+                for _ in 0..3 * LEASE_TTL.as_secs() {
+                    clock.sleep(Duration::from_secs(1)).await;
+                    let taken = other
+                        .leases()
+                        .acquire(LeaseName::Migrations, "node-other", LEASE_TTL)
+                        .await?;
+                    assert!(
+                        taken.is_none(),
+                        "another node took the lease of running work"
+                    );
+                }
+            }
+            Ok(())
+        }
     }
 
     impl ApplyStep for Fake {
@@ -511,19 +699,7 @@ mod tests {
                     !(self.refuse_access && step.kind == StepKind::Access),
                     "clickhouse said no"
                 );
-                if let Some((clock, other)) = &self.outlive {
-                    for _ in 0..3 * LEASE_TTL.as_secs() {
-                        clock.sleep(Duration::from_secs(1)).await;
-                        let taken = other
-                            .leases()
-                            .acquire(LeaseName::Migrations, "node-other", LEASE_TTL)
-                            .await?;
-                        assert!(
-                            taken.is_none(),
-                            "another node took the lease of a running step"
-                        );
-                    }
-                }
+                self.outlive_the_lease().await?;
                 if let Some(thief) = &self.steal {
                     let past = LEASE_TTL + Duration::from_secs(1);
                     thief.step_db_clock(i64::try_from(past.as_micros())?);
@@ -556,6 +732,37 @@ mod tests {
         fn without_service_users(&self) -> Misfit<'_> {
             let without = self.without_users.then(|| "no service users".to_owned());
             Box::pin(async move { Ok(without) })
+        }
+
+        fn incomplete(&self) -> Incomplete<'_> {
+            let lacking = self.incomplete.map(str::to_owned);
+            Box::pin(async move { Ok(lacking) })
+        }
+
+        fn repair<'a>(&'a self, steps: &'a [MigrationStep]) -> Repairing<'a> {
+            Box::pin(async move {
+                self.outlive_the_lease().await?;
+                self.repairs
+                    .lock()
+                    .unwrap()
+                    .push((self.applied(), steps.iter().map(|step| step.id).collect()));
+                anyhow::ensure!(!self.repair_fails, "the repair failed");
+                let replica = || "clickhouse-3:9000".to_owned();
+                Ok(match self.repair_waits {
+                    Some(reason) => Repaired {
+                        unrepaired: Some(Unrepaired {
+                            reason: reason.to_owned(),
+                            local: false,
+                        }),
+                        ..Repaired::default()
+                    },
+                    None => Repaired {
+                        replicas: vec![replica()],
+                        dropped: vec![(replica(), "span_core".to_owned())],
+                        unrepaired: None,
+                    },
+                })
+            })
         }
     }
 
@@ -1087,10 +1294,13 @@ mod tests {
         sim(PgFaults::default(), async move |env, model| {
             record_ledger(&env, &model, &LEDGER_0_1_1).await;
             let wrong = other_key();
-            let deferred = apply_steps(&env, &model, "node-a", &release_steps(OTHER_KEY), &wrong)
-                .await
-                .unwrap()
-                .expect("the changed steps wait for the right key");
+            let Some(Unfinished::Deferred(deferred)) =
+                apply_steps(&env, &model, "node-a", &release_steps(OTHER_KEY), &wrong)
+                    .await
+                    .unwrap()
+            else {
+                panic!("the changed steps wait for the right key");
+            };
             assert_eq!(wrong.steps(), UPGRADE[3..]);
             // `crucible migrate` fails with this, so it says which steps wait, why, and what to run.
             assert_eq!(deferred.steps, UPGRADE[..3]);
@@ -1241,6 +1451,211 @@ mod tests {
                 .unwrap();
             let ids: Vec<&str> = LEDGER_ORDER.iter().map(|(id, _)| *id).collect();
             assert_eq!(new.steps(), ids);
+        });
+    }
+
+    /// What `incomplete` answers for a replica that lacks Crucible's objects.
+    const LACKING: &str = "replica clickhouse-3:9000 in cluster crucible lacks Crucible's tables, users or row \
+                           policies (0 of 19 tables)";
+
+    /// Every row of the ledger: its id, its checksum and when it was recorded.
+    async fn rows(model: &PgModel) -> Vec<(String, String, crucible_records::Timestamp)> {
+        let rows = model.migrations().applied().await.unwrap();
+        rows.into_iter()
+            .map(|row| (row.id, row.checksum, row.applied_at))
+            .collect()
+    }
+
+    /// Whether the migrations lease is free, released or expired.
+    async fn lease_free(env: &Env, model: &PgModel) -> bool {
+        let lease = model.leases().get(LeaseName::Migrations).await.unwrap();
+        lease.is_none_or(|lease| lease.expires_at < env.clock.wall_now())
+    }
+
+    /// A replica that lacks what the others hold, under a ledger that records every step of this version with its
+    /// current content, gets it from one repair given every step, under the migrations lease, which a repair that
+    /// outlives the lease keeps. No step applies, the ledger stays as it was, the lease is released, and the log names
+    /// the registration dropped and the replica repaired.
+    #[test]
+    fn a_replica_that_lacks_the_objects_is_repaired_once_under_the_lease_and_no_step_applies() {
+        let (log, _guard) = capture();
+        sim(PgFaults::default(), async move |env, model| {
+            let steps = release_steps(KEY);
+            apply_steps(&env, &model, "node-a", &steps, &Fake::default())
+                .await
+                .unwrap();
+            let recorded = rows(&model).await;
+            let _ = log.take();
+            let lacking = Fake {
+                incomplete: Some(LACKING),
+                outlive: Some((Arc::clone(&env.clock), model.clone())),
+                ..Fake::default()
+            };
+            let unfinished = apply_steps(&env, &model, "node-b", &steps, &lacking)
+                .await
+                .unwrap();
+            assert_eq!(unfinished, None);
+            assert!(lacking.steps().is_empty());
+            let ids: Vec<&str> = LEDGER_ORDER.iter().map(|(id, _)| *id).collect();
+            assert_eq!(lacking.repairs(), [(0, ids)]);
+            assert_eq!(rows(&model).await, recorded);
+            assert!(lease_free(&env, &model).await);
+            let said = log.take();
+            for needed in [
+                "dropped the registration that a replica rebuilt under the same name left in Keeper, so it can \
+                 create the table again",
+                "created Crucible's tables, users and row policies on a replica that lacked them; it fetches the \
+                 existing rows from the other replicas",
+                "clickhouse-3:9000",
+                "span_core",
+            ] {
+                assert!(said.contains(needed), "{needed:?} is missing from: {said}");
+            }
+            assert!(!applied_something(&said), "{said}");
+        });
+    }
+
+    /// A replica that lacks the objects while the ledger does not record a step of this version, or records one with
+    /// other content, is refused before anything changes: the refusal names the replica, the steps and how to bring
+    /// the replica in, and nothing is applied or repaired.
+    #[test]
+    fn a_replica_that_lacks_the_objects_is_refused_while_a_step_is_still_to_apply() {
+        sim(PgFaults::default(), async |env, model| {
+            record_ledger(&env, &model, &LEDGER_0_1_4).await;
+            let recorded = rows(&model).await;
+            let lacking = Fake {
+                incomplete: Some(LACKING),
+                ..Fake::default()
+            };
+            let error = apply_steps(&env, &model, "node-a", &release_steps(KEY), &lacking)
+                .await
+                .unwrap_err()
+                .to_string();
+            for needed in [
+                LACKING,
+                "the migrations ledger in Postgres does not record ClickHouse migration steps 0001_schema_base, \
+                 0006_trace_heads_service_name, 0007_span_status_message_index with this version's content, so \
+                 nothing was changed",
+                "Remove the replica from the cluster in remote_servers on every replica, migrate (crucible \
+                 migrate, or start one server with --migrate), then add the replica back and migrate again",
+            ] {
+                assert!(
+                    error.contains(needed),
+                    "{needed:?} is missing from: {error}"
+                );
+            }
+            assert!(lacking.steps().is_empty());
+            assert!(lacking.repairs().is_empty());
+            assert_eq!(rows(&model).await, recorded);
+            assert!(lease_free(&env, &model).await);
+        });
+    }
+
+    /// A repair that fails leaves the ledger as it was and releases the lease; the next run repairs again.
+    #[test]
+    fn a_failed_repair_leaves_the_ledger_and_releases_the_lease() {
+        sim(PgFaults::default(), async |env, model| {
+            let steps = release_steps(KEY);
+            apply_steps(&env, &model, "node-a", &steps, &Fake::default())
+                .await
+                .unwrap();
+            let recorded = rows(&model).await;
+            let failing = Fake {
+                incomplete: Some(LACKING),
+                repair_fails: true,
+                ..Fake::default()
+            };
+            let error = apply_steps(&env, &model, "node-b", &steps, &failing)
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), "the repair failed");
+            assert!(failing.steps().is_empty());
+            assert_eq!(rows(&model).await, recorded);
+            assert!(lease_free(&env, &model).await);
+        });
+    }
+
+    /// A repair that waits, for a replica that is down or for the master key the deployment was migrated with, is
+    /// answered, so that `crucible migrate` fails with its reason; no step applies and the ledger stays as it was.
+    #[test]
+    fn a_repair_that_waits_is_answered_with_its_reason() {
+        sim(PgFaults::default(), async |env, model| {
+            let steps = release_steps(KEY);
+            apply_steps(&env, &model, "node-a", &steps, &Fake::default())
+                .await
+                .unwrap();
+            let recorded = rows(&model).await;
+            let waiting = Fake {
+                incomplete: Some(LACKING),
+                repair_waits: Some("clickhouse-2:9000 did not answer"),
+                ..Fake::default()
+            };
+            let unfinished = apply_steps(&env, &model, "node-b", &steps, &waiting)
+                .await
+                .unwrap()
+                .expect("the repair waits");
+            assert_eq!(
+                unfinished,
+                Unfinished::Unrepaired(Unrepaired {
+                    reason: "clickhouse-2:9000 did not answer".to_owned(),
+                    local: false,
+                })
+            );
+            assert_eq!(unfinished.to_string(), "clickhouse-2:9000 did not answer");
+            assert!(waiting.steps().is_empty());
+            assert_eq!(rows(&model).await, recorded);
+            assert!(lease_free(&env, &model).await);
+        });
+    }
+
+    /// With no replica that lacks the objects, no repair runs, and the steps the ledger lacks apply as before.
+    #[test]
+    fn a_cluster_whose_replicas_hold_everything_is_not_repaired() {
+        sim(PgFaults::default(), async |env, model| {
+            let apply = Fake::default();
+            for holder in ["node-a", "node-b"] {
+                apply_steps(&env, &model, holder, &release_steps(KEY), &apply)
+                    .await
+                    .unwrap();
+            }
+            assert!(apply.repairs().is_empty());
+            assert_eq!(apply.applied(), LEDGER_ORDER.len());
+        });
+    }
+
+    /// Without a ledger, a replica that lacks the objects is repaired before any step, and every step applies after
+    /// the repair; a repair that waits is answered, and then no step applies. With no such replica nothing is
+    /// repaired and every step applies.
+    #[test]
+    fn without_a_ledger_the_repair_comes_before_the_steps() {
+        sim(PgFaults::default(), async |_env, _model| {
+            let steps = release_steps(KEY);
+            let ids: Vec<&str> = LEDGER_ORDER.iter().map(|(id, _)| *id).collect();
+            let lacking = Fake {
+                incomplete: Some(LACKING),
+                ..Fake::default()
+            };
+            assert_eq!(apply_without_ledger(&steps, &lacking).await.unwrap(), None);
+            assert_eq!(lacking.repairs(), [(0, ids.clone())]);
+            assert_eq!(lacking.steps(), ids);
+            let waiting = Fake {
+                incomplete: Some(LACKING),
+                repair_waits: Some("the service identities refuse this server's master key"),
+                ..Fake::default()
+            };
+            let unrepaired = apply_without_ledger(&steps, &waiting)
+                .await
+                .unwrap()
+                .expect("the repair waits");
+            assert_eq!(
+                unrepaired.reason,
+                "the service identities refuse this server's master key"
+            );
+            assert!(waiting.steps().is_empty());
+            let healthy = Fake::default();
+            assert_eq!(apply_without_ledger(&steps, &healthy).await.unwrap(), None);
+            assert!(healthy.repairs().is_empty());
+            assert_eq!(healthy.steps(), ids);
         });
     }
 

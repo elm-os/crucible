@@ -19,7 +19,9 @@ use crucible_records::{
     BatchToken, Lsn, PartitionId, ProjectId, TableId, Timestamp, Uuid, WalEpoch,
 };
 use crucible_schema::{
-    AGENT_MAX_CONCURRENT_QUERIES, DATABASE, Ident, IndexKind, MigrationStep, ServiceIdentity, table,
+    AGENT_MAX_CONCURRENT_QUERIES, CURATED_VIEWS, DATABASE, Ident, IndexKind, MigrationStep,
+    PROBE_PROJECTS, SQL_DATABASE, SQL_READER_ROLE, ServiceIdentity, TABLES, guard_tables,
+    on_this_replica, table, workspace_user,
 };
 use futures::Stream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -119,6 +121,20 @@ pub const INACTIVE_REPLICAS: (&str, &str) = ("replication_wait_for_inactive_repl
 
 /// `UNFINISHED`: a replicated change that a replica that is down has not run yet. The change is queued for it.
 const UNFINISHED: u32 = 341;
+
+/// `ACCESS_DENIED`: the user signed in and may not run the statement.
+const ACCESS_DENIED: u32 = 497;
+
+/// `AUTHENTICATION_FAILED`: no user of that name with that password.
+const AUTHENTICATION_FAILED: u32 = 516;
+
+/// How long a repair waits for the registrations in Keeper that run under the name of a replica without their tables
+/// to stop: a server that stopped without shutting down leaves its registrations running until its Keeper session
+/// times out, 30 s by default.
+const REGISTRATION_WAIT: Duration = Duration::from_secs(60);
+
+/// The pause between two reads of the registrations while a repair waits for them.
+const REGISTRATION_POLL: Duration = Duration::from_secs(2);
 
 /// The user and password of one identity.
 #[derive(Clone, PartialEq, Eq)]
@@ -376,29 +392,276 @@ fn on_every_replica(cluster: &Ident, select: &str) -> String {
     format!("clusterAllReplicas('{cluster}', view({select}))")
 }
 
-/// What one replica in a cluster holds in database `crucible`, from a statement sent to every replica.
+/// What one replica in a cluster holds of Crucible's objects, from a statement sent to every replica.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ReplicaHoldings {
     /// The replica, as `host:port`.
     pub replica: String,
+    /// Its name in the replication path: its `replica` macro, empty when it defines none.
+    pub name: String,
     /// Whether it is the replica the store talks to, the one `clickhouse.url` names.
     pub local: bool,
     /// Its tables of database `crucible` whose engine is not replicated, by name: tables created for a single
     /// server, which `CREATE TABLE IF NOT EXISTS ... ON CLUSTER` leaves as they are.
     pub unreplicated: Vec<String>,
+    /// Crucible's tables (`crucible_schema::TABLES`) that it holds replicated, by name.
+    pub tables: Vec<String>,
     /// How many of the four generated service users (contract 7.1) it holds.
     pub service_users: u64,
+    /// How many of Crucible's tables have their service row policy on it (contract 7.3).
+    pub service_policies: u64,
+    /// Whether it holds the SQL workspace's role (1) or not (0).
+    pub roles: u64,
+    /// How many of the SQL workspace's curated views it holds.
+    pub views: u64,
+    /// How many of the SQL workspace's two probe users it holds (contract 7.5).
+    pub probe_users: u64,
 }
 
-/// The holdings in the answer of [`ClickHouseStore::holdings`]: one line per replica that answered, its place in
-/// `remote_servers` (1 for the first), its unreplicated tables, comma-separated, and its service users.
+impl ReplicaHoldings {
+    /// What the replica lacks of Crucible's objects, one phrase per kind, such as `0 of 19 tables` or `the SQL
+    /// workspace's role`; empty when it holds them all.
+    pub fn missing(&self) -> Vec<String> {
+        let short = |held: u64, of: usize, what: &str| {
+            (held < of as u64).then(|| format!("{held} of {of} {what}"))
+        };
+        [
+            short(self.tables.len() as u64, TABLES.len(), "tables"),
+            short(
+                self.service_users,
+                ServiceIdentity::GENERATED.len(),
+                "service users",
+            ),
+            short(self.service_policies, TABLES.len(), "service row policies"),
+            (self.roles == 0).then(|| "the SQL workspace's role".to_owned()),
+            short(self.views, CURATED_VIEWS.len(), "views"),
+            short(self.probe_users, PROBE_PROJECTS.len(), "probe users"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+/// The replicas in `holdings` that lack Crucible's objects while another replica that answered holds them all: each
+/// answered, holds no table created for a single server, and lacks something. A replica that did not answer is not
+/// judged. Empty when no replica holds everything, as before the first migration finished on any of them, or while
+/// a new version's steps are still to apply.
+pub fn incomplete(holdings: &[ReplicaHoldings]) -> Vec<&ReplicaHoldings> {
+    if !holdings.iter().any(|held| held.missing().is_empty()) {
+        return Vec::new();
+    }
+    holdings
+        .iter()
+        .filter(|held| held.unreplicated.is_empty() && !held.missing().is_empty())
+        .collect()
+}
+
+/// Why a repair created nothing on the replicas that lack Crucible's objects.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Wait {
+    /// These replicas, as `host:port`, did not answer, and every replica runs the `ON CLUSTER` statements that
+    /// create the objects on another replica.
+    Silent(Vec<String>),
+    /// The service identities refuse this server's master key, for this reason.
+    Key(String),
+    /// No replica that holds the service users answered when `crucible_maint` signed in to it to check this
+    /// server's master key, for this reason.
+    NoSignIn(String),
+}
+
+/// What [`ClickHouseStore::repair_replicas`] did.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Repair {
+    /// The replicas it created Crucible's objects on, as `host:port`.
+    pub repaired: Vec<String>,
+    /// The registrations it dropped before it created their tables: each the replica, as `host:port`, and the
+    /// table.
+    pub dropped: Vec<(String, String)>,
+    /// The replicas it created nothing on, with what each lacks, and why.
+    pub waiting: Option<(Vec<ReplicaHoldings>, Wait)>,
+}
+
+/// A replica's registration of one of Crucible's tables in Keeper, as the replicas that hold the table read it in
+/// `system.replicas`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Registration {
+    /// The replica's name in the replication path.
+    replica: String,
+    /// The table.
+    table: String,
+    /// The table's path in Keeper.
+    path: String,
+    /// Whether the replica with that name runs the table now.
+    active: bool,
+}
+
+/// A statement of a repair, with the settings and the deadline it is sent with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct RepairStatement {
+    sql: String,
+    settings: Vec<(&'static str, String)>,
+    deadline: Duration,
+    /// For the drop of a registration: the replica, as `host:port`, and the table.
+    drops: Option<(String, String)>,
+}
+
+/// Refuses a replica name or a Keeper path with a character outside `[A-Za-z0-9_.-/{}]`: it goes inside quotes in
+/// a statement that takes no bound values, so it is never inlined unless it is plain.
+fn plain(what: &str, text: &str) -> Result<(), StoreError> {
+    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"_.-/{}".contains(&byte);
+    if !text.is_empty() && text.bytes().all(allowed) {
+        return Ok(());
+    }
+    Err(StoreError::Internal(format!(
+        "{what} {text:?} is empty or holds a character other than letters, digits and _.-/{{}}, so the statement \
+         that names it was not sent"
+    )))
+}
+
+/// The statements that create Crucible's objects on `targets`, replicas that lack them, in order:
+///
+/// 1. for each table a target lacks whose registration under the target's name Keeper still holds, inactive, as a
+///    replica rebuilt under the same name leaves it: the drop of that registration, without which the target's
+///    `CREATE TABLE` fails with `REPLICA_ALREADY_EXISTS`. The drop goes to the replica the store talks to, by table
+///    when that replica holds it, and by Keeper path when that replica is the target;
+/// 2. the statements of every step that build each replica's objects, in ledger order with the step's settings:
+///    `ON CLUSTER` for other replicas, and for the replica the store talks to the same statements without the
+///    clause, which then need no other replica to answer. That replica waits for no other one to run a change of a
+///    replicated table (`alter_sync` 1): a change that changes nothing still waits for every replica, also one that
+///    is down.
+///
+/// No data statement, and nothing for a replica that lacks nothing. The replica the store talks to is repaired on its
+/// own, before the others.
+fn repair_statements(
+    targets: &[&ReplicaHoldings],
+    registrations: &[Registration],
+    steps: &[MigrationStep],
+    cluster: &Ident,
+) -> Result<Vec<RepairStatement>, StoreError> {
+    let targets: Vec<&ReplicaHoldings> = targets
+        .iter()
+        .copied()
+        .filter(|target| !target.missing().is_empty())
+        .collect();
+    let Some(first) = targets.first() else {
+        return Ok(Vec::new());
+    };
+    let local = first.local;
+    if targets.iter().any(|target| target.local) && targets.len() > 1 {
+        return Err(StoreError::Internal(
+            "the replica the store talks to is repaired on its own".to_owned(),
+        ));
+    }
+    let mut statements = Vec::new();
+    for target in &targets {
+        plain("the replica name", &target.name)?;
+        let stale = registrations.iter().filter(|registration| {
+            registration.replica == target.name
+                && !registration.active
+                && !target.tables.contains(&registration.table)
+        });
+        for registration in stale {
+            // Only Crucible's tables, by the names the schema gives them.
+            let Some(def) = TABLES.iter().find(|def| def.name() == registration.table) else {
+                continue;
+            };
+            let sql = if local {
+                plain("the Keeper path", &registration.path)?;
+                format!(
+                    "SYSTEM DROP REPLICA '{}' FROM ZKPATH '{}'",
+                    target.name, registration.path
+                )
+            } else {
+                format!(
+                    "SYSTEM DROP REPLICA '{}' FROM TABLE {DATABASE}.{}",
+                    target.name,
+                    def.name()
+                )
+            };
+            statements.push(RepairStatement {
+                sql,
+                settings: Vec::new(),
+                deadline: CHANGE_DEADLINE,
+                drops: Some((target.replica.clone(), def.name().to_owned())),
+            });
+        }
+    }
+    for step in steps {
+        let settings: Vec<(&'static str, String)> = step
+            .settings
+            .iter()
+            .map(|(name, value)| {
+                let value = if local && *name == "alter_sync" {
+                    "1"
+                } else {
+                    value
+                };
+                (*name, value.to_owned())
+            })
+            .collect();
+        let deadline = migration_deadline(step);
+        for object in step.replica_objects() {
+            statements.push(RepairStatement {
+                sql: if local {
+                    on_this_replica(object, cluster)
+                } else {
+                    object.to_owned()
+                },
+                settings: settings.clone(),
+                deadline,
+                drops: None,
+            });
+        }
+    }
+    Ok(statements)
+}
+
+/// The registrations in the answer of [`ClickHouseStore::registrations`]: one line per replica name and table, with
+/// the table's Keeper path and whether the replica is active (`1`) or not (`0`).
+fn registrations(answer: &str) -> Result<Vec<Registration>, StoreError> {
+    lines(answer)
+        .into_iter()
+        .filter(|line| line != &[""])
+        .map(|line| match line.as_slice() {
+            [replica, table, path, active @ ("0" | "1")] => Ok(Registration {
+                replica: (*replica).to_owned(),
+                table: (*table).to_owned(),
+                path: (*path).to_owned(),
+                active: *active == "1",
+            }),
+            _ => Err(unexpected("the registrations in Keeper", answer)),
+        })
+        .collect()
+}
+
+/// The holdings in the answer of [`ClickHouseStore::holdings`]: one line per replica that answered, with its place
+/// in `remote_servers` (1 for the first), its replica macro, its unreplicated tables and Crucible's replicated tables
+/// it holds, each comma-separated, and its service users, service policies, roles, views and probe users.
 fn holdings(answer: &str, replicas: &[Replica]) -> Result<Vec<ReplicaHoldings>, StoreError> {
     let unexpected = || unexpected("the holdings of every replica", answer);
+    let names = |list: &str| -> Vec<String> {
+        list.split(',')
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
     lines(answer)
         .into_iter()
         .filter(|line| line != &[""])
         .map(|line| {
-            let [place, unreplicated, service_users] = line.as_slice() else {
+            let [
+                place,
+                name,
+                unreplicated,
+                tables,
+                service_users,
+                service_policies,
+                roles,
+                views,
+                probe_users,
+            ] = line.as_slice()
+            else {
                 return Err(unexpected());
             };
             let replica = place
@@ -407,15 +670,18 @@ fn holdings(answer: &str, replicas: &[Replica]) -> Result<Vec<ReplicaHoldings>, 
                 .and_then(|place| place.checked_sub(1))
                 .and_then(|n| replicas.get(n))
                 .ok_or_else(unexpected)?;
+            let number = |field: &str| field.parse::<u64>().map_err(|_| unexpected());
             Ok(ReplicaHoldings {
                 replica: replica.host.clone(),
+                name: (*name).to_owned(),
                 local: replica.local,
-                unreplicated: unreplicated
-                    .split(',')
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-                service_users: service_users.parse().map_err(|_| unexpected())?,
+                unreplicated: names(unreplicated),
+                tables: names(tables),
+                service_users: number(service_users)?,
+                service_policies: number(service_policies)?,
+                roles: number(roles)?,
+                views: number(views)?,
+                probe_users: number(probe_users)?,
             })
         })
         .collect()
@@ -1037,7 +1303,7 @@ impl ClickHouseStore {
         Ok(silent(replicas, &answered))
     }
 
-    /// What each replica in `cluster` that answers holds in database `crucible`, from one statement sent to every
+    /// What each replica in `cluster` that answers holds of Crucible's objects, from one statement sent to every
     /// replica as `crucible_admin`, in the order of `remote_servers`.
     async fn holdings(
         &self,
@@ -1046,17 +1312,33 @@ impl ClickHouseStore {
     ) -> Result<Vec<ReplicaHoldings>, StoreError> {
         let mut b = Binder::default();
         let database = b.string(DATABASE);
+        let sql_database = b.string(SQL_DATABASE);
         let replicated = b.string("Replicated");
+        let tables = b.strings(&TABLES.each_ref().map(|def| def.name()));
+        let views = b.strings(&CURATED_VIEWS.map(|view| view.name));
         let users = b.strings(&service_user_names());
-        // Two aggregates joined, not scalar subqueries, so that each replica reads its own system tables.
+        let probe_users = PROBE_PROJECTS.map(workspace_user);
+        let probes = b.strings(&probe_users.each_ref().map(String::as_str));
+        let service = b.string("crucible_service_");
+        let role = b.string(SQL_READER_ROLE);
+        let replica = b.string("replica");
+        // Aggregates joined, not scalar subqueries, so that each replica reads its own system tables.
         let select = format!(
-            "SELECT unreplicated, service_users FROM (SELECT arrayStringConcat(arraySort(groupArrayIf(name, NOT \
-             startsWith(engine, {replicated}))), ',') AS unreplicated FROM system.tables WHERE database = \
-             {database}) AS tables CROSS JOIN (SELECT count() AS service_users FROM system.users WHERE has({users}, \
-             name)) AS users"
+            "SELECT name, unreplicated, replicated, service_users, service_policies, roles, views, probe_users FROM \
+             (SELECT arrayStringConcat(arraySort(groupArrayIf(name, database = {database} AND NOT \
+             startsWith(engine, {replicated}))), ',') AS unreplicated, arrayStringConcat(arraySort(groupArrayIf(name, \
+             database = {database} AND startsWith(engine, {replicated}) AND has({tables}, name))), ',') AS \
+             replicated, countIf(database = {sql_database} AND has({views}, name)) AS views FROM system.tables WHERE \
+             database IN ({database}, {sql_database})) AS held_tables CROSS JOIN (SELECT countIf(has({users}, name)) \
+             AS service_users, countIf(has({probes}, name)) AS probe_users FROM system.users) AS held_users CROSS JOIN \
+             (SELECT count() AS service_policies FROM system.row_policies WHERE database = {database} AND short_name \
+             = concat({service}, table) AND has({tables}, table)) AS held_policies CROSS JOIN (SELECT count() AS \
+             roles FROM system.roles WHERE name = {role}) AS held_roles CROSS JOIN (SELECT any(substitution) AS name \
+             FROM system.macros WHERE macro = {replica}) AS held_name"
         );
         let statement = b.finish(format!(
-            "SELECT _shard_num, unreplicated, service_users FROM {} ORDER BY _shard_num",
+            "SELECT _shard_num, name, unreplicated, replicated, service_users, service_policies, roles, views, \
+             probe_users FROM {} ORDER BY _shard_num",
             on_every_replica(cluster, &select)
         ));
         let answer = self
@@ -1191,6 +1473,247 @@ impl ClickHouseStore {
             fan_out,
             silent,
         })
+    }
+
+    /// What each replica in the configured cluster that answers holds of Crucible's objects, read as
+    /// `crucible_admin`; empty without a cluster.
+    pub async fn replica_holdings(&self) -> Result<Vec<ReplicaHoldings>, StoreError> {
+        let Some(cluster) = &self.inner.config.cluster else {
+            return Ok(Vec::new());
+        };
+        let replicas = self.cluster_replicas(cluster).await?;
+        self.holdings(cluster, &replicas).await
+    }
+
+    /// The replicas in the configured cluster that do not answer a statement sent to every replica, as
+    /// `host:port`; empty without a cluster.
+    pub async fn replicas_not_answering(&self) -> Result<Vec<String>, StoreError> {
+        let Some(cluster) = &self.inner.config.cluster else {
+            return Ok(Vec::new());
+        };
+        let replicas = self.cluster_replicas(cluster).await?;
+        self.silent_replicas(cluster, &replicas).await
+    }
+
+    /// The registrations in Keeper of the replicas named `names`, as the replicas in `cluster` that hold Crucible's
+    /// tables read them in `system.replicas`, through every replica that answers. Keeper holds a table's
+    /// registrations once, so every replica that holds the table reads the same; one that reads a replica as active
+    /// decides.
+    async fn registrations(
+        &self,
+        cluster: &Ident,
+        names: &[&str],
+    ) -> Result<Vec<Registration>, StoreError> {
+        let mut b = Binder::default();
+        let database = b.string(DATABASE);
+        let tables = b.strings(&TABLES.each_ref().map(|def| def.name()));
+        let names = b.strings(names);
+        let select = format!(
+            "SELECT name AS replica, table, zookeeper_path AS path, replica_is_active[name] AS active FROM \
+             system.replicas ARRAY JOIN {names} AS name WHERE database = {database} AND has({tables}, table) AND \
+             mapContains(replica_is_active, name)"
+        );
+        let statement = b.finish(format!(
+            "SELECT replica, table, any(path), max(active) FROM {} GROUP BY replica, table ORDER BY replica, table",
+            on_every_replica(cluster, &select)
+        ));
+        let answer = self
+            .every_replica_lookup(ServiceIdentity::Admin, statement)
+            .await?;
+        registrations(&answer)
+    }
+
+    /// Whether the service identities accept this server's master key, so that a repair creates nothing under
+    /// another key: `crucible_maint` signs in to `local`, the replica the store talks to, when it holds the service
+    /// users, and otherwise from there to each of the replicas in `complete` in turn, which hold them, until one
+    /// answers. A refusal after the sign-in, such as the one that keeps `crucible_maint` from reading `system.one`
+    /// on another replica, accepts the key.
+    async fn key_accepted(
+        &self,
+        local: &ReplicaHoldings,
+        complete: &[&ReplicaHoldings],
+    ) -> Result<(), Wait> {
+        if local.service_users >= ServiceIdentity::GENERATED.len() as u64 {
+            return match self.health().await {
+                StoreHealth::Healthy => Ok(()),
+                StoreHealth::Unavailable { reason } => Err(Wait::Key(reason)),
+            };
+        }
+        let mut unanswered = Vec::new();
+        for replica in complete {
+            match self.sign_in(&replica.replica).await {
+                Ok(())
+                | Err(Failure::Server {
+                    code: ACCESS_DENIED,
+                    ..
+                }) => return Ok(()),
+                Err(
+                    refused @ Failure::Server {
+                        code: AUTHENTICATION_FAILED,
+                        ..
+                    },
+                ) => return Err(Wait::Key(refused.into_store().to_string())),
+                Err(failure) => {
+                    unanswered.push(format!("{}: {}", replica.replica, failure.into_store()));
+                }
+            }
+        }
+        Err(Wait::NoSignIn(unanswered.join("; ")))
+    }
+
+    /// `crucible_maint` signs in to `replica`, a `host:port` in the cluster, from the replica the store talks to, with
+    /// the password this server derives from its master key. The values are bound, not inlined.
+    async fn sign_in(&self, replica: &str) -> Result<(), Failure> {
+        let mut b = Binder::default();
+        let host = b.string(replica);
+        let user = b.string(&self.inner.config.maint.user);
+        let password = b.string(&self.inner.config.maint.password);
+        let statement = b.finish(format!(
+            "SELECT 1 FROM remote({host}, system.one, {user}, {password})"
+        ));
+        self.text(ServiceIdentity::Admin, &statement, LOOKUP_SECS)
+            .await
+            .map(drop)
+    }
+
+    /// Creates Crucible's objects on the replicas in the configured cluster that lack what another replica holds,
+    /// with the statements of `steps` that build each replica's objects ([`MigrationStep::replica_objects`]), and runs
+    /// no data statement: the rows reach those replicas by replication. `steps` are this version's, which the
+    /// migrations ledger records with their current content, so each table is created as the other replicas hold it.
+    /// Nothing happens on a single server, or on a cluster none of whose replicas holds everything.
+    ///
+    /// The replica the store talks to comes first, once the service identities accept this server's master key: its
+    /// stale registrations are dropped by Keeper path and the statements run on it alone, so no other replica has to
+    /// answer. The other replicas get them from `ON CLUSTER` statements, which every replica runs: they wait for every
+    /// replica to answer, and for the key. A replica that still lacks something afterwards fails the repair.
+    pub async fn repair_replicas(&self, steps: &[MigrationStep]) -> Result<Repair, StoreError> {
+        let mut repair = Repair::default();
+        let Some(cluster) = &self.inner.config.cluster else {
+            return Ok(repair);
+        };
+        let replicas = self.cluster_replicas(cluster).await?;
+        let holdings = self.holdings(cluster, &replicas).await?;
+        let lacking = incomplete(&holdings);
+        if lacking.is_empty() {
+            return Ok(repair);
+        }
+        let complete: Vec<&ReplicaHoldings> = holdings
+            .iter()
+            .filter(|held| held.missing().is_empty())
+            .collect();
+        let waiting = |held: &[&ReplicaHoldings], wait: Wait| {
+            Some((held.iter().map(|&held| held.clone()).collect(), wait))
+        };
+        let (here, others): (Vec<&ReplicaHoldings>, Vec<&ReplicaHoldings>) =
+            lacking.iter().partition(|held| held.local);
+        if let Some(&local) = here.first() {
+            if let Err(wait) = self.key_accepted(local, &complete).await {
+                repair.waiting = waiting(&lacking, wait);
+                return Ok(repair);
+            }
+            self.create_objects(cluster, &[local], steps, &mut repair)
+                .await?;
+        }
+        if !others.is_empty() {
+            let silent = self.silent_replicas(cluster, &replicas).await?;
+            if !silent.is_empty() {
+                repair.waiting = waiting(&others, Wait::Silent(silent));
+                return Ok(repair);
+            }
+            // The replica the store talks to holds the service users by now.
+            if let StoreHealth::Unavailable { reason } = self.health().await {
+                repair.waiting = waiting(&others, Wait::Key(reason));
+                return Ok(repair);
+            }
+            self.create_objects(cluster, &others, steps, &mut repair)
+                .await?;
+        }
+        let still: Vec<String> = self
+            .holdings(cluster, &replicas)
+            .await?
+            .iter()
+            .filter(|held| repair.repaired.contains(&held.replica) && !held.missing().is_empty())
+            .map(|held| format!("{} ({})", held.replica, held.missing().join(", ")))
+            .collect();
+        if still.is_empty() {
+            return Ok(repair);
+        }
+        Err(StoreError::Internal(format!(
+            "the statements that create Crucible's tables, users and row policies ran, and {} still lacks them; see \
+             the ClickHouse log of that replica, then migrate again",
+            still.join(" and ")
+        )))
+    }
+
+    /// The registrations in Keeper under the names of `targets`, once none that a target's missing table has runs
+    /// any more. A replica rebuilt under its name after its server stopped without shutting down finds its old
+    /// registrations running until the old Keeper session times out, 30 s by default, and Keeper refuses to drop a
+    /// running one: the repair waits for that, up to [`REGISTRATION_WAIT`]. One that still runs then belongs to a
+    /// server that runs under the same replica name.
+    async fn settled_registrations(
+        &self,
+        cluster: &Ident,
+        targets: &[&ReplicaHoldings],
+    ) -> Result<Vec<Registration>, StoreError> {
+        let names: Vec<&str> = targets.iter().map(|target| target.name.as_str()).collect();
+        let clock = &self.inner.env.clock;
+        let deadline = clock.now().saturating_add(REGISTRATION_WAIT);
+        loop {
+            let registrations = self.registrations(cluster, &names).await?;
+            let running: Vec<String> = registrations
+                .iter()
+                .filter(|registration| {
+                    registration.active
+                        && targets.iter().any(|target| {
+                            target.name == registration.replica
+                                && !target.tables.contains(&registration.table)
+                        })
+                })
+                .map(|registration| {
+                    format!("{} under {}", registration.table, registration.replica)
+                })
+                .collect();
+            if running.is_empty() {
+                return Ok(registrations);
+            }
+            if clock.now() >= deadline {
+                return Err(StoreError::Unavailable(format!(
+                    "Keeper holds running registrations of tables that a replica lacks ({}) {} s after the repair \
+                     found it without them, so another server runs under its replica name: give each replica its \
+                     own replica macro, then migrate again",
+                    running.join(", "),
+                    REGISTRATION_WAIT.as_secs()
+                )));
+            }
+            clock.sleep(REGISTRATION_POLL).await;
+        }
+    }
+
+    /// Runs the statements that create Crucible's objects on `targets` ([`repair_statements`]), as
+    /// `crucible_admin`, and notes in `repair` what they dropped and where they created the objects.
+    async fn create_objects(
+        &self,
+        cluster: &Ident,
+        targets: &[&ReplicaHoldings],
+        steps: &[MigrationStep],
+        repair: &mut Repair,
+    ) -> Result<(), StoreError> {
+        let registrations = self.settled_registrations(cluster, targets).await?;
+        for statement in repair_statements(targets, &registrations, steps, cluster)? {
+            self.command(
+                ServiceIdentity::Admin,
+                &Binder::default().finish(statement.sql),
+                &statement.settings,
+                statement.deadline,
+            )
+            .await
+            .map_err(Failure::into_store)?;
+            repair.dropped.extend(statement.drops);
+        }
+        repair
+            .repaired
+            .extend(targets.iter().map(|target| target.replica.clone()));
+        Ok(())
     }
 
     /// The names of `names` that `system.<system_table>` does not list.
@@ -1864,7 +2387,24 @@ impl TelemetryStore for ClickHouseStore {
             .map(|(name, value)| (*name, (*value).to_owned()))
             .collect();
         let deadline = migration_deadline(step);
+        let objects = step.replica_objects();
+        // On a cluster, the replica that runs a step's data statements first fetches every part of the tables they
+        // read, such as a replica a repair has just created them on: a guard that read a table without the part
+        // holding its canary row, or the record of a finished copy, would write that row or the copy again.
+        let mut fetched = self.inner.config.cluster.is_none();
         for sql in &step.statements {
+            if !fetched && !objects.contains(&sql.as_str()) {
+                for id in guard_tables(step.id) {
+                    let sync = Binder::default().finish(format!(
+                        "SYSTEM SYNC REPLICA {DATABASE}.{} LIGHTWEIGHT",
+                        id.name()
+                    ));
+                    self.command(ServiceIdentity::Admin, &sync, &[], deadline)
+                        .await
+                        .map_err(Failure::into_store)?;
+                }
+                fetched = true;
+            }
             let statement = Binder::default().finish(sql.clone());
             self.command(ServiceIdentity::Admin, &statement, &settings, deadline)
                 .await
@@ -2139,40 +2679,331 @@ mod tests {
         })
     }
 
-    /// Each line of the read of every replica's holdings names a replica by its place in `remote_servers`, lists
-    /// its tables that are not replicated (a replica with none lists nothing) and counts its service users.
+    /// Crucible's tables by name, in the schema's order.
+    fn crucible_tables() -> Vec<String> {
+        TABLES.iter().map(|def| def.name().to_owned()).collect()
+    }
+
+    /// Replica `n` of the cluster, holding every one of Crucible's objects.
+    fn complete(n: u8, local: bool) -> ReplicaHoldings {
+        ReplicaHoldings {
+            replica: format!("clickhouse-{n}:9000"),
+            name: format!("clickhouse-{n}"),
+            local,
+            unreplicated: Vec::new(),
+            tables: crucible_tables(),
+            service_users: 4,
+            service_policies: 19,
+            roles: 1,
+            views: 15,
+            probe_users: 2,
+        }
+    }
+
+    /// Replica `n` of the cluster, holding none of Crucible's objects, as one added later or rebuilt empty.
+    fn empty(n: u8, local: bool) -> ReplicaHoldings {
+        ReplicaHoldings {
+            tables: Vec::new(),
+            service_users: 0,
+            service_policies: 0,
+            roles: 0,
+            views: 0,
+            probe_users: 0,
+            ..complete(n, local)
+        }
+    }
+
+    /// Each line of the read of every replica's holdings names a replica by its place in `remote_servers` and its
+    /// replica macro, lists its tables that are not replicated and Crucible's tables it holds replicated (a replica
+    /// with none lists nothing), and counts its service users, service policies, roles, views and probe users.
     #[test]
     fn the_holdings_of_every_replica_name_each_replica_and_its_unreplicated_tables() {
         let replicas = three_replicas();
-        let read = holdings("1\t\t4\n3\tspan_core,span_payload\t0\n", &replicas).unwrap();
+        let answer = format!(
+            "1\tclickhouse-1\t\t{}\t4\t19\t1\t15\t2\n3\tclickhouse-3\tspan_core,span_payload\t\t0\t0\t0\t0\t0\n",
+            crucible_tables().join(",")
+        );
+        let read = holdings(&answer, &replicas).unwrap();
         assert_eq!(
             read,
             [
+                complete(1, true),
                 ReplicaHoldings {
-                    replica: "clickhouse-1:9000".to_owned(),
-                    local: true,
-                    unreplicated: Vec::new(),
-                    service_users: 4,
-                },
-                ReplicaHoldings {
-                    replica: "clickhouse-3:9000".to_owned(),
-                    local: false,
                     unreplicated: vec!["span_core".to_owned(), "span_payload".to_owned()],
-                    service_users: 0,
+                    ..empty(3, false)
                 },
             ]
         );
         assert!(holdings("", &replicas).unwrap().is_empty());
         // A place outside the cluster, or a line of another shape, is an unexpected answer.
         for unexpected in [
-            "4\t\t4\n",
-            "0\t\t4\n",
-            "1\t\n",
-            "x\tspan_core\t4\n",
-            "1\t\tfour\n",
+            "4\tclickhouse-4\t\t\t4\t19\t1\t15\t2\n",
+            "0\tclickhouse-1\t\t\t4\t19\t1\t15\t2\n",
+            "x\tclickhouse-1\t\t\t4\t19\t1\t15\t2\n",
+            "1\tclickhouse-1\t\t\tfour\t19\t1\t15\t2\n",
+            "1\tclickhouse-1\t\t\t4\t19\t1\t15\t-2\n",
+            "1\tclickhouse-1\t\t\t4\t19\t1\t15\n",
+            "1\tclickhouse-1\t\t\t4\t19\t1\t15\t2\t0\n",
+            "1\t\t4\n",
         ] {
             assert!(holdings(unexpected, &replicas).is_err(), "{unexpected:?}");
         }
+    }
+
+    /// A replica lacks nothing when it holds every one of Crucible's objects; otherwise each kind it lacks is named
+    /// with how many of how many it holds.
+    #[test]
+    fn a_replica_names_each_kind_of_object_it_lacks() {
+        assert!(complete(1, true).missing().is_empty());
+        assert_eq!(
+            empty(3, false).missing().join(", "),
+            "0 of 19 tables, 0 of 4 service users, 0 of 19 service row policies, the SQL workspace's role, 0 of 15 \
+             views, 0 of 2 probe users"
+        );
+        let mut partial = complete(2, false);
+        partial.tables.pop();
+        partial.probe_users = 1;
+        assert_eq!(partial.missing(), ["18 of 19 tables", "1 of 2 probe users"]);
+    }
+
+    /// A replica is incomplete when it answered, holds no table created for a single server, and lacks something
+    /// that another replica that answered holds in full. A cluster with no such replica has nothing to repair: one
+    /// whose first migration has not finished, or whose new version's steps are still to apply.
+    #[test]
+    fn a_replica_is_incomplete_only_beside_one_that_holds_everything() {
+        let lacking = empty(3, false);
+        assert_eq!(
+            incomplete(&[complete(1, true), lacking.clone()]),
+            [&lacking]
+        );
+        assert_eq!(
+            incomplete(&[empty(1, true), complete(2, false)]),
+            [&empty(1, true)]
+        );
+        assert!(incomplete(&[complete(1, true), complete(2, false)]).is_empty());
+        assert!(incomplete(&[empty(1, true), lacking.clone()]).is_empty());
+        let mut older = complete(1, true);
+        older.tables.pop();
+        assert!(incomplete(&[older, lacking.clone()]).is_empty());
+        // A replica with tables created for a single server is refused, never repaired.
+        let single = ReplicaHoldings {
+            unreplicated: vec!["span_core".to_owned()],
+            ..lacking
+        };
+        assert!(incomplete(&[complete(1, true), single]).is_empty());
+    }
+
+    #[test]
+    fn registrations_name_the_replica_the_table_its_keeper_path_and_whether_it_runs() {
+        assert_eq!(
+            registrations(
+                "clickhouse-2\tspan_core\t/clickhouse/tables/01/crucible/span_core\t0\nclickhouse-2\ttrace_heads\t/t\t1\n"
+            )
+            .unwrap(),
+            [
+                Registration {
+                    replica: "clickhouse-2".to_owned(),
+                    table: "span_core".to_owned(),
+                    path: "/clickhouse/tables/01/crucible/span_core".to_owned(),
+                    active: false,
+                },
+                Registration {
+                    replica: "clickhouse-2".to_owned(),
+                    table: "trace_heads".to_owned(),
+                    path: "/t".to_owned(),
+                    active: true,
+                },
+            ]
+        );
+        assert!(registrations("").unwrap().is_empty());
+        for unexpected in [
+            "clickhouse-2\tspan_core\t/p\n",
+            "clickhouse-2\tspan_core\t/p\t2\n",
+        ] {
+            assert!(registrations(unexpected).is_err(), "{unexpected:?}");
+        }
+    }
+
+    /// Steps of this version rendered for the cluster `crucible`, in ledger order: tables, the service identities
+    /// and their policies, the hourly tier with its guarded copy, and a step that adds a column and an index.
+    fn clustered_steps() -> Vec<MigrationStep> {
+        let variant = Variant::Clustered {
+            cluster: Ident::new("crucible").unwrap(),
+        };
+        let admin = Ident::new("crucible_admin").unwrap();
+        let hash = |c: &str| crucible_schema::PasswordHash::new(&c.repeat(64)).unwrap();
+        let caps = crucible_schema::ProfileCaps {
+            max_execution_time_secs: 300,
+            max_memory_usage: 8 << 30,
+            max_rows_to_read: None,
+            max_threads: 8,
+        };
+        let access = crucible_schema::AccessParams {
+            admin_user: admin.clone(),
+            ingest: hash("1"),
+            read_ui: hash("2"),
+            read_agent: hash("3"),
+            maint: hash("4"),
+            read_ui_caps: caps,
+            read_agent_caps: caps,
+        };
+        vec![
+            crucible_schema::schema_base(&variant, crucible_schema::Granularity::Day),
+            crucible_schema::access_service(&variant, &access),
+            crucible_schema::schema_mcp_tool_rollup_hourly(&variant, &admin),
+            crucible_schema::schema_trace_heads_service_name(&variant),
+        ]
+    }
+
+    fn registration(replica: &str, table: &str, active: bool) -> Registration {
+        Registration {
+            replica: replica.to_owned(),
+            table: table.to_owned(),
+            path: format!("/clickhouse/tables/01/crucible/{table}"),
+            active,
+        }
+    }
+
+    /// The settings a step's statements are sent with, as a repair sends them.
+    fn sent(step: &MigrationStep) -> Vec<(&'static str, String)> {
+        step.settings
+            .iter()
+            .map(|(name, value)| (*name, (*value).to_owned()))
+            .collect()
+    }
+
+    /// The repair of another replica drops, through the replica the store talks to and by table, the inactive
+    /// registration under the target's name of each table the target lacks; then it runs every step's object
+    /// statements `ON CLUSTER` in ledger order, each with its step's settings and deadline, and no data statement.
+    /// A replica that lacks nothing gets nothing, and a name that is not plain is refused, not inlined.
+    #[test]
+    fn a_repair_through_another_replica_drops_stale_registrations_then_builds_every_steps_objects()
+    {
+        let cluster = Ident::new("crucible").unwrap();
+        let steps = clustered_steps();
+        let target = ReplicaHoldings {
+            tables: vec!["trace_heads".to_owned()],
+            ..empty(3, false)
+        };
+        let registrations = [
+            registration("clickhouse-3", "span_core", false),
+            registration("clickhouse-3", "mcp_ops", false),
+            // A table the target holds, a registration that runs, another replica's, and no table of Crucible's.
+            registration("clickhouse-3", "trace_heads", false),
+            registration("clickhouse-3", "span_payload", true),
+            registration("clickhouse-2", "span_metrics", false),
+            registration("clickhouse-3", "not_crucibles", false),
+        ];
+        let plan = repair_statements(&[&target], &registrations, &steps, &cluster).unwrap();
+        let drops: Vec<(&str, Option<(String, String)>)> = plan[..2]
+            .iter()
+            .map(|statement| (statement.sql.as_str(), statement.drops.clone()))
+            .collect();
+        assert_eq!(
+            drops,
+            [
+                (
+                    "SYSTEM DROP REPLICA 'clickhouse-3' FROM TABLE crucible.span_core",
+                    Some(("clickhouse-3:9000".to_owned(), "span_core".to_owned()))
+                ),
+                (
+                    "SYSTEM DROP REPLICA 'clickhouse-3' FROM TABLE crucible.mcp_ops",
+                    Some(("clickhouse-3:9000".to_owned(), "mcp_ops".to_owned()))
+                ),
+            ]
+        );
+        assert!(
+            plan[..2]
+                .iter()
+                .all(|statement| statement.settings.is_empty())
+        );
+        let objects: Vec<RepairStatement> = steps
+            .iter()
+            .flat_map(|step| {
+                step.replica_objects()
+                    .into_iter()
+                    .map(|object| RepairStatement {
+                        sql: object.to_owned(),
+                        settings: sent(step),
+                        deadline: migration_deadline(step),
+                        drops: None,
+                    })
+            })
+            .collect();
+        assert_eq!(plan[2..], objects);
+        for statement in &plan[2..] {
+            assert!(
+                statement.sql.contains(" ON CLUSTER crucible"),
+                "{}",
+                statement.sql
+            );
+            assert!(statement.drops.is_none());
+        }
+        let data = steps[2].statements.len() - steps[2].replica_objects().len();
+        assert_eq!(data, 4, "the hourly step's guarded copy");
+        assert_eq!(
+            plan.len(),
+            2 + steps
+                .iter()
+                .map(|step| step.replica_objects().len())
+                .sum::<usize>()
+        );
+        assert!(
+            repair_statements(&[&complete(2, false)], &registrations, &steps, &cluster)
+                .unwrap()
+                .is_empty()
+        );
+        let odd = ReplicaHoldings {
+            name: "clickhouse-3' FROM ZKPATH '/".to_owned(),
+            ..target
+        };
+        assert!(repair_statements(&[&odd], &[], &steps, &cluster).is_err());
+        assert!(plain("a name", "").is_err());
+        assert!(plain("a name", "clickhouse-1.internal_2").is_ok());
+        assert!(plain("a path", "/clickhouse/tables/{shard}/crucible/span_core").is_ok());
+    }
+
+    /// The repair of the replica the store talks to drops its stale registrations by Keeper path, since it holds
+    /// none of the tables, and runs every step's object statements without `ON CLUSTER`, on that replica alone and
+    /// waiting for no other replica to run a change of a replicated table. A Keeper path that is not plain is
+    /// refused, and that replica is repaired on its own.
+    #[test]
+    fn a_repair_of_the_replica_itself_drops_by_keeper_path_and_runs_on_it_alone() {
+        let cluster = Ident::new("crucible").unwrap();
+        let steps = clustered_steps();
+        let target = empty(2, true);
+        let plan = repair_statements(
+            &[&target],
+            &[registration("clickhouse-2", "span_core", false)],
+            &steps,
+            &cluster,
+        )
+        .unwrap();
+        assert_eq!(
+            plan[0].sql,
+            "SYSTEM DROP REPLICA 'clickhouse-2' FROM ZKPATH '/clickhouse/tables/01/crucible/span_core'"
+        );
+        let alone: Vec<String> = steps
+            .iter()
+            .flat_map(|step| step.replica_objects())
+            .map(|object| on_this_replica(object, &cluster))
+            .collect();
+        let built: Vec<String> = plan[1..]
+            .iter()
+            .map(|statement| statement.sql.clone())
+            .collect();
+        assert_eq!(built, alone);
+        for statement in &plan[1..] {
+            assert!(!statement.sql.contains(" ON CLUSTER "), "{}", statement.sql);
+            assert!(statement.settings.contains(&("alter_sync", "1".to_owned())));
+            assert!(!statement.settings.contains(&("alter_sync", "2".to_owned())));
+        }
+        let odd = Registration {
+            path: "/clickhouse/tables/01/crucible/span_core' SYNC".to_owned(),
+            ..registration("clickhouse-2", "span_core", false)
+        };
+        assert!(repair_statements(&[&target], &[odd], &steps, &cluster).is_err());
+        assert!(repair_statements(&[&target, &empty(3, false)], &[], &steps, &cluster).is_err());
     }
 
     /// A replica that did not answer a statement sent to every replica is silent; one that ran it as another user
