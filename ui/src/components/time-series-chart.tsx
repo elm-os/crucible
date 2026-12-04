@@ -35,6 +35,9 @@ const clockFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute
 const PAD = { top: 16, right: 16, bottom: 30 };
 const MAX_BAR = 24;
 const BAR_GAP = 2;
+// Axis labels are measured with the classes they are drawn with, so the room left for them fits them.
+const AXIS_LABEL = "fill-ink-soft text-label tabular-nums";
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 /**
  * Lines for time series, bars for counts per bucket, or lines over a light wash down to zero. Up to four series,
@@ -77,25 +80,34 @@ export function TimeSeriesChart({
   const [table, setTable] = useState(false);
   const tick = axisFormat ?? format;
   const height = width < 480 ? 180 : 220;
+  const yCount = height < 200 ? 3 : 4;
 
   const base = regularize(series.slice(0, MAX_SERIES), { step, zero: summable });
-  // A first pass finds the y-axis labels, so the gutter is as wide as the widest one and no wider.
-  const probe = chartModel(base, { width: 400, height, ...PAD, left: 0 }, form);
-  const left = Math.ceil(Math.max(16, ...probe.yTicks.map((t) => textWidth(tick(t.value))))) + 10;
-  const plotWidth = Math.max(1, width - left - PAD.right);
+  // The gutter is as wide as the widest y-axis label drawn and no wider. Bars added together have larger labels,
+  // so it is measured after the merge, which goes by the room the labels of single buckets leave.
+  const gutter = (s: ChartSeries[]) => {
+    const y = chartModel(s, { width: 400, height, ...PAD, left: 0 }, form).y;
+    return Math.ceil(Math.max(16, ...y.ticks(yCount).map((v) => textWidth(tick(v))))) + 10;
+  };
   const baseStep = step ?? minStep(bucketTimes(base));
   const factor =
-    form === "bar" && summable ? mergeFactor(bucketTimes(base).length, plotWidth, baseStep) : 1;
+    form === "bar" && summable
+      ? mergeFactor(
+          bucketTimes(base).length,
+          Math.max(1, width - gutter(base) - PAD.right),
+          baseStep,
+        )
+      : 1;
   const shown = mergeBuckets(base, factor, baseStep);
+  const left = gutter(shown);
+  const plotWidth = Math.max(1, width - left - PAD.right);
   const layout: ChartLayout = { width: Math.max(width, 1), height, ...PAD, left };
   const model = chartModel(shown, layout, form);
   const times = model.times;
   const last = times.length - 1;
   const bucket = (minStep(times) ?? step ?? 0) || 0;
   const span = (times.at(-1) ?? 0) - (times[0] ?? 0) + bucket;
-  const yTicks = model.y
-    .ticks(height < 200 ? 3 : 4)
-    .map((v) => ({ value: v, position: model.y(v) }));
+  const yTicks = model.y.ticks(yCount).map((v) => ({ value: v, position: model.y(v) }));
   const xTicks = placeTimeTicks(model, plotWidth, span, width);
   const baseline = model.y(0);
   const at = active === null ? null : (times[active] ?? null);
@@ -170,7 +182,7 @@ export function TimeSeriesChart({
                     y={t.position}
                     textAnchor="end"
                     dominantBaseline="middle"
-                    className="fill-ink-soft text-label tabular-nums"
+                    className={AXIS_LABEL}
                   >
                     {tick(t.value)}
                   </text>
@@ -189,7 +201,7 @@ export function TimeSeriesChart({
                   x={t.position}
                   y={height - 8}
                   textAnchor={t.anchor}
-                  className="fill-ink-soft text-label tabular-nums"
+                  className={AXIS_LABEL}
                 >
                   {t.label}
                 </text>
@@ -610,17 +622,22 @@ function useWidth(ref: RefObject<HTMLDivElement | null>): number {
   return width;
 }
 
-let measureContext: CanvasRenderingContext2D | null | undefined;
-let measureFont = "";
-
-/** The rendered width of an axis label at the label size, so the plot leaves exactly enough room. */
+// An axis label's width as it renders, from a hidden text element with the labels' classes. A canvas measures
+// neither the tabular figures nor the letter spacing, so a label measured there outgrows its room.
 function textWidth(text: string): number {
-  if (typeof document === "undefined") return text.length * 7;
-  if (measureContext === undefined) {
-    measureContext = document.createElement("canvas").getContext("2d");
-    measureFont = `12px ${getComputedStyle(document.body).fontFamily}`;
-  }
-  if (!measureContext) return text.length * 7;
-  measureContext.font = measureFont;
-  return measureContext.measureText(text).width;
+  // Where nothing has layout (prerendering, jsdom), about 7 px a character.
+  if (typeof SVGTextContentElement === "undefined") return text.length * 7;
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("width", "0");
+  svg.setAttribute("height", "0");
+  svg.setAttribute("aria-hidden", "true");
+  svg.style.position = "absolute";
+  const label = document.createElementNS(SVG_NS, "text");
+  label.setAttribute("class", AXIS_LABEL);
+  label.textContent = text;
+  svg.append(label);
+  document.body.append(svg);
+  const width = label.getComputedTextLength();
+  svg.remove();
+  return width;
 }
