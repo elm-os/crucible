@@ -182,7 +182,8 @@ Startup, in order:
 1. The WAL is opened and recovered, and the listeners start. Ingest answers 503 and `/readyz` answers 503 with the
    reason until step 4 has finished.
 2. With `--migrate`, the ClickHouse schema and access steps (`0001_schema_base`, `0002_access_service`,
-   `0003_access_workspace`, `0004_span_usage_aggregate`, `0005_mcp_tool_rollup_hourly`) are applied as the admin
+   `0003_access_workspace`, `0004_span_usage_aggregate`, `0005_mcp_tool_rollup_hourly`,
+   `0006_trace_heads_service_name`, `0007_span_status_message_index`) are applied as the admin
    user. Each is idempotent, so the flag can stay on. Without Postgres nothing records which steps ran and all are
    applied each time; with Postgres the ledger decides (see above), and without `--migrate` it must record every
    step. With `clickhouse.cluster` set, the steps render for that cluster (replicated engines, `ON CLUSTER`), after
