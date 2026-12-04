@@ -8,6 +8,7 @@ const ONE_PATH = new RegExp(`/projects/${PROJECT}/dashboards/${ID}$`);
 const SCHEMA_PATH = new RegExp(`/projects/${PROJECT}/metrics/schema$`);
 const QUERY_PATH = new RegExp(`/projects/${PROJECT}/metrics/query$`);
 const VIEW_URL = `/dashboard/?project=${PROJECT}&id=${ID}`;
+const NOTHING = () => {};
 
 const counts = (id: string, label: string) => ({
   id,
@@ -187,7 +188,7 @@ test.describe("chart: y-axis labels and the web font", () => {
     api,
   }) => {
     chartsDashboard(api);
-    let release = () => {};
+    let release = NOTHING;
     const arrived = new Promise<void>((resolve) => {
       release = resolve;
     });
