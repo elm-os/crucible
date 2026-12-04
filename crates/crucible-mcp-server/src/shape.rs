@@ -300,6 +300,9 @@ pub(crate) struct TraceRow {
     environment: String,
     /// The head span's release.
     release: String,
+    /// The head span's service (`service.name`); empty until the store serves the head, and for traces received
+    /// before 0.1.5.
+    service_name: String,
     /// The trace's tags.
     tags: Vec<String>,
     /// True when the tags were left out because the trace alone came near the result cap.
@@ -334,6 +337,7 @@ impl TraceRow {
             session_id: summary.session_id.to_string(),
             environment: head.environment.to_string(),
             release: head.release.to_string(),
+            service_name: head.service_name.to_string(),
             tags: head.tags.iter().map(ToString::to_string).collect(),
             trimmed: false,
             saturated: s.saturated(),
@@ -707,6 +711,7 @@ mod tests {
             session_id: text(512),
             environment: text(128),
             release: text(256),
+            service_name: text(256),
             tags,
             trimmed: false,
             saturated: false,
@@ -751,9 +756,10 @@ mod tests {
             "{}",
             rows_per_result(&bare)
         );
-        // A trace with everyday names holds the 50 traces of a page whole.
+        // A trace with everyday names, 32 bytes in each of its seven text fields, fits 45 to a result: nearly a
+        // page of 50, whose rest a cut page continues by cursor.
         let trace = trace_row(|bytes| "x".repeat(bytes.min(32)), vec!["prod".to_owned()]);
-        assert!(rows_per_result(&trace) >= 50, "{}", rows_per_result(&trace));
+        assert!(rows_per_result(&trace) >= 45, "{}", rows_per_result(&trace));
     }
 
     /// Text that JSON escapes heavily: control characters, quotes and backslashes cost up to 13 bytes each in

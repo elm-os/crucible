@@ -3,7 +3,7 @@ import type { Meta } from "./Meta";
 import type { SpanListItem } from "./SpanListItem";
 
 /**
- * One page of the span list, newest first.
+ * One page of the span list, in the order asked for.
  */
 export type SpanListPage = { 
 /**

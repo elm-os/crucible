@@ -72,6 +72,12 @@ pub struct TraceListParams {
     #[param(style = Form, explode)]
     #[ts(optional)]
     pub session_id: Option<Vec<String>>,
+    /// Keep traces whose head span's service (`service.name`) is one of these. Traces received before 0.1.5 have
+    /// no service here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[param(style = Form, explode)]
+    #[ts(optional)]
+    pub service_name: Option<Vec<String>>,
     /// Keep traces whose effective tags hold at least one of these: the head span's tags, plus the tags added and
     /// minus the tags removed with `POST tags`. At most 20.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,9 +94,14 @@ pub struct TraceListParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub name: Option<String>,
+    /// `true` keeps traces with at least one span in the window whose status or level is `error`, `false` the
+    /// traces without one. A window with more than 10,000 such traces is refused as `query_too_broad`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub has_errors: Option<bool>,
 }
 
-/// One trace of the list: its head (the root span, or the earliest span while the root has not arrived) and
+/// One trace of the list: its head (the earliest root span, or the earliest span while no root has arrived) and
 /// the trace's merged aggregates.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, ToSchema, TS)]
 pub struct TraceListItem {
@@ -131,6 +142,9 @@ pub struct TraceListItem {
     pub environment: String,
     /// The head span's release; empty until the store serves the head.
     pub release: String,
+    /// The head span's service (`service.name`); empty until the store serves the head, and for traces received
+    /// before 0.1.5.
+    pub service_name: String,
     /// The effective trace tags: the head's tags, which are empty until the store serves the head, plus the
     /// tags added by edits, minus the removed ones.
     pub tags: Vec<String>,

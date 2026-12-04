@@ -1,6 +1,6 @@
-//! The list filter of `list_traces` and `list_spans` (contract 8.8 and 12.5): the filter parameters of the REST
-//! trace and span lists as one `filter` argument, turned into the REST lists' filter DTO and parsed into the
-//! filter AST of `crucible-plan` by the REST API's one conversion. Each member is one condition and all of them
+//! The list filter of `list_traces`, `list_spans` and `search_spans` (contract 8.8 and 12.5): the filter
+//! parameters of the REST trace and span lists as one `filter` argument, turned into the REST lists' filter DTO
+//! and parsed into the filter AST of `crucible-plan` by the REST API's one conversion. Each member is one condition and all of them
 //! must hold; a member with several values holds when any value matches.
 
 use crucible_api::{FilterList, plan_filter};
@@ -34,6 +34,9 @@ pub(crate) struct ListFilter {
     /// Session ids.
     #[serde(default)]
     session_id: Vec<String>,
+    /// Services, from each span's resource `service.name`. On list_traces it tests the head span's service.
+    #[serde(default)]
+    service_name: Vec<String>,
     /// Levels: `debug`, `default`, `warning` or `error`.
     #[serde(default)]
     level: Vec<String>,
@@ -50,6 +53,11 @@ pub(crate) struct ListFilter {
     /// Text the name contains, without regard to ASCII case.
     #[serde(default)]
     name: Option<String>,
+    /// `true` keeps spans whose status or level is `error`, `false` the others. On list_traces it keeps traces with
+    /// at least one such span in the window, and a window with more than 10,000 such traces is refused as too
+    /// broad.
+    #[serde(default)]
+    has_errors: Option<bool>,
 }
 
 impl ListFilter {
@@ -68,9 +76,11 @@ impl ListFilter {
             observation_type: some(filter.observation_type),
             user_id: some(filter.user_id),
             session_id: some(filter.session_id),
+            service_name: some(filter.service_name),
             tags: some(filter.tags),
             metadata: some(filter.metadata),
             name: filter.name,
+            has_errors: filter.has_errors,
         };
         plan_filter(&filter, list).unwrap_or_else(|problems| {
             for problem in problems {

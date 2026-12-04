@@ -110,7 +110,7 @@ import type { ListFilters, ProblemBody, TimeWindow } from "./types";
 const BASE = "/api/v1";
 
 // A list value is sent as the parameter repeated once per value.
-type Query = Record<string, string | number | readonly string[] | undefined>;
+type Query = Record<string, string | number | boolean | readonly string[] | undefined>;
 
 // Who a request comes from (contract 11.4). "telemetry" reads go with the session cookie, or without a
 // control plane with the Connect dialog's key; "session" calls send the session's CSRF token on writes;

@@ -41,6 +41,7 @@ function item(id: string): TraceListItem {
     session_id: "",
     environment: "prod",
     release: "",
+    service_name: "",
     tags: [],
     saturated: false,
   };

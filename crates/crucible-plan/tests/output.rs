@@ -6,16 +6,18 @@
 use crucible_auth::test_support;
 use crucible_plan::{
     Aggregate, Aggregation, ArrivalBounds, Caller, DimensionId, Direction, FieldRange, Fill,
-    Filter, Granularity, Literal, Measure, MeasureId, MetricsQuery, Node, OutputSchema,
-    PayloadField, PayloadRangeRequest, PlanError, PointLookup, Pred, QueryClass, QueryPlan,
-    RetentionClamp, Scan, SearchField, SearchRequest, SemiJoin, SessionListRequest, Snippet,
-    Source, SpanListRequest, Step, TextSearch, TimeSeries, TokenMode, TraceBounds,
-    TraceListRequest, UserListRequest, child_counts, data_bounds, metrics_other, metrics_ranking,
-    metrics_series, payload_range, search, search_spans, session_detail, session_list,
-    span_children, span_list, spans_of_parents, trace_list, trace_page_stats, trace_roots,
-    trace_spans, trace_time_bounds, user_detail, user_list, user_session_counts,
+    Filter, FilterTarget, Granularity, Literal, Measure, MeasureId, MetricsQuery, Node,
+    OutputSchema, PayloadField, PayloadRangeRequest, PlanError, PointLookup, Pred, QueryClass,
+    QueryPlan, RetentionClamp, Scan, SearchField, SearchRequest, SemiJoin, SessionListRequest,
+    Snippet, Source, SpanListRequest, Step, TextField, TextSearch, TimeSeries, TokenMode,
+    TraceBounds, TraceListRequest, UserListRequest, child_counts, data_bounds, metrics_other,
+    metrics_ranking, metrics_series, payload_range, search, search_spans, session_detail,
+    session_list, span_children, span_list, spans_of_parents, trace_list, trace_page_stats,
+    trace_roots, trace_spans, trace_time_bounds, user_detail, user_list, user_session_counts,
 };
-use crucible_records::{ProjectId, ProjectScope, SpanId, TableId, TimeWindow, Timestamp, TraceId};
+use crucible_records::{
+    Level, ProjectId, ProjectScope, SpanId, TableId, TimeWindow, Timestamp, TraceId,
+};
 use crucible_schema::{
     Column, FactScoresCol, McpOpsCol, RetentionSettings, SessionRollupCol, SpanCoreCol,
     SpanMetricsCol, SpanPayloadCol, TraceHeadsCol, TraceStatsCol, Ty,
@@ -718,6 +720,100 @@ fn span_list_search_and_payload_outputs() {
         );
         assert_eq!(range.class(), QueryClass::Point);
     }
+}
+
+/// A search of status messages reads `span_core`, whose own key puts `start_time` before `span_id`, keyed like a
+/// search of `span_payload`: it returns, orders by and resumes after `(start_minute, trace_hash, span_id)`, so its
+/// hits merge with the payload's by one key. It applies every condition of the filter itself, and refuses
+/// `metadata`, which `span_core` does not hold.
+#[test]
+fn a_status_message_search_is_keyed_like_a_payload_search() {
+    let filter = Filter::And(vec![
+        Filter::Text(TextField::Environment, vec!["prod".to_owned()]),
+        Filter::Text(TextField::UserId, vec!["ada".to_owned()]),
+        Filter::Level(vec![Level::Error]),
+        Filter::Name("checkout".to_owned()),
+    ]);
+    let request = SearchRequest {
+        tokens: vec!["Disk".to_owned(), "QUOTA".to_owned()],
+        mode: TokenMode::All,
+        fields: vec![SearchField::StatusMessage],
+        filter: filter.clone(),
+        limit: 20,
+        cursor: Some((window().from(), 7, SpanId::from_bytes([4; 8]))),
+        as_of: window().to(),
+    };
+    let found = search(scope(), window(), &keep(), Caller::Session, &request);
+    let found = found.unwrap().unwrap();
+    assert_eq!(
+        shape(&found.hits.output()),
+        pairs(&[
+            ("start_minute", "DateTime('UTC')"),
+            ("trace_hash", "UInt32"),
+            ("span_id", "FixedString(8)"),
+            ("status_message_match", "UInt64"),
+            ("status_message_snippet", "String"),
+        ])
+    );
+    let Node::TextSearch(text) = found.hits.root() else {
+        panic!("a text search")
+    };
+    let key = [
+        SpanCoreCol::StartMinute.column_ref(),
+        SpanCoreCol::TraceHash.column_ref(),
+        SpanCoreCol::SpanId.column_ref(),
+    ];
+    assert_eq!(text.table(), TableId::SpanCore);
+    assert_eq!(text.fields(), [SpanCoreCol::StatusMessage.column_ref()]);
+    assert_eq!(text.tokens(), ["disk", "quota"]);
+    assert_eq!(text.key(), key);
+    assert_eq!(
+        text.order()
+            .map(|order| (order.columns().to_vec(), order.direction())),
+        Some((key.to_vec(), Direction::Desc))
+    );
+    assert_eq!(
+        text.cursor(),
+        Some(
+            &[
+                window().from().into(),
+                7u32.into(),
+                Literal::from(SpanId::from_bytes([4; 8]))
+            ][..]
+        )
+    );
+    assert_eq!(text.limit(), 21);
+    assert_eq!(text.arrival().as_of, Some(window().to()));
+    assert_eq!(text.pred(), &filter.pred(FilterTarget::SpanCore).unwrap());
+    assert!(found.rest.is_all());
+
+    let entries = SearchRequest {
+        filter: Filter::And(vec![
+            filter,
+            Filter::Metadata {
+                key: "tenant".to_owned(),
+                value: "acme".to_owned(),
+            },
+        ]),
+        ..request.clone()
+    };
+    assert_eq!(
+        search(scope(), window(), &keep(), Caller::Session, &entries),
+        Err(PlanError::UnsupportedFilter {
+            field: "metadata",
+            target: FilterTarget::SpanCore.as_str(),
+        })
+    );
+    // One search reads one table: status messages are searched apart from the payload's fields.
+    let mixed = SearchRequest {
+        fields: vec![SearchField::Input, SearchField::StatusMessage],
+        filter: Filter::all(),
+        ..request
+    };
+    assert!(matches!(
+        search(scope(), window(), &keep(), Caller::Session, &mixed),
+        Err(PlanError::ForeignColumn { .. })
+    ));
 }
 
 #[test]

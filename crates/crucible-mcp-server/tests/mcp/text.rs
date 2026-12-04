@@ -8,7 +8,7 @@ use crucible_records::TableId;
 use serde_json::{Value, json};
 
 use crate::caps::hostile;
-use crate::world::{NOW, World, span, span_payload_row, trace};
+use crate::world::{NOW, World, disks, span, span_payload_row, trace};
 use crate::{Client, key, mcp, run, window};
 
 const MINUTE: i64 = 60_000_000;
@@ -254,5 +254,36 @@ fn a_payload_is_read_whole_in_pieces_under_the_result_cap() {
         arguments["start_time"] = json!("yesterday");
         let problem = client.error("get_span_payload", arguments).await;
         assert_eq!(problem["errors"][0]["pointer"], "/start_time");
+    });
+}
+
+/// `status_message` among the fields searches the spans' status messages. `filter` keeps the hits as list_spans
+/// keeps spans, and a search that includes status messages cannot filter by metadata: refused at the filter's
+/// member, as the REST search refuses it.
+#[test]
+fn search_finds_status_messages_and_takes_the_list_filter() {
+    run(|env| async move {
+        let world = disks();
+        let mcp = mcp(&env, &world);
+        let mut client = Client::modern(&mcp, &key(1));
+        let mut status = search("disk");
+        status["fields"] = json!(["status_message"]);
+        let found = client.output("search_spans", status.clone()).await;
+        assert_eq!(span_ids(&found), ["000000000000000c", "000000000000000b"]);
+        assert_eq!(found["data"][0]["matches"][0]["field"], "status_message");
+
+        status["filter"] = json!({ "environment": ["dev"] });
+        let dev = client.output("search_spans", status.clone()).await;
+        assert_eq!(span_ids(&dev), ["000000000000000c"]);
+        status["filter"] = json!({ "metadata": ["k=v"] });
+        let problem = client.error("search_spans", status).await;
+        assert_eq!(problem["code"], "validation_failed", "{problem:#}");
+        assert_eq!(problem["errors"][0]["pointer"], "/filter/metadata");
+        assert_eq!(problem["errors"][0]["code"], "unsupported");
+        assert_eq!(
+            problem["errors"][0]["message"],
+            "a search of `status_message` cannot filter by metadata; remove the metadata filter, or leave \
+             `status_message` out of `fields`"
+        );
     });
 }

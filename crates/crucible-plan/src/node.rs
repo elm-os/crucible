@@ -675,12 +675,14 @@ pub struct Snippet {
     pub len: u32,
 }
 
-/// A full-text search over text-indexed fields of a payload table; it returns row keys and, when asked, a
-/// snippet of each searched string field. Like a scan, it can be ordered by the table's key, resumed from a
-/// keyset cursor and bounded by arrival time, which is how search pages.
+/// A full-text search over text-indexed fields of a table; it returns the key of each hit and, when asked, a
+/// snippet of each searched string field. Like a scan, it can be ordered by its key, resumed from a keyset cursor
+/// and bounded by arrival time, which is how search pages. Its key is the table's key columns, or other columns
+/// of the table ([`TextSearch::keyed`]), so that the hits of two tables can share one key.
 #[derive(Clone, PartialEq, Debug)]
 pub struct TextSearch {
     table: TableId,
+    key: Vec<ColumnRef>,
     fields: Vec<ColumnRef>,
     mode: TokenMode,
     tokens: Vec<String>,
@@ -723,6 +725,7 @@ impl TextSearch {
         }
         Ok(Self {
             table: table_id,
+            key: table(table_id).key_columns(),
             fields,
             mode,
             tokens,
@@ -735,13 +738,34 @@ impl TextSearch {
         })
     }
 
-    /// Orders the hits by the table's key columns ([`Order::key`]) in `direction`.
+    /// Keys the hits by `columns` of the table in place of its key columns: each hit returns them first, and an
+    /// order and a cursor are over them. Refused once a cursor is set.
+    pub fn keyed(
+        mut self,
+        columns: impl IntoIterator<Item = impl Into<ColumnRef>>,
+    ) -> Result<Self, PlanError> {
+        let key = refs(columns);
+        own(self.table, &key)?;
+        if key.is_empty() {
+            return Err(PlanError::Empty);
+        }
+        if self.cursor.is_some() {
+            return Err(PlanError::Cursor);
+        }
+        if let Some(order) = &mut self.order {
+            order.by.clone_from(&key);
+        }
+        self.key = key;
+        Ok(self)
+    }
+
+    /// Orders the hits by their key ([`TextSearch::key`]) in `direction`.
     pub fn ordered(mut self, direction: Direction) -> Self {
-        self.order = Some(Order::key(self.table, direction));
+        self.order = Some(Order::by(self.key.clone(), direction));
         self
     }
 
-    /// Resumes strictly after the hit whose key columns hold `after`. Requires an order.
+    /// Resumes strictly after the hit whose key holds `after`. Requires an order.
     pub fn after(mut self, after: Vec<Literal>) -> Result<Self, PlanError> {
         match &self.order {
             Some(order) if fits(&order.by, &after) => {
@@ -808,9 +832,15 @@ impl TextSearch {
         }
     }
 
-    /// The order of the hits, if any: the table's key columns.
+    /// The order of the hits, if any: their key.
     pub const fn order(&self) -> Option<&Order> {
         self.order.as_ref()
+    }
+
+    /// The columns that identify a hit, which each hit returns first: the table's key columns, unless
+    /// [`TextSearch::keyed`] named others.
+    pub fn key(&self) -> &[ColumnRef] {
+        &self.key
     }
 
     /// The keyset cursor: the key of the last hit already returned.

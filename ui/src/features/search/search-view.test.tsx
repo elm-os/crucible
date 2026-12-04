@@ -220,6 +220,77 @@ describe("search", () => {
     expect(window.location.search).not.toContain("environment=");
   });
 
+  test("the page says what search covers", () => {
+    renderView();
+    expect(
+      screen.getByText(
+        "Find spans by the words in their input, output or status message, or by metadata entries.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Input, output and status messages match whole words, without regard to case. Metadata matches whole key=value entries, such as tenant=acme.",
+      ),
+    ).toBeTruthy();
+  });
+
+  test("fields: the Fields group offers Status message, which travels with the search", async () => {
+    fetchMock.mockResolvedValue(json(page([])));
+    renderView();
+    const group = screen.getByRole("group", { name: "Fields" });
+    const labels = within(group)
+      .getAllByRole("checkbox")
+      .map((box) => box.closest("label")?.textContent);
+    expect(labels).toEqual(["Input", "Output", "Status message", "Metadata"]);
+    fireEvent.click(within(group).getByRole("checkbox", { name: "Status message" }));
+    search("disk");
+    await screen.findByText(/No spans match/);
+    expect(bodies()[0]?.fields).toEqual(["input", "output", "status_message"]);
+    expect(new URLSearchParams(window.location.search).get("fields")).toBe(
+      "input,output,status_message",
+    );
+  });
+
+  test("a hit in a status message names the field before its snippet", async () => {
+    const found = hit("a000000000000004", "disk check", [
+      ["Disk", true],
+      [" quota exceeded", false],
+    ]);
+    found.matches = found.matches.map((match) => ({
+      ...match,
+      field: "status_message",
+      cut_before: false,
+    }));
+    fetchMock.mockResolvedValue(json(page([found])));
+    window.history.replaceState(null, "", "/search/?project=p1&q=disk&fields=status_message");
+    renderView();
+    await screen.findByRole("link", { name: "disk check" });
+    expect(bodies()[0]?.fields).toEqual(["status_message"]);
+    const line = screen.getByRole("list", { name: "Matching spans" }).querySelector("p");
+    expect(line?.firstElementChild?.textContent).toBe("Status message");
+    expect(line?.textContent).toBe("Status messageDisk quota exceeded");
+  });
+
+  test("status messages with a Metadata filter say what to change instead of searching", async () => {
+    fetchMock.mockResolvedValue(json(page([])));
+    window.history.replaceState(
+      null,
+      "",
+      "/search/?project=p1&q=disk&fields=status_message&metadata=team%3Dpay",
+    );
+    renderView();
+    const results = screen.getByRole("region", { name: "Results" });
+    expect(
+      within(results).getByText("Status messages can't be searched with a Metadata filter."),
+    ).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.click(within(results).getByRole("button", { name: "Remove the Metadata filter" }));
+    await screen.findByText(/No spans match/);
+    expect(bodies()[0]).toMatchObject({ query: "disk", fields: ["status_message"] });
+    expect(bodies()[0]).not.toHaveProperty("filters");
+    expect(window.location.search).not.toContain("metadata=");
+  });
+
   test("filters: a search without filters sends none", async () => {
     fetchMock.mockResolvedValue(json(page([])));
     renderView();

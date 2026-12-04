@@ -8,8 +8,9 @@ import type { SearchMode } from "./SearchMode";
  */
 export type SearchRequest = { 
 /**
- * What to find, at most 1,024 bytes. For `input` and `output` it is split into tokens as those fields
- * are; for `metadata` its whitespace-separated terms are `key=value` entries. At most 64 tokens.
+ * What to find, at most 1,024 bytes. For `input`, `output` and `status_message` it is split into tokens as
+ * those fields are; for `metadata` its whitespace-separated terms are `key=value` entries. At most 64
+ * tokens.
  */
 query: string, 
 /**

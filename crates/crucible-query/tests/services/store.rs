@@ -662,10 +662,10 @@ impl FakeStore {
             search.cursor(),
             Some(search.limit()),
         );
-        let keys = table(table_id).key_columns();
         rows.iter()
             .map(|row| {
-                let mut values: Vec<Value> = keys.iter().map(|c| cell(row, c).clone()).collect();
+                let key = search.key().iter();
+                let mut values: Vec<Value> = key.map(|c| cell(row, c).clone()).collect();
                 if let Some(snippet) = search.snippet() {
                     for field in search.snippet_fields() {
                         let text = text_of(cell(row, &field));

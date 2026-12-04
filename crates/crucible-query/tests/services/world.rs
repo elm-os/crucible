@@ -427,7 +427,7 @@ fn user_of(s: &SpanSummary) -> &str {
 }
 
 /// The `span_payload` row of a span with this input and these `metadata_kv` entries, as the shipper writes
-/// it; every other payload field is empty.
+/// it, with the span's user and session; every other payload field is empty.
 pub fn span_payload_row(
     entry: &SpanEntry,
     lsn: Lsn,
@@ -448,6 +448,8 @@ pub fn span_payload_row(
             ("span_id", bytes(s.span_id.as_bytes())),
             ("trace_id", bytes(s.trace_id.as_bytes())),
             ("start_time", Value::Time(s.start_time)),
+            ("user_id", text(&s.user_id)),
+            ("session_id", text(&s.session_id)),
             ("input", text(input)),
             (
                 "metadata_kv",
@@ -529,6 +531,21 @@ impl World {
         });
         self.wal.set_durable(lsn);
         lsn
+    }
+
+    /// Stores a trace of one root span as a node wrote it before schema step 0006 gave trace heads a service: the
+    /// span's `span_core` row names `service`, and the trace's `trace_heads` row has none. Only the store holds the
+    /// trace.
+    pub fn store_before_the_service_step(&self, entry: &SpanEntry, service: &str) {
+        let lsn = Lsn::new(900);
+        let mut core = span_core_row(entry, lsn, NOW);
+        set_core_columns(&mut core, &[("service_name", text(service))]);
+        self.store.insert(TableId::SpanCore, core);
+        let head = trace_head_row(entry, HeadKind::Root, lsn, NOW);
+        self.store.insert(TableId::TraceHeads, head);
+        for row in trace_stats_rows(std::slice::from_ref(entry), lsn) {
+            self.store.insert(TableId::TraceStats, row);
+        }
     }
 
     /// Makes a frame of spans durable (the ack) without stage B applying it.
@@ -652,6 +669,60 @@ impl World {
         self.index = index;
         self.writer = writer;
     }
+}
+
+/// Four traces in the store, 40 to 10 ms before [`NOW`], each span's service written as the shipper writes it:
+/// 1. its root span 10 is go-orders-service's;
+/// 2. its root span 20 is billing's;
+/// 3. its root span 30 is billing's, and its child span 31 is go-orders-service's;
+/// 4. stored before schema step 0006: its root span 40 is go-orders-service's, and its head row has no service.
+pub fn four_services() -> World {
+    let mut world = World::new(100);
+    let at = |ms: i64| NOW.saturating_add_micros(ms * 1_000);
+    let served = |world: &mut World, entry: SpanEntry, service: &str| {
+        world.set_stored_columns(&entry, vec![("service_name", text(service))]);
+        entry
+    };
+    let first = served(&mut world, span(1, 10, 0, at(-40)), "go-orders-service");
+    let second = served(&mut world, span(2, 20, 0, at(-30)), "billing");
+    let third = served(&mut world, span(3, 30, 0, at(-20)), "billing");
+    let child = served(&mut world, span(3, 31, 30, at(-19)), "go-orders-service");
+    world.ack(vec![first, second, third, child]);
+    world.settle();
+    world.store_before_the_service_step(&span(4, 40, 0, at(-10)), "go-orders-service");
+    world
+}
+
+/// Four spans of trace 1 whose text holds the word `disk`, newest first along the key of search hits: 12 and 11
+/// share a minute, where that key orders them by span id while `span_core`'s own key puts 11, the later start,
+/// first; then 13 and 14, a minute apart. 11 and 12 hold the word in their status messages ("Disk quota
+/// exceeded", "disk full"), 13 and 14 in their inputs. 12 and 13 are bob's in `dev`, 11 and 14 ada's in `prod`.
+pub fn disks() -> World {
+    let mut world = World::new(100);
+    let at = |seconds: i64| NOW.saturating_add_micros(seconds * 1_000_000);
+    let of = |mut entry: SpanEntry, environment: &str, user: &str| {
+        entry.summary.environment = Arc::from(environment);
+        entry.summary.user_id = Arc::from(user);
+        entry
+    };
+    let quota = of(span(1, 11, 0, at(-10)), "prod", "ada");
+    let full = of(span(1, 12, 11, at(-20)), "dev", "bob");
+    let input = of(span(1, 13, 11, at(-90)), "dev", "bob");
+    let drive = of(span(1, 14, 11, at(-150)), "prod", "ada");
+    world.set_stored_columns(
+        &quota,
+        vec![("status_message", text("Disk quota exceeded"))],
+    );
+    world.set_stored_columns(&full, vec![("status_message", text("disk full"))]);
+    let lsn = world.ack(vec![quota, full, input.clone(), drive.clone()]);
+    for (entry, words) in [(&input, "disk"), (&drive, "a disk drive")] {
+        world.store.insert(
+            TableId::SpanPayload,
+            span_payload_row(entry, lsn, NOW, words, &[]),
+        );
+    }
+    world.settle();
+    world
 }
 
 fn frame_lsn(frame: &Frame) -> Lsn {

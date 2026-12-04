@@ -59,6 +59,11 @@ user_id?: Array<string>,
  */
 session_id?: Array<string>, 
 /**
+ * Keep traces whose head span's service (`service.name`) is one of these. Traces received before 0.1.5 have
+ * no service here.
+ */
+service_name?: Array<string>, 
+/**
  * Keep traces whose effective tags hold at least one of these: the head span's tags, plus the tags added and
  * minus the tags removed with `POST tags`. At most 20.
  */
@@ -71,4 +76,9 @@ metadata?: Array<string>,
 /**
  * Keep traces whose head span's name contains this text, without regard to ASCII case.
  */
-name?: string, };
+name?: string, 
+/**
+ * `true` keeps traces with at least one span in the window whose status or level is `error`, `false` the
+ * traces without one. A window with more than 10,000 such traces is refused as `query_too_broad`.
+ */
+has_errors?: boolean, };

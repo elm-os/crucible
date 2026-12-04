@@ -126,6 +126,7 @@ fn list_item(item: &query::TraceListItem) -> wire::TraceListItem {
         session_id: summary.session_id.to_string(),
         environment: head.environment.to_string(),
         release: head.release.to_string(),
+        service_name: head.service_name.to_string(),
         tags: item.facts.tags.iter().map(ToString::to_string).collect(),
         facts: trace_facts(&item.facts),
         saturated: s.saturated(),

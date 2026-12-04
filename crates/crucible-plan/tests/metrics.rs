@@ -364,6 +364,7 @@ fn the_compiler_accepts_what_the_schema_lists_and_nothing_else() {
                 value: "v".to_owned(),
             },
             FilterField::Name => Filter::Name("x".to_owned()),
+            FilterField::HasErrors => Filter::HasErrors(true),
         };
         let query = MetricsQuery {
             filter,

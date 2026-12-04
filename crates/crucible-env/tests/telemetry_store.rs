@@ -83,7 +83,7 @@ fn fake_rows(node: &Node) -> Vec<Row> {
         Node::PointLookup(n) => stored_row(n.columns()),
         Node::Aggregate(n) => aggregate_row(n),
         Node::SemiJoin(n) => stored_row(n.left().columns()),
-        Node::TextSearch(n) => stored_row(&crucible_schema::table(n.table()).key_columns()),
+        Node::TextSearch(n) => stored_row(n.key()),
         Node::TimeSeries(n) => {
             let mut values = vec![stored(&Ty::DateTime)];
             values.extend(aggregate_row(n.aggregate()).into_values());

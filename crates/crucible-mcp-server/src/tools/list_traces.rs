@@ -24,9 +24,9 @@ pub(crate) struct Args {
     from: String,
     /// The end of the window, RFC 3339 (exclusive). Required; at most the project's maximum window after `from`.
     to: String,
-    /// Keeps only the traces that match: the trace's head span is tested for its own fields, and
-    /// `observation_type` keeps the traces with a span of one of those types. `metadata` cannot be combined
-    /// with `observation_type` here.
+    /// Keeps only the traces that match: the trace's head span is tested for its own fields, `observation_type`
+    /// keeps the traces with a span of one of those types, and `has_errors` the traces with a failed span.
+    /// `metadata` cannot be combined with `observation_type` here.
     #[serde(default)]
     filter: Option<ListFilter>,
     /// Traces per page, from 1 to 50; 50 when absent.
@@ -56,9 +56,13 @@ impl Tool for ListTraces {
     const NAME: &'static str = "list_traces";
     const DESCRIPTION: &'static str = "List the project's traces whose head span (the root, or the earliest \
         span while the root has not arrived) started in the window [from, to), newest first: name, status, \
-        duration, span and error counts, cost, tokens, user, session, environment, release and tags. `filter` \
-        narrows the list by environment, release, version, user, session, level, observation type, tags, \
-        metadata or name. At most 50 traces and 64 KiB per call; pass `next_cursor` back as `cursor`, with the \
+        duration, span and error counts, cost, tokens, user, session, environment, release, the head span's \
+        service (`service_name`) and tags. `filter` narrows the list by environment, release, version, user, \
+        session, service (`service_name`), level, observation type, tags, metadata, name or `has_errors`. The \
+        head span's own fields are tested on the head span only: `level` too, so a trace whose failed span is a \
+        child keeps its head's level; `{\"has_errors\": true}` keeps the traces with any failed span in the \
+        window, and refuses a window with more than 10,000 such traces as query_too_broad. At most 50 traces and \
+        64 KiB per call; pass `next_cursor` back as `cursor`, with the \
         same window and filter, for more. Read one trace, with previews of its spans' inputs and outputs, with \
         get_trace.";
     type Args = Args;

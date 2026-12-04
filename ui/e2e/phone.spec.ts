@@ -103,10 +103,17 @@ test.describe("phone at 390 px", () => {
     await expectAccessible(page, "search on a phone");
   });
 
-  test("the traces table scrolls inside its frame, never the page", async ({ page, api }) => {
-    api.on(LIST_PATH, json(tracePage([traceItem()])));
+  test("the traces table, its Service column included, scrolls inside its frame, never the page", async ({
+    page,
+    api,
+  }) => {
+    api.on(LIST_PATH, json(tracePage([traceItem({ service_name: "go-orders-service" })])));
     await page.goto(`/traces/?project=${PROJECT}`);
     await expect(page.getByRole("link", { name: "support agent" })).toBeVisible();
+    const table = page.getByRole("region", { name: "Recent traces" }).getByRole("table");
+    await expect(table.getByRole("cell", { name: "go-orders-service" })).toBeAttached();
+    const frame = table.locator("xpath=..");
+    expect(await frame.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
     await expectNoPageScrollX(page);
     await expectAccessible(page, "traces on a phone");
   });

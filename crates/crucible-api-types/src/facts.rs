@@ -292,7 +292,9 @@ pub struct TraceFacts {
     pub tags: Vec<String>,
     /// Whether the trace is bookmarked.
     pub bookmarked: bool,
-    /// The `public` flag; null when it was never set.
+    /// The `public` flag: the latest flag fact, else the value the head span was sent with (`crucible.trace.public`,
+    /// or the attribute an integration maps to it); null when neither set it. In trace lists only a flag fact sets
+    /// it.
     #[schema(required = true)]
     pub public: Option<bool>,
     /// The scores, by name. In trace lists they carry no comment or metadata.

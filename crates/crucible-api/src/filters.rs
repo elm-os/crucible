@@ -7,7 +7,10 @@
 
 use crucible_api_types::ListFilter;
 pub use crucible_plan::MAX_FILTER_VALUES;
-use crucible_plan::{Filter, FilterTarget, TRACE_LIST_MAX_TAGS, TRACE_LIST_MAX_VALUES, TextField};
+use crucible_plan::{
+    Filter, FilterField, FilterTarget, SearchField, TRACE_LIST_MAX_TAGS, TRACE_LIST_MAX_VALUES,
+    TextField,
+};
 use crucible_records::{Level, ObservationType};
 
 use crate::params::Params;
@@ -86,6 +89,7 @@ pub fn plan_filter(filter: &ListFilter, list: FilterList) -> Result<Filter, Vec<
         ("version", TextField::Version, &filter.version),
         ("user_id", TextField::UserId, &filter.user_id),
         ("session_id", TextField::SessionId, &filter.session_id),
+        ("service_name", TextField::ServiceName, &filter.service_name),
     ];
     for (member, field, values) in texts {
         if let Some(values) = values.as_ref().filter(|v| held(member, v.len())) {
@@ -137,6 +141,9 @@ pub fn plan_filter(filter: &ListFilter, list: FilterList) -> Result<Filter, Vec<
     if let Some(text) = &filter.name {
         conditions.push(Filter::Name(text.clone()));
     }
+    if let Some(failed) = filter.has_errors {
+        conditions.push(Filter::HasErrors(failed));
+    }
     let planned = Filter::And(conditions);
     if list == FilterList::Traces {
         let tags = filter.tags.as_ref().map_or(0, Vec::len);
@@ -157,6 +164,7 @@ pub fn plan_filter(filter: &ListFilter, list: FilterList) -> Result<Filter, Vec<
             ("version", filter.version.as_ref()),
             ("user_id", filter.user_id.as_ref()),
             ("session_id", filter.session_id.as_ref()),
+            ("service_name", filter.service_name.as_ref()),
             ("tags", filter.tags.as_ref()),
             ("metadata", filter.metadata.as_ref()),
         ];
@@ -192,6 +200,22 @@ pub fn plan_filter(filter: &ListFilter, list: FilterList) -> Result<Filter, Vec<
     }
 }
 
+/// The refusal of a search of `fields` under `filter` that the search's tables cannot serve together: status
+/// messages are searched in `span_core`, which holds no metadata, so a search that includes them cannot filter by
+/// metadata. Every surface that searches checks it before any read and reports it under its own pointer.
+pub fn search_conflict(fields: &[SearchField], filter: &Filter) -> Option<FilterProblem> {
+    let status = fields.contains(&SearchField::StatusMessage);
+    (status && filter.unsupported(FilterTarget::SpanCore) == Some(FilterField::Metadata)).then(|| {
+        FilterProblem {
+            member: "metadata",
+            code: "unsupported",
+            message: "a search of `status_message` cannot filter by metadata; remove the metadata filter, or \
+                      leave `status_message` out of `fields`"
+                .to_owned(),
+        }
+    })
+}
+
 /// The conditions that trace heads do not carry are evaluated on one span table, `span_core` or `span_payload`
 /// (`crucible_plan::filtered_trace_list`), which holds when they do not test both `observation_type` and
 /// `metadata`.
@@ -208,9 +232,19 @@ pub(crate) fn list_filter(params: &mut Params, list: FilterList) -> Filter {
     let mut text = |name: &str| Some(params.all(name)).filter(|values| !values.is_empty());
     let (environment, release, version) = (text("environment"), text("release"), text("version"));
     let (user_id, session_id) = (text("user_id"), text("session_id"));
+    let service_name = text("service_name");
     let (tags, metadata) = (text("tags"), text("metadata"));
     let (level, observation_type) = (text("level"), text("observation_type"));
     let name = params.optional("name");
+    let has_errors = match params.optional("has_errors").as_deref() {
+        None => None,
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        Some(_) => {
+            params.error("has_errors", "invalid_value", "expected `true` or `false`");
+            None
+        }
+    };
     let filter = ListFilter {
         environment,
         release,
@@ -219,9 +253,11 @@ pub(crate) fn list_filter(params: &mut Params, list: FilterList) -> Filter {
         observation_type,
         user_id,
         session_id,
+        service_name,
         tags,
         metadata,
         name,
+        has_errors,
     };
     plan_filter(&filter, list).unwrap_or_else(|problems| {
         for problem in problems {

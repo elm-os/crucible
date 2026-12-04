@@ -5,7 +5,8 @@ expression: self.table()
 plan                            built   hidden
 payload_range                      22       22
 search hits                       190      196
-search_spans                       26       32
+search_spans                       29       35
 span_bodies                        17       17
-span_list                         137      149
-span_list by duration             138      150
+span_list                         140      152
+span_list by duration             141      153
+status message hits                99      105

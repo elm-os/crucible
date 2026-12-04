@@ -53,6 +53,7 @@ test.describe("traces: recent traces", () => {
     await expect(table.getByRole("columnheader")).toHaveText([
       "Started",
       "Name",
+      "Service",
       "Duration",
       "Spans",
       "Cost",
@@ -69,6 +70,46 @@ test.describe("traces: recent traces", () => {
     const request = new URL(`http://localhost${listCall}`);
     expect([...request.searchParams.keys()]).toEqual(["from", "to"]);
     await expectAccessible(page, "recent traces success");
+  });
+
+  test("filters: Service narrows the list to the traces whose head span the service sent", async ({
+    page,
+    api,
+  }) => {
+    const orders = traceItem({ service_name: "go-orders-service" });
+    const billing = traceItem({
+      trace_id: "b".repeat(32),
+      trace_name: "invoice run",
+      service_name: "billing",
+    });
+    api.on(LIST_PATH, (route, requestUrl) =>
+      route.fulfill(
+        json(
+          tracePage(
+            requestUrl.searchParams.getAll("service_name").includes("go-orders-service")
+              ? [orders]
+              : [orders, billing],
+          ),
+        ),
+      ),
+    );
+    await page.goto(LIST_URL);
+    const table = page.getByRole("table");
+    await expect(table.getByRole("cell", { name: "billing", exact: true })).toBeVisible();
+    await page.getByRole("combobox", { name: "Filter by" }).click();
+    await page.getByRole("option", { name: "Service" }).click();
+    const value = page.getByRole("textbox", { name: "Value" });
+    await expect(value).toHaveAttribute("placeholder", "service name");
+    await value.fill("go-orders-service");
+    await page.getByRole("button", { name: "Add filter" }).click();
+    await expect(page).toHaveURL(/service_name=go-orders-service/);
+    await expect(
+      page.getByRole("button", { name: "Remove filter Service: go-orders-service" }),
+    ).toBeVisible();
+    await expect(table.locator("tbody tr")).toHaveCount(1);
+    await expect(table.getByRole("cell", { name: "go-orders-service" })).toBeVisible();
+    await expect(table.getByRole("link", { name: "invoice run" })).toHaveCount(0);
+    await expectAccessible(page, "recent traces filtered by service");
   });
 
   test("status: errors first, then Warning, OK for a head that reported success, and No error, with why on hover, for one that set no status", async ({

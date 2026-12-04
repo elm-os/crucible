@@ -85,6 +85,7 @@ fn recent_head(span: &RecentSpan) -> Option<Candidate> {
             environment: Arc::clone(&s.environment),
             release: empty(),
             version: empty(),
+            service_name: empty(),
             input_preview: empty(),
             output_preview: empty(),
             lsn: span.lsn,

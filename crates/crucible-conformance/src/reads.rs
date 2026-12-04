@@ -10,10 +10,10 @@ use crucible_plan::test_support::query_plan;
 use crucible_plan::{
     AggOutput, Aggregate, Caller, CmpOp, Direction, FieldRange, Fill, Filter, Having, Literal,
     Measure, Node, OrderedSpanListRequest, PointLookup, Pred, QueryClass, QueryPlan,
-    RetentionClamp, Row, Scan, SemiJoin, SpanOrder, Step, TextSearch, TimeSeries, TokenMode,
-    TraceBounds, TraceListRequest, Value, child_counts, data_bounds, ordered_span_list,
-    span_children, spans_of_parents, trace_list, trace_page_stats, trace_root_starts, trace_roots,
-    trace_spans, trace_time_bounds,
+    RetentionClamp, Row, Scan, SearchField, SearchRequest, SemiJoin, SpanOrder, Step, TextSearch,
+    TimeSeries, TokenMode, TraceBounds, TraceListRequest, Value, child_counts, data_bounds,
+    ordered_span_list, search, span_children, spans_of_parents, trace_list, trace_page_stats,
+    trace_root_starts, trace_roots, trace_spans, trace_time_bounds,
 };
 use crucible_records::{
     CivilDate, HeadKind, McpSide, ProjectId, ProjectScope, SpanId, TableId, TimeWindow, Timestamp,
@@ -1079,6 +1079,85 @@ async fn shape_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
     Ok(plans)
 }
 
+/// The spans of a search of status messages: four of one minute and one trace, in another project, whose span
+/// ids run against their starts, so the key of search hits and `span_core`'s own key order them oppositely. Three
+/// hold the word `disk`, in any case.
+async fn status_message_fixture(ctx: &Ctx) -> Result<Fixture> {
+    let (project, epoch) = (ctx.project(), ctx.epoch());
+    let messages = [
+        "Disk quota exceeded",
+        "disk full",
+        "no space left",
+        "DISK-error",
+    ];
+    let rows = plain_rows(
+        TableId::SpanCore,
+        project,
+        epoch,
+        1,
+        T0,
+        messages.len(),
+        SALT,
+    )
+    .each("start_time", |row| {
+        Value::Time(at((messages.len() - row) as i64 * 1_000))
+    })
+    .all("trace_id", trace_bytes(5))
+    .all("trace_hash", Value::UInt(u64::from(trace(5).trace_hash())))
+    .each("status_message", |row| text(messages[row]));
+    let rows = crate::differential::stamped(rows, epoch, 1);
+    crate::differential::insert(ctx, rows, ctx.token(epoch, 1, TableId::SpanCore, T0)?)
+        .await
+        .context("fixture rows of status messages")?;
+    Ok(Fixture {
+        scope: scope(project).map_err(|e| anyhow!("{e}"))?,
+        window: TimeWindow::new(at(-HOUR), at(2 * HOUR)).map_err(|e| anyhow!("{e}"))?,
+    })
+}
+
+/// A search of status messages pages along the key of search hits, `(start_minute, trace_hash, span_id)`
+/// newest first, not along `span_core`'s own key: a page of one reads two hits, and each page after a cursor
+/// starts after its hit, across the spans the two keys order oppositely.
+async fn status_message_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
+    let page = |cursor| SearchRequest {
+        tokens: vec!["DISK".to_owned()],
+        mode: TokenMode::All,
+        fields: vec![SearchField::StatusMessage],
+        filter: Filter::all(),
+        limit: 1,
+        cursor,
+        as_of: T0,
+    };
+    let keys = async |cursor| -> Result<Vec<Value>> {
+        let request = page(cursor);
+        let plan = search(f.scope, f.window, &clamp(), Caller::Session, &request)?;
+        let plan = plan.context("the builder returned no plan: the window has expired")?;
+        Ok(rows(ctx, plan.hits)
+            .await?
+            .iter()
+            .map(|row| row.values()[2].clone())
+            .collect())
+    };
+    let after = |row: usize| Some((T0.floor_minute(), trace(5).trace_hash(), span_id(row)));
+    let id = |row: usize| id8(SALT, row);
+    same(
+        "the first page of status message hits",
+        &keys(None).await?,
+        &vec![id(3), id(1)],
+    )?;
+    same(
+        "the status message hits after the cursor",
+        &keys(after(3)).await?,
+        &vec![id(1), id(0)],
+    )?;
+    same(
+        "the last status message hit",
+        &keys(after(1)).await?,
+        &vec![id(0)],
+    )?;
+    Ok(3)
+}
+
 pub(crate) async fn reads(ctx: &Ctx) -> Result<String> {
     let fixture = load(ctx).await?;
     let endpoints = endpoint_plans(ctx, &fixture)
@@ -1088,6 +1167,10 @@ pub(crate) async fn reads(ctx: &Ctx) -> Result<String> {
     let shapes = shape_plans(ctx, &fixture)
         .await
         .context("statement shapes")?;
+    let status_fixture = status_message_fixture(ctx).await?;
+    let status = status_message_plans(ctx, &status_fixture)
+        .await
+        .context("status message search")?;
     // Once more after the store model merged every partition down to one part: its answers must not move.
     let m2_fixture = crate::m2::load(ctx).await.context("milestone 2 fixture")?;
     let m2 = crate::m2::plans(ctx, &m2_fixture)
@@ -1122,6 +1205,9 @@ pub(crate) async fn reads(ctx: &Ctx) -> Result<String> {
     shape_plans(ctx, &fixture)
         .await
         .context("statement shapes over merged model parts")?;
+    status_message_plans(ctx, &status_fixture)
+        .await
+        .context("status message search over merged model parts")?;
     Ok(format!(
         "{endpoints} reads of the endpoint builders (trace bounds, trace spans, the span list the slowest first, \
          trace list, the earliest root heads of a page's traces, span children, data bounds), {nodes} reads over \
@@ -1132,7 +1218,8 @@ pub(crate) async fn reads(ctx: &Ctx) -> Result<String> {
          payload range, the metrics ranking, series and other series) with zero-filled series, set merges, \
          nullable outputs and the row and byte guardrails and {facts} reads of the fact rows and fact page of \
          every fact table, the filter values and the traces metrics series and {exports} reads of the export \
-         page, its tied rows, its lookups and the facts of its traces returned the expected rows, each \
-         block valid under the plan's output schema"
+         page, its tied rows, its lookups and the facts of its traces and {status} reads of a search of status \
+         messages across a page boundary returned the expected rows, each block valid under the plan's output \
+         schema"
     ))
 }

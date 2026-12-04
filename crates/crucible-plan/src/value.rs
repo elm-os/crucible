@@ -348,7 +348,7 @@ pub(crate) fn output(node: &Node) -> OutputSchema {
         Node::Aggregate(n) => aggregate(n, false),
         Node::SemiJoin(n) => columns(n.left().columns()),
         Node::TextSearch(n) => {
-            let mut out = columns(&crucible_schema::table(n.table()).key_columns());
+            let mut out = columns(n.key());
             for field in n.snippet_fields() {
                 out.push(unsigned(format!("{}_match", field.name())));
                 out.push(OutputColumn {

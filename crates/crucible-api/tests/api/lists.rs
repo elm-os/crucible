@@ -9,7 +9,7 @@ use crucible_recent::SpanEntry;
 use crucible_records::{Level, ObservationType, Timestamp};
 use serde_json::Value;
 
-use crate::world::{NOW, World, span, text, trace};
+use crate::world::{NOW, World, four_services, span, text, trace};
 use crate::{api, api_without_store, get, path, run, window};
 
 const SECOND: i64 = 1_000_000;
@@ -204,6 +204,155 @@ fn the_span_list_and_the_trace_filters_answer_with_their_wire_shapes() {
         assert_eq!(spans.body["data"][0]["service_name"], Value::Null);
         assert_eq!(spans.body["data"][0]["service_version"], Value::Null);
         assert_whole(&spans.body);
+    });
+}
+
+/// `service_name` on the trace list tests the head span's service: it keeps trace 1 and drops the trace headed by
+/// a billing span, the trace whose only span of the service is a child, and the trace whose head row was written
+/// before heads carried a service. On the span list it tests each span's own. Each trace row carries its head
+/// span's service, empty while only the recent index holds the head.
+#[test]
+fn the_service_filter_tests_the_head_span_of_a_trace_and_each_span() {
+    run(|env| async move {
+        let mut world = four_services();
+        let api = api(&env, &world);
+        let orders = "&service_name=go-orders-service";
+
+        let traces = get(&api, &uri("/traces", orders)).await;
+        assert_eq!(traces.status, StatusCode::OK, "{:#}", traces.body);
+        assert_eq!(
+            field(&traces.body["data"], "trace_id"),
+            [trace(1).to_string()]
+        );
+        assert_eq!(traces.body["data"][0]["service_name"], "go-orders-service");
+        assert_whole(&traces.body);
+        let spans = get(&api, &uri("/spans", orders)).await;
+        assert_eq!(spans.status, StatusCode::OK, "{:#}", spans.body);
+        assert_eq!(
+            field(&spans.body["data"], "span_id"),
+            ["0000000000000028", "000000000000001f", "000000000000000a"]
+        );
+
+        let all = get(&api, &uri("/traces", "")).await;
+        assert_eq!(
+            field(&all.body["data"], "service_name"),
+            ["", "billing", "billing", "go-orders-service"]
+        );
+        let recent = span(5, 50, 0, NOW.saturating_add_micros(-1_000));
+        world.set_stored_columns(&recent, vec![("service_name", text("go-orders-service"))]);
+        world.ack(vec![recent]);
+        let newest = get(&api, &uri("/traces", "&limit=1")).await;
+        assert_eq!(
+            field(&newest.body["data"], "trace_id"),
+            [trace(5).to_string()]
+        );
+        assert_eq!(newest.body["data"][0]["service_name"], "");
+    });
+}
+
+/// `has_errors=true` keeps the spans whose status or level is `error`, and on the trace list the traces with such a
+/// span: trace 1, whose failed span is a child. `false` keeps the others, and any other value is refused at
+/// `has_errors`.
+#[test]
+fn has_errors_keeps_failed_spans_and_the_traces_that_hold_one() {
+    run(|env| async move {
+        let world = world();
+        let api = api(&env, &world);
+        let failing = get(&api, &uri("/traces", "&has_errors=true")).await;
+        assert_eq!(failing.status, StatusCode::OK, "{:#}", failing.body);
+        assert_eq!(
+            field(&failing.body["data"], "trace_id"),
+            [trace(1).to_string()]
+        );
+        let clean = get(&api, &uri("/traces", "&has_errors=false")).await;
+        assert_eq!(
+            field(&clean.body["data"], "trace_id"),
+            [trace(3).to_string(), trace(2).to_string()]
+        );
+        let spans = get(&api, &uri("/spans", "&has_errors=true")).await;
+        assert_eq!(field(&spans.body["data"], "span_id"), ["000000000000000b"]);
+        for route in ["/traces", "/spans"] {
+            let reply = get(&api, &uri(route, "&has_errors=yes")).await;
+            reply.assert_problem(422, "validation_failed");
+            assert_eq!(reply.field_errors(), [("/has_errors", "invalid_value")]);
+        }
+    });
+}
+
+/// Five spans of trace 7, a second apart, that lasted 0.5, 3, 1.5, 1 and 2.5 ms.
+fn durations() -> World {
+    let mut world = World::new(100);
+    let lasted = [500u64, 3_000, 1_500, 1_000, 2_500];
+    let spans: Vec<SpanEntry> = lasted
+        .iter()
+        .enumerate()
+        .map(|(i, micros)| {
+            let start = ago(50 - i as i64);
+            let parent = if i == 0 { 0 } else { 70 };
+            let mut entry = span(7, 70 + i as u64, parent, start);
+            entry.summary.end_time = start.saturating_add_micros(*micros as i64);
+            entry
+        })
+        .collect();
+    for (entry, micros) in spans.iter().zip(lasted) {
+        let stored = crucible_plan::Value::UInt(micros);
+        world.set_stored_columns(entry, vec![("duration_us", stored)]);
+    }
+    world.ack(spans);
+    world.settle();
+    world
+}
+
+/// `order=duration_desc` lists the slowest spans first and `min_duration_us` keeps the spans that lasted at least
+/// that long, as the MCP server's list_spans does. The next cursor pages on; a cursor continues only a list of
+/// its own order and least duration; an order other than the two is refused at `order`.
+#[test]
+fn the_span_list_ranks_spans_by_duration() {
+    run(|env| async move {
+        let world = durations();
+        let api = api(&env, &world);
+        let slowest = "&order=duration_desc&min_duration_us=1000&limit=3";
+
+        let first = get(&api, &uri("/spans", slowest)).await;
+        assert_eq!(first.status, StatusCode::OK, "{:#}", first.body);
+        assert_eq!(
+            field(&first.body["data"], "span_id"),
+            ["0000000000000047", "000000000000004a", "0000000000000048"]
+        );
+        let durations: Vec<u64> = first.body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|span| span["duration_us"].as_u64().unwrap())
+            .collect();
+        assert_eq!(durations, [3_000, 2_500, 1_500]);
+        assert_eq!(first.body["has_more"], true);
+        let next = first.body["next_cursor"].as_str().unwrap().to_owned();
+        let second = get(&api, &uri("/spans", &format!("{slowest}&cursor={next}"))).await;
+        assert_eq!(second.status, StatusCode::OK, "{:#}", second.body);
+        assert_eq!(field(&second.body["data"], "span_id"), ["0000000000000049"]);
+        assert_eq!(second.body["next_cursor"], Value::Null);
+
+        for other in [
+            "&limit=3",
+            "&order=start_desc&min_duration_us=1000&limit=3",
+            "&order=duration_desc&min_duration_us=2000&limit=3",
+            "&order=duration_desc&limit=3",
+        ] {
+            get(&api, &uri("/spans", &format!("{other}&cursor={next}")))
+                .await
+                .assert_problem(400, "cursor_invalid");
+        }
+        let fastest = get(&api, &uri("/spans", "&order=fastest")).await;
+        fastest.assert_problem(422, "validation_failed");
+        assert_eq!(
+            fastest.body["errors"],
+            serde_json::json!([{
+                "pointer": "/order",
+                "code": "invalid_value",
+                "message": "`order` is `start_desc` (the default) or `duration_desc`",
+            }])
+        );
     });
 }
 

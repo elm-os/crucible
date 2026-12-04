@@ -6,7 +6,7 @@ import type { StatusCode } from "./StatusCode";
 import type { TraceFacts } from "./TraceFacts";
 
 /**
- * One trace of the list: its head (the root span, or the earliest span while the root has not arrived) and
+ * One trace of the list: its head (the earliest root span, or the earliest span while no root has arrived) and
  * the trace's merged aggregates.
  */
 export type TraceListItem = { 
@@ -82,6 +82,11 @@ environment: string,
  * The head span's release; empty until the store serves the head.
  */
 release: string, 
+/**
+ * The head span's service (`service.name`); empty until the store serves the head, and for traces received
+ * before 0.1.5.
+ */
+service_name: string, 
 /**
  * The effective trace tags: the head's tags, which are empty until the store serves the head, plus the
  * tags added by edits, minus the removed ones.

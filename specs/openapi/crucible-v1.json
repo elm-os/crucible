@@ -7888,7 +7888,7 @@
           "search"
         ],
         "summary": "Search span payloads",
-        "description": "The spans that started in the window whose input, output or metadata hold the query, newest first, each\nwith the matching part of its fields. `filters` keeps the spans that match, with the conditions of the span\nlist, `name` among them. Search reads the store only: a span acknowledged moments ago may be missing, and\nthe page then says `consistency: lagging`.",
+        "description": "The spans that started in the window whose input, output, status message or metadata hold the query, newest\nfirst, each with the matching part of its fields. `filters` keeps the spans that match, with the conditions of the span\nlist, `name` among them. Search reads the store only: a span acknowledged moments ago may be missing, and\nthe page then says `consistency: lagging`.",
         "operationId": "search",
         "parameters": [
           {
@@ -8262,7 +8262,7 @@
           "traces"
         ],
         "summary": "List spans",
-        "description": "The spans that started in the window, newest first, under the filter parameters, each of which tests the\nspan's own value. A cursor works only with the window and filters it was issued for.",
+        "description": "The spans that started in the window, newest first or, with `order=duration_desc`, the slowest first, under\nthe filter parameters, each of which tests the span's own value. A cursor works only with the window, filters,\norder and least duration it was issued for.",
         "operationId": "list_spans",
         "parameters": [
           {
@@ -8309,10 +8309,28 @@
           {
             "name": "cursor",
             "in": "query",
-            "description": "The `next_cursor` of the previous page, with the same window and filters.",
+            "description": "The `next_cursor` of the previous page, with the same window, filters, `order` and `min_duration_us`.",
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "`start_desc` (newest first, the default) or `duration_desc` (the slowest first).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "min_duration_us",
+            "in": "query",
+            "description": "Keeps spans that lasted at least this many microseconds.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SafeU64"
             }
           },
           {
@@ -8414,6 +8432,20 @@
             "explode": true
           },
           {
+            "name": "service_name",
+            "in": "query",
+            "description": "Keep spans whose service is one of these.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
             "name": "tags",
             "in": "query",
             "description": "Keep spans that carry at least one of these tags.",
@@ -8448,6 +8480,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "has_errors",
+            "in": "query",
+            "description": "`true` keeps spans whose status or level is `error`, `false` the others.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -10213,6 +10254,20 @@
             "explode": true
           },
           {
+            "name": "service_name",
+            "in": "query",
+            "description": "Keep traces whose head span's service (`service.name`) is one of these. Traces received before 0.1.5 have\nno service here.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
             "name": "tags",
             "in": "query",
             "description": "Keep traces whose effective tags hold at least one of these: the head span's tags, plus the tags added and\nminus the tags removed with `POST tags`. At most 20.",
@@ -10247,6 +10302,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "has_errors",
+            "in": "query",
+            "description": "`true` keeps traces with at least one span in the window whose status or level is `error`, `false` the\ntraces without one. A window with more than 10,000 such traces is refused as `query_too_broad`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -13635,6 +13699,13 @@
             },
             "description": "Environments, such as `production`."
           },
+          "has_errors": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Spans whose status or level is `error`; on the trace list, traces with at least one such span in the\nwindow."
+          },
           "level": {
             "type": [
               "array",
@@ -13681,6 +13752,16 @@
               "type": "string"
             },
             "description": "Releases."
+          },
+          "service_name": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Services, from each span's resource `service.name`."
           },
           "session_id": {
             "type": [
@@ -16996,6 +17077,7 @@
         "enum": [
           "input",
           "output",
+          "status_message",
           "metadata"
         ]
       },
@@ -17182,7 +17264,7 @@
           },
           "query": {
             "type": "string",
-            "description": "What to find, at most 1,024 bytes. For `input` and `output` it is split into tokens as those fields\nare; for `metadata` its whitespace-separated terms are `key=value` entries. At most 64 tokens."
+            "description": "What to find, at most 1,024 bytes. For `input`, `output` and `status_message` it is split into tokens as\nthose fields are; for `metadata` its whitespace-separated terms are `key=value` entries. At most 64\ntokens."
           },
           "to": {
             "type": "string",
@@ -18024,7 +18106,7 @@
       },
       "SpanListPage": {
         "type": "object",
-        "description": "One page of the span list, newest first.",
+        "description": "One page of the span list, in the order asked for.",
         "required": [
           "data",
           "next_cursor",
@@ -18773,7 +18855,7 @@
               "boolean",
               "null"
             ],
-            "description": "The `public` flag; null when it was never set."
+            "description": "The `public` flag: the latest flag fact, else the value the head span was sent with (`crucible.trace.public`,\nor the attribute an integration maps to it); null when neither set it. In trace lists only a flag fact sets\nit."
           },
           "scores": {
             "type": "array",
@@ -18793,7 +18875,7 @@
       },
       "TraceListItem": {
         "type": "object",
-        "description": "One trace of the list: its head (the root span, or the earliest span while the root has not arrived) and\nthe trace's merged aggregates.",
+        "description": "One trace of the list: its head (the earliest root span, or the earliest span while no root has arrived) and\nthe trace's merged aggregates.",
         "required": [
           "trace_id",
           "name",
@@ -18813,6 +18895,7 @@
           "session_id",
           "environment",
           "release",
+          "service_name",
           "tags",
           "facts",
           "saturated"
@@ -18861,6 +18944,10 @@
           "saturated": {
             "type": "boolean",
             "description": "Whether a count above saturated at 2^53 - 1."
+          },
+          "service_name": {
+            "type": "string",
+            "description": "The head span's service (`service.name`); empty until the store serves the head, and for traces received\nbefore 0.1.5."
           },
           "session_id": {
             "type": "string",

@@ -1087,7 +1087,6 @@ fn string_list(b: &mut Binder, values: &[String]) -> Result<String, RenderError>
 }
 
 fn text_search(b: &mut Binder, scope: &Scope, n: &TextSearch) -> Result<String, RenderError> {
-    let def = table(n.table());
     let (from, _) = scope.from(b, n.table())?;
     // The phrase function is not available on the floor version: a phrase is all its tokens, and the query
     // layer verifies the order (contract 8.7).
@@ -1101,7 +1100,7 @@ fn text_search(b: &mut Binder, scope: &Scope, n: &TextSearch) -> Result<String, 
         .iter()
         .map(|f| format!("{function}({}, [{tokens}])", f.name()))
         .collect();
-    let mut select = names(&def.key_columns());
+    let mut select = names(n.key());
     let snippet_fields = n.snippet_fields();
     if let (Some(snippet), false) = (n.snippet(), snippet_fields.is_empty()) {
         // The first occurrence of a needle as a substring, without regard to ASCII case, and the bytes around

@@ -37,6 +37,10 @@ user_id?: Array<string>,
  */
 session_id?: Array<string>, 
 /**
+ * Services, from each span's resource `service.name`.
+ */
+service_name?: Array<string>, 
+/**
  * Tags; a row with any of them matches.
  */
 tags?: Array<string>, 
@@ -47,4 +51,9 @@ metadata?: Array<string>,
 /**
  * Text the name contains, without regard to ASCII case.
  */
-name?: string, };
+name?: string, 
+/**
+ * Spans whose status or level is `error`; on the trace list, traces with at least one such span in the
+ * window.
+ */
+has_errors?: boolean, };
