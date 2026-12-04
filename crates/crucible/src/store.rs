@@ -305,14 +305,28 @@ impl ApplyStep for ClickHouseStore {
         })
     }
 
-    /// None of the service users exists on this server, or on any replica in the cluster that answers.
+    /// None of the service users exists on this server, or on any replica in the cluster that answers. A replica that
+    /// does not answer may hold them, as the ones that hold Crucible's objects do while they are down beside a
+    /// replica rebuilt empty: the reason then says to start it, not that the ledger records another ClickHouse.
     fn without_service_users(&self) -> Misfit<'_> {
         Box::pin(async move {
             let held = self
                 .service_users()
                 .await
                 .context("reading which of Crucible's service users ClickHouse holds")?;
-            Ok((held == 0).then(|| missing_service_users(self.cluster())))
+            if held > 0 {
+                return Ok(None);
+            }
+            if let Some(cluster) = self.cluster() {
+                let silent = self
+                    .replicas_not_answering()
+                    .await
+                    .context("reading which replicas in the cluster answer")?;
+                if !silent.is_empty() {
+                    return Ok(Some(service_users_unseen(cluster, &silent)));
+                }
+            }
+            Ok(Some(missing_service_users(self.cluster())))
         })
     }
 
@@ -440,6 +454,18 @@ fn missing_service_users(cluster: Option<&Ident>) -> String {
          to keep this database's projects, users and API keys without the old telemetry: stop the servers that use \
          the other ClickHouse, run DELETE FROM schema_migrations WHERE kind LIKE 'clickhouse%' in this database, and \
          migrate again",
+        crucible_schema::ACCESS_SERVICE
+    )
+}
+
+/// The refusal of a migrations ledger that records access step A1 while no replica in `cluster` that answered holds
+/// the service users A1 creates, and `silent` did not answer (contract 1.7): they may hold them.
+fn service_users_unseen(cluster: &Ident, silent: &[String]) -> String {
+    let silent = and_list(silent);
+    format!(
+        "the migrations ledger in Postgres records ClickHouse migration step {}, which creates Crucible's ClickHouse \
+         service users, but no replica in cluster {cluster} that answered holds any of them, and {silent} did not \
+         answer and may hold them. Start {silent}, then migrate again",
         crucible_schema::ACCESS_SERVICE
     )
 }
@@ -741,8 +767,8 @@ pub(crate) async fn bring_up(
 ) -> anyhow::Result<StoreFacts> {
     if migrate {
         // A changed step that waits for the right master key was logged when it was passed over; detection below
-        // says why the key is refused. A repair that waits keeps this server out only when the replica it talks to
-        // is one that lacks Crucible's objects.
+        // says why the key is refused. A repair that waits stops this start only when the replica it talks to is one
+        // that lacks Crucible's objects; otherwise the checks below decide.
         if let Some(Unfinished::Unrepaired(unrepaired)) =
             apply_migrations(env, config, store, control).await?
         {
@@ -750,7 +776,7 @@ pub(crate) async fn bring_up(
             tracing::warn!(
                 reason = unrepaired.reason,
                 "replicas in the cluster lack Crucible's tables, users or row policies, and creating them waits; \
-                 this server takes ingest through the replica clickhouse.url names"
+                 the start goes on without them"
             );
         }
     } else {
@@ -1403,6 +1429,25 @@ mod tests {
         assert_eq!(names(&["a"]), "a");
         assert_eq!(names(&["a", "b"]), "a and b");
         assert_eq!(names(&["a", "b", "c"]), "a, b and c");
+    }
+
+    /// While a replica does not answer, a ledger that records access step A1 over replicas without the service users
+    /// is not taken for another ClickHouse's: the replica that does not answer may hold them, as the ones that hold
+    /// Crucible's objects do while they are down beside a replica rebuilt empty. The reason says to start it.
+    #[test]
+    fn service_users_a_silent_replica_may_hold_are_not_called_another_clickhouses() {
+        let cluster = Ident::new("crucible").unwrap();
+        let said = service_users_unseen(&cluster, &["clickhouse-1:9000".to_owned()]);
+        assert_eq!(
+            said,
+            "the migrations ledger in Postgres records ClickHouse migration step 0002_access_service, which creates \
+             Crucible's ClickHouse service users, but no replica in cluster crucible that answered holds any of them, \
+             and clickhouse-1:9000 did not answer and may hold them. Start clickhouse-1:9000, then migrate again"
+        );
+        assert!(
+            !said.contains("DELETE FROM") && !said.contains("master key"),
+            "{said}"
+        );
     }
 
     /// A ledger that records access step A1 over a ClickHouse without any of the service users says that the ledger

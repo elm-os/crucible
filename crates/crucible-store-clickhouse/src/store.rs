@@ -1485,6 +1485,16 @@ impl ClickHouseStore {
         self.holdings(cluster, &replicas).await
     }
 
+    /// The replicas in the configured cluster that do not answer a statement sent to every replica, as
+    /// `host:port`; empty without a cluster.
+    pub async fn replicas_not_answering(&self) -> Result<Vec<String>, StoreError> {
+        let Some(cluster) = &self.inner.config.cluster else {
+            return Ok(Vec::new());
+        };
+        let replicas = self.cluster_replicas(cluster).await?;
+        self.silent_replicas(cluster, &replicas).await
+    }
+
     /// The registrations in Keeper of the replicas named `names`, as the replicas in `cluster` that hold Crucible's
     /// tables read them in `system.replicas`, through every replica that answers. Keeper holds a table's
     /// registrations once, so every replica that holds the table reads the same; one that reads a replica as active
