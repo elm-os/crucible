@@ -9,6 +9,8 @@ OTLP/HTTP. It has one module that is always built and two optional features:
 | `crucible_sdk::mcp` (feature `mcp`) | `CrucibleService`, a wrapper for MCP servers built on rmcp 3.11 that records one span per operation in both protocol eras, over stdio and streamable HTTP |
 | `crucible_sdk::mcp_client` (feature `mcp-client`) | `TracedClient`, which records the calls of an rmcp client and carries their trace context to the server |
 
+MCP server only? Go to [Instrument an MCP server](#instrument-an-mcp-server), then open **MCP**, **Servers**.
+
 ## Install
 
 Depend on it by git, pinned to the tag of a Crucible release:
@@ -284,10 +286,11 @@ unobserved.
 
 ### Identity
 
-`Options::identify` is called for every request and notification with the context's extensions (on streamable HTTP
-they hold the request's `http::request::Parts`) and returns what the server knows about the caller: user id, token
-issuer and subject, tenant and handle id. Crucible hashes the subject with a per-project salt and keeps
-only the hash and the issuer (contracts 9.3). `Options::no_identity` suppresses every identity key.
+`Options::identify` is called for every request and notification with the context's extensions (on streamable HTTP they
+hold the request's `http::request::Parts`) and returns what the server knows about the caller: user id, token issuer and
+subject, tenant and handle id. Crucible hashes the subject with a per-project salt and keeps only the hash and the
+issuer (contracts 9.3). `Options::no_identity` suppresses the identity keys; a handle id from `handle_params` is still
+sent.
 
 A handle id groups the operations of one logical session. It comes from `identify`, or from
 `Options::handle_params`, which names a tool argument whose string value is used, scrubbed and cut at 256 bytes.
@@ -329,6 +332,9 @@ returning `None` sends nothing. A result is captured as its content and structur
 state or input requests of a multi-round exchange.
 
 Authorization headers, cookies, `requestState`, raw session ids, client IP addresses and baggage are never sent.
+
+What `set_input` and `set_output` record on an `observe` span is not scrubbed: it is stored as sent, so keep
+secrets out of it.
 
 ## Instrument an MCP client
 
