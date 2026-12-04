@@ -1,3 +1,12 @@
+cloud	span_core_as_created	same
+cloud	trace_heads_as_created	same
+cloud	earlier_status_message_found	1
+week	span_core_as_created	same
+week	trace_heads_as_created	same
+week	earlier_status_message_found	1
+day	span_core_as_created	same
+day	trace_heads_as_created	same
+day	earlier_status_message_found	1
 permissive	service_policies_present	19
 permissive	ingest_probe_plain	1
 permissive	ingest_probe_marker	1

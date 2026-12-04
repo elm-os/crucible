@@ -6,20 +6,37 @@
 //! does. A later schema step that adds a base table must include [`crate::service_policy`] for it.
 //!
 //! The base schema always creates the tables as [`TABLES`] describes them now. A later schema step brings a
-//! database that an older base schema created to the same shape, and changes nothing on a new one.
+//! database that an older base schema created to the same shape, and changes nothing on a new one. The later
+//! schema steps, in ledger order:
+//!
+//! - [`schema_span_usage_aggregate`] (0004) adds `span_core.usage_aggregate`;
+//! - [`schema_mcp_tool_rollup_hourly`] (0005) adds `mcp_tool_rollup_hourly` and copies the minute rollup into it;
+//! - [`schema_trace_heads_service_name`] (0006) adds `trace_heads.service_name` and its set index;
+//! - [`schema_span_status_message_index`] (0007) adds the text index of `span_core.status_message`.
+//!
+//! A start applies again, in ledger order, every recorded step whose content changed, so a changed A2 applies
+//! before the later schema steps. A column that a later schema step adds to a table with a curated view therefore
+//! stays out of the SQL workspace ([`crate::ColumnDef::sql_readable`]): A2 grants and views every readable column,
+//! so it would change and name the column before the step adds it.
 
 use crucible_records::{TableId, Uuid};
 
 use crate::access::{AccessParams, ingest_grant, mask_grant, service_policy, service_statements};
 use crate::ddl::{
-    CLUSTERED_DDL_SETTINGS, DATABASE, Granularity, Ident, SQL_DATABASE, Variant, create_database,
-    create_table,
+    CLUSTERED_DDL_SETTINGS, DATABASE, Granularity, Ident, SQL_DATABASE, Variant, column_definition,
+    create_database, create_table, index_definition,
 };
 use crate::table::{PROJECT_ID, TableDef};
 use crate::tables::{TABLES, table};
 
 /// The column that [`schema_span_usage_aggregate`] adds.
 const USAGE_AGGREGATE: &str = "usage_aggregate";
+
+/// The column that [`schema_trace_heads_service_name`] adds, with its index.
+const SERVICE_NAME: &str = "service_name";
+
+/// The column whose index [`schema_span_status_message_index`] adds.
+const STATUS_MESSAGE: &str = "status_message";
 
 /// Schema step or access step.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -44,13 +61,21 @@ pub const SCHEMA_SPAN_USAGE_AGGREGATE: &str = "0004_span_usage_aggregate";
 /// into it.
 pub const SCHEMA_MCP_TOOL_ROLLUP_HOURLY: &str = "0005_mcp_tool_rollup_hourly";
 
+/// The stable ledger id of the schema step that adds `trace_heads.service_name` and its index.
+pub const SCHEMA_TRACE_HEADS_SERVICE_NAME: &str = "0006_trace_heads_service_name";
+
+/// The stable ledger id of the schema step that adds the text index of `span_core.status_message`.
+pub const SCHEMA_SPAN_STATUS_MESSAGE_INDEX: &str = "0007_span_status_message_index";
+
 /// Every step id in ledger order.
-pub const LEDGER_ORDER: [(&str, StepKind); 5] = [
+pub const LEDGER_ORDER: [(&str, StepKind); 7] = [
     (SCHEMA_BASE, StepKind::Schema),
     (ACCESS_SERVICE, StepKind::Access),
     (ACCESS_WORKSPACE, StepKind::Access),
     (SCHEMA_SPAN_USAGE_AGGREGATE, StepKind::Schema),
     (SCHEMA_MCP_TOOL_ROLLUP_HOURLY, StepKind::Schema),
+    (SCHEMA_TRACE_HEADS_SERVICE_NAME, StepKind::Schema),
+    (SCHEMA_SPAN_STATUS_MESSAGE_INDEX, StepKind::Schema),
 ];
 
 /// The `marker_epoch` of the row of `mcp_tool_rollup_hourly` that records a finished copy of the minute rollup
@@ -117,32 +142,53 @@ pub fn schema_base(variant: &Variant, granularity: Granularity) -> MigrationStep
     }
 }
 
+/// `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` of the column `name` of `def`, with the type and codec the
+/// definition gives it and after the column before it there, so a table the statement migrated has the shape of
+/// a table the base schema creates.
+fn add_column(def: &TableDef, variant: &Variant, name: &str) -> Option<String> {
+    def.columns
+        .windows(2)
+        .find(|pair| pair[1].name == name)
+        .map(|pair| {
+            format!(
+                "ALTER TABLE {DATABASE}.{}{} ADD COLUMN IF NOT EXISTS {} AFTER `{}`",
+                def.name(),
+                variant.on_cluster(),
+                column_definition(&pair[1]),
+                pair[0].name
+            )
+        })
+}
+
+/// `ALTER TABLE ... ADD INDEX IF NOT EXISTS` of the index on `column` of `def`, as the definition gives it and
+/// after the index before it there, so a table the statement migrated has the shape of a table the base schema
+/// creates. ClickHouse builds the index for the parts written from then on and for the parts that merges write; a
+/// read of a part without it tests every row of the part.
+fn add_index(def: &TableDef, variant: &Variant, column: &str) -> Option<String> {
+    def.indexes
+        .windows(2)
+        .find(|pair| pair[1].column == column)
+        .map(|pair| {
+            format!(
+                "ALTER TABLE {DATABASE}.{}{} ADD INDEX IF NOT EXISTS {} AFTER idx_{}",
+                def.name(),
+                variant.on_cluster(),
+                index_definition(&pair[1]),
+                pair[0].column
+            )
+        })
+}
+
 /// Adds the column `usage_aggregate` to `span_core`, after `row_digest` (contracts 3.1 and 6.6): set on a span
 /// with a descendant that carries usage or cost, which token and cost sums leave out. A migrated table and a new
 /// one have the same shape. Rows written before the step read 0.
 pub fn schema_span_usage_aggregate(variant: &Variant) -> MigrationStep {
-    let def = table(TableId::SpanCore);
-    let statements = def
-        .columns
-        .windows(2)
-        .find(|pair| pair[1].name == USAGE_AGGREGATE)
-        .map(|pair| {
-            format!(
-                "ALTER TABLE {DATABASE}.{}{} ADD COLUMN IF NOT EXISTS `{}` {} CODEC({}) AFTER `{}`",
-                def.name(),
-                variant.on_cluster(),
-                pair[1].name,
-                pair[1].ty,
-                pair[1].codec,
-                pair[0].name
-            )
-        })
-        .into_iter()
-        .collect();
     MigrationStep {
         id: SCHEMA_SPAN_USAGE_AGGREGATE,
         kind: StepKind::Schema,
-        statements,
+        statements: add_column(table(TableId::SpanCore), variant, USAGE_AGGREGATE)
+            .into_iter()
+            .collect(),
         settings: variant.ddl_settings(),
     }
 }
@@ -297,6 +343,42 @@ pub fn schema_mcp_tool_rollup_hourly(variant: &Variant, admin_user: &Ident) -> M
     }
 }
 
+/// Adds the column `service_name` to `trace_heads`, after `version`, and its set index, after the environment's
+/// (contracts 3.9 and 6.6): the head span's `service.name`, which the trace list's service filter tests. A
+/// migrated table and a new one have the same shape. Rows written before the step read `""`, so the filter
+/// matches none of them. The column is not SQL-readable ([`crate::ColumnDef::sql_readable`]). The step holds
+/// object statements only.
+pub fn schema_trace_heads_service_name(variant: &Variant) -> MigrationStep {
+    let def = table(TableId::TraceHeads);
+    MigrationStep {
+        id: SCHEMA_TRACE_HEADS_SERVICE_NAME,
+        kind: StepKind::Schema,
+        statements: [
+            add_column(def, variant, SERVICE_NAME),
+            add_index(def, variant, SERVICE_NAME),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        settings: variant.ddl_settings(),
+    }
+}
+
+/// Adds the text index of `span_core.status_message`, after the name's (contract 6.6): the message's words,
+/// lowercased, for full-text search over status messages. A migrated table and a new one have the same shape.
+/// The step holds that object statement only and materializes nothing: the parts written before it get the
+/// index when merges rewrite them, and a read tests the rows of a part without it.
+pub fn schema_span_status_message_index(variant: &Variant) -> MigrationStep {
+    MigrationStep {
+        id: SCHEMA_SPAN_STATUS_MESSAGE_INDEX,
+        kind: StepKind::Schema,
+        statements: add_index(table(TableId::SpanCore), variant, STATUS_MESSAGE)
+            .into_iter()
+            .collect(),
+        settings: variant.ddl_settings(),
+    }
+}
+
 /// Access step A1: the four generated service identities with their profiles and quota, their grants, and the
 /// service policy of every base table.
 pub fn access_service(variant: &Variant, params: &AccessParams) -> MigrationStep {
@@ -411,6 +493,8 @@ mod tests {
                 ACCESS_WORKSPACE,
                 SCHEMA_SPAN_USAGE_AGGREGATE,
                 SCHEMA_MCP_TOOL_ROLLUP_HOURLY,
+                SCHEMA_TRACE_HEADS_SERVICE_NAME,
+                SCHEMA_SPAN_STATUS_MESSAGE_INDEX,
             ]
         );
         let mut sorted = ids.clone();
@@ -438,12 +522,16 @@ mod tests {
             let hourly = schema_mcp_tool_rollup_hourly(&variant, &params().admin_user);
             // The statements after the first four of the hourly step are the guarded copy (see its own test).
             let (hourly_ddl, _) = hourly.statements.split_at(4);
+            let service = schema_trace_heads_service_name(&variant);
+            let status = schema_span_status_message_index(&variant);
             for statement in schema
                 .statements
                 .iter()
                 .chain(&access.statements)
                 .chain(&column.statements)
                 .chain(hourly_ddl)
+                .chain(&service.statements)
+                .chain(&status.statements)
             {
                 assert!(
                     statement.starts_with("GRANT") || statement.contains(" IF NOT EXISTS "),
@@ -486,6 +574,106 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("`usage_aggregate`"))
         );
+    }
+
+    /// ` ON CLUSTER <cluster>` on the clustered variant, empty otherwise.
+    fn on_cluster(variant: &Variant) -> String {
+        match variant {
+            Variant::Clustered { cluster } => format!(" ON CLUSTER {cluster}"),
+            Variant::SingleNode | Variant::Cloud => String::new(),
+        }
+    }
+
+    /// The base schema's `CREATE TABLE` of a table on a variant.
+    fn base_create(variant: &Variant, id: TableId) -> String {
+        let head = format!(
+            "CREATE TABLE IF NOT EXISTS crucible.{}{}\n",
+            table(id).name(),
+            on_cluster(variant)
+        );
+        schema_base(variant, Granularity::Day)
+            .statements
+            .into_iter()
+            .find(|s| s.starts_with(&head))
+            .unwrap()
+    }
+
+    /// Step 0006 adds `trace_heads.service_name` after `version` and its set index after the environment's, with
+    /// the type, codec and index the table definition gives them, so a table the step migrated has the shape of a
+    /// table the base schema creates. It holds object statements only.
+    #[test]
+    fn the_service_name_step_adds_the_column_and_its_index() {
+        let column = table(TableId::TraceHeads).column("service_name").unwrap();
+        for variant in variants() {
+            let on = on_cluster(&variant);
+            let step = schema_trace_heads_service_name(&variant);
+            assert_eq!(
+                (step.id, step.kind),
+                ("0006_trace_heads_service_name", StepKind::Schema)
+            );
+            assert_eq!(step.settings, variant.ddl_settings());
+            assert_eq!(
+                step.statements,
+                [
+                    format!(
+                        "ALTER TABLE crucible.trace_heads{on} ADD COLUMN IF NOT EXISTS `service_name` \
+                         LowCardinality(String) CODEC({}) AFTER `version`",
+                        column.codec
+                    ),
+                    format!(
+                        "ALTER TABLE crucible.trace_heads{on} ADD INDEX IF NOT EXISTS idx_service_name service_name \
+                         TYPE set(100) GRANULARITY 1 AFTER idx_environment"
+                    ),
+                ]
+            );
+            let create = base_create(&variant, TableId::TraceHeads);
+            assert!(
+                create.contains(
+                    "`version` String CODEC(ZSTD(1)),\n    `service_name` LowCardinality(String) CODEC(ZSTD(1)),"
+                ),
+                "{create}"
+            );
+            assert!(
+                create.contains(
+                    "INDEX idx_environment environment TYPE set(100) GRANULARITY 1,\n    INDEX idx_service_name \
+                     service_name TYPE set(100) GRANULARITY 1,"
+                ),
+                "{create}"
+            );
+        }
+    }
+
+    /// Step 0007 adds the text index on `span_core.status_message` after the name's, with the tokenizer and the
+    /// preprocessor the table definition gives it. It holds that object statement only and builds the index of no
+    /// part written before it.
+    #[test]
+    fn the_status_message_step_adds_its_text_index() {
+        for variant in variants() {
+            let on = on_cluster(&variant);
+            let step = schema_span_status_message_index(&variant);
+            assert_eq!(
+                (step.id, step.kind),
+                ("0007_span_status_message_index", StepKind::Schema)
+            );
+            assert_eq!(step.settings, variant.ddl_settings());
+            assert_eq!(
+                step.statements,
+                [format!(
+                    "ALTER TABLE crucible.span_core{on} ADD INDEX IF NOT EXISTS idx_status_message status_message \
+                     TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(status_message)) GRANULARITY \
+                     100000000 AFTER idx_name"
+                )]
+            );
+            let create = base_create(&variant, TableId::SpanCore);
+            assert!(
+                create.contains(
+                    "INDEX idx_name name TYPE text(tokenizer = ngrams(3), preprocessor = lower(name)) GRANULARITY \
+                     100000000,\n    INDEX idx_status_message status_message TYPE text(tokenizer = \
+                     splitByNonAlpha, preprocessor = lower(status_message)) GRANULARITY 100000000,"
+                ),
+                "{create}"
+            );
+        }
     }
 
     /// The hourly step creates the tier with its grants and service policy, then copies the minute rollup once:

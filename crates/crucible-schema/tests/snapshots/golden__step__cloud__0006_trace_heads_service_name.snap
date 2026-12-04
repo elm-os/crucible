@@ -1,0 +1,7 @@
+---
+source: crates/crucible-schema/tests/golden.rs
+expression: script(&step)
+---
+ALTER TABLE crucible.trace_heads ADD COLUMN IF NOT EXISTS `service_name` LowCardinality(String) CODEC(ZSTD(1)) AFTER `version`;
+
+ALTER TABLE crucible.trace_heads ADD INDEX IF NOT EXISTS idx_service_name service_name TYPE set(100) GRANULARITY 1 AFTER idx_environment;

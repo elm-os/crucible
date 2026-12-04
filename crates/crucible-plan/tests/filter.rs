@@ -9,12 +9,13 @@ use crucible_records::{Level, ObservationType};
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};
 
-const TEXT_FIELDS: [TextField; 5] = [
+const TEXT_FIELDS: [TextField; 6] = [
     TextField::Environment,
     TextField::Release,
     TextField::Version,
     TextField::UserId,
     TextField::SessionId,
+    TextField::ServiceName,
 ];
 const TARGETS: [FilterTarget; 4] = [
     FilterTarget::TraceHeads,
@@ -286,6 +287,7 @@ fn each_target_evaluates_its_own_fields() {
             "level",
             "user_id",
             "session_id",
+            "service_name",
             "tags",
             "name"
         ]
@@ -300,6 +302,7 @@ fn each_target_evaluates_its_own_fields() {
             "observation_type",
             "user_id",
             "session_id",
+            "service_name",
             "tags",
             "name"
         ]
@@ -349,6 +352,68 @@ fn each_target_evaluates_its_own_fields() {
             }
         }
     }
+    // The service is a column of the heads and of the spans; neither the payloads nor the metrics rollup has it.
+    let service = condition(FilterField::Text(TextField::ServiceName));
+    for target in [FilterTarget::TraceHeads, FilterTarget::SpanCore] {
+        assert!(service.pred(target).is_ok(), "{target:?}");
+    }
+    for target in [FilterTarget::SpanPayload, FilterTarget::SpanMetrics] {
+        assert!(
+            matches!(
+                service.pred(target),
+                Err(PlanError::UnsupportedFilter {
+                    field: "service_name",
+                    ..
+                })
+            ),
+            "{target:?}"
+        );
+    }
+}
+
+/// A condition on the service has canonical bytes of its own, under tag 15, so no cursor of a filter without it
+/// passes for one with it. A filter that does not name the service keeps the bytes and the hash it had before the
+/// field existed, so the cursors already issued stay valid.
+#[test]
+fn a_service_condition_has_canonical_bytes_of_its_own() {
+    let values = vec!["go-orders-service".to_owned()];
+    let service = Filter::Text(TextField::ServiceName, values.clone());
+    assert_eq!(
+        hex(&service.canonical_bytes()),
+        concat!(
+            "0f",
+            "0000000000000001",
+            "0000000000000011",
+            "676f2d6f72646572732d73657276696365",
+        )
+    );
+    for field in TEXT_FIELDS {
+        if field != TextField::ServiceName {
+            let other = Filter::Text(field, values.clone());
+            assert_ne!(other.canonical_bytes(), service.canonical_bytes());
+            assert_ne!(other.hash(), service.hash());
+        }
+    }
+    let existing = Filter::And(vec![
+        Filter::Text(TextField::Environment, vec!["prod".to_owned()]),
+        Filter::Text(TextField::UserId, vec!["u".to_owned()]),
+    ]);
+    assert_eq!(
+        hex(&existing.canonical_bytes()),
+        concat!(
+            "01",
+            "0000000000000002",
+            "0a",
+            "0000000000000001",
+            "0000000000000004",
+            "70726f64",
+            "0d",
+            "0000000000000001",
+            "0000000000000001",
+            "75",
+        )
+    );
+    assert_eq!(hex(&existing.hash()), "2f8b826f3ae4ec292d6e77deb8dc1b39");
 }
 
 #[test]
