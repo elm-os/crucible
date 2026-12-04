@@ -474,7 +474,8 @@ jobs:
       # out. Through the rebuilt replica itself it drops them by their Keeper path and creates the objects on that
       # replica alone, after it signed in to the other one to check the master key; through the other replica it
       # drops them by table and runs the ON CLUSTER statements. Without Postgres the steps run after the repair, and
-      # their data statements write nothing.
+      # their data statements write nothing. While the replica that holds the service users is stopped, a migration
+      # through the rebuilt one fails and says to start it.
       - name: A replica rebuilt under its name
         env:
           CRUCIBLE_CLICKHOUSE_URL: http://localhost:18123
@@ -546,6 +547,22 @@ jobs:
           holds_everything 2
           no_admin_inserts "$t0" 1 2
           same_figures "$figures_before" 1 2
+          # While clickhouse-1, which holds the service users, is stopped, the rebuilt replica holds none of them:
+          # the migration through it fails, says to start clickhouse-1 rather than to empty the ledger, and creates
+          # nothing.
+          rebuild
+          stack stop clickhouse-1
+          if out=$(CRUCIBLE_CLICKHOUSE_URL=http://localhost:28123 "$RUNNER_TEMP/bin/crucible" migrate 2>&1); then
+            fail "crucible migrate through the rebuilt replica passed while clickhouse-1 was stopped: $out"
+          fi
+          grep -m1 "^Error" <<<"$out" || true
+          grep -q "clickhouse-1:9000 did not answer and may hold them" <<<"$out" \
+            || fail "the failure does not say to start clickhouse-1: $out"
+          if grep -q "DELETE FROM" <<<"$out"; then
+            fail "the failure says to empty the ledger: $out"
+          fi
+          [ "$(ch 2 "SELECT count() FROM system.tables WHERE database = 'crucible'")" = 0 ] \
+            || fail "clickhouse-2 holds tables after the migration that failed"
           stack down -v
       # A suite's exit status, not tee's, decides each step that writes a report.
       - name: Conformance rows
