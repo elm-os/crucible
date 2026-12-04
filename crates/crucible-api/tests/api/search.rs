@@ -85,8 +85,20 @@ fn request(query: &str) -> Value {
 fn teams() -> World {
     let mut world = World::new(100);
     let spans = [
-        ("prod", "checkout", Level::Default, "go-orders-service", "team=pay"),
-        ("dev", "refund-tool", Level::Error, "go-orders-service", "team=ops"),
+        (
+            "prod",
+            "checkout",
+            Level::Default,
+            "go-orders-service",
+            "team=pay",
+        ),
+        (
+            "dev",
+            "refund-tool",
+            Level::Error,
+            "go-orders-service",
+            "team=ops",
+        ),
         ("prod", "chat", Level::Error, "billing", "team=pay"),
     ];
     let entries: Vec<_> = spans
@@ -144,7 +156,10 @@ fn search_takes_the_filters_of_the_lists() {
         let orders = json!({"service_name": ["go-orders-service"]});
         let orders = search(&api, &filtered(orders)).await;
         assert_eq!(span_ids(&orders), ["000000000000000a", "000000000000000b"]);
-        assert_eq!(orders.body["data"][1]["span"]["service_name"], "go-orders-service");
+        assert_eq!(
+            orders.body["data"][1]["span"]["service_name"],
+            "go-orders-service"
+        );
         // No filter, and an empty one, find every span.
         assert_eq!(span_ids(&search(&api, &request("refund")).await).len(), 3);
         assert_eq!(span_ids(&search(&api, &filtered(json!({}))).await).len(), 3);

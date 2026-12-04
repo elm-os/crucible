@@ -420,5 +420,10 @@ fn the_canonical_form_names_the_status_messages() {
     );
     assert_ne!(input.canonical(), with_status.canonical());
     assert_eq!(with_status.canonical(), reordered.canonical());
-    assert!(!input.canonical().windows(14).any(|w| w == b"status_message"));
+    assert!(
+        !input
+            .canonical()
+            .windows(14)
+            .any(|w| w == b"status_message")
+    );
 }

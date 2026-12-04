@@ -1084,14 +1084,27 @@ async fn shape_plans(ctx: &Ctx, f: &Fixture) -> Result<usize> {
 /// hold the word `disk`, in any case.
 async fn status_message_fixture(ctx: &Ctx) -> Result<Fixture> {
     let (project, epoch) = (ctx.project(), ctx.epoch());
-    let messages = ["Disk quota exceeded", "disk full", "no space left", "DISK-error"];
-    let rows = plain_rows(TableId::SpanCore, project, epoch, 1, T0, messages.len(), SALT)
-        .each("start_time", |row| {
-            Value::Time(at((messages.len() - row) as i64 * 1_000))
-        })
-        .all("trace_id", trace_bytes(5))
-        .all("trace_hash", Value::UInt(u64::from(trace(5).trace_hash())))
-        .each("status_message", |row| text(messages[row]));
+    let messages = [
+        "Disk quota exceeded",
+        "disk full",
+        "no space left",
+        "DISK-error",
+    ];
+    let rows = plain_rows(
+        TableId::SpanCore,
+        project,
+        epoch,
+        1,
+        T0,
+        messages.len(),
+        SALT,
+    )
+    .each("start_time", |row| {
+        Value::Time(at((messages.len() - row) as i64 * 1_000))
+    })
+    .all("trace_id", trace_bytes(5))
+    .all("trace_hash", Value::UInt(u64::from(trace(5).trace_hash())))
+    .each("status_message", |row| text(messages[row]));
     let rows = crate::differential::stamped(rows, epoch, 1);
     crate::differential::insert(ctx, rows, ctx.token(epoch, 1, TableId::SpanCore, T0)?)
         .await

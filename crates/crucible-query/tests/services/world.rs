@@ -709,7 +709,10 @@ pub fn disks() -> World {
     let full = of(span(1, 12, 11, at(-20)), "dev", "bob");
     let input = of(span(1, 13, 11, at(-90)), "dev", "bob");
     let drive = of(span(1, 14, 11, at(-150)), "prod", "ada");
-    world.set_stored_columns(&quota, vec![("status_message", text("Disk quota exceeded"))]);
+    world.set_stored_columns(
+        &quota,
+        vec![("status_message", text("Disk quota exceeded"))],
+    );
     world.set_stored_columns(&full, vec![("status_message", text("disk full"))]);
     let lsn = world.ack(vec![quota, full, input.clone(), drive.clone()]);
     for (entry, words) in [(&input, "disk"), (&drive, "a disk drive")] {

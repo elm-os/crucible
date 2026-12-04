@@ -2,8 +2,8 @@
 //! (contract 8.7), newest first, each hit with highlighted fragments around its first match, under the filter of
 //! `list_spans` (contract 12.5).
 
-use crucible_cursor::{CursorError, FilterHash, Position, Route, Sort};
 use crucible_api::{FilterList, search_conflict};
+use crucible_cursor::{CursorError, FilterHash, Position, Route, Sort};
 use crucible_plan::{SearchField, SearchKey, TokenMode};
 use crucible_query::{SEARCH_MAX_TOKENS, SearchCursor, SearchHit, SearchQuery, search_tokens};
 use crucible_records::{TimeWindow, Timestamp};
