@@ -23,17 +23,17 @@ The time range is the shell's, at most the project's maximum window (30 days by 
 
 | Page | What it shows |
 |---|---|
-| Servers | For each server: calls, errors, error rate, caller faults, p50, p90 and p99 latency, the last call, how many clients called it, its version and its deploys |
+| Servers | For each server: its version, calls, error rate, caller faults, p50, p90 and p99 latency, how many clients called it, and its last call; a server's name opens **Tools** for that server. The API's rows also carry each server's errors and how many deploys it had in the range |
 | Tools | For each tool: the same measures and its response bytes. Tools a server listed that nobody called are under **Unused**, with the hash of their latest listed schema. Listings come from servers on the TypeScript SDK; the Python, Go and Rust SDKs and the proxy send none, so **Unused** lists nothing for their servers |
 | Tool | One tool: calls and errors over time as bars, and latency as one range per bucket (a dot for p50, a square for p90, a triangle for p99), with deploy markers and a table view; its error classes and its top clients. A range has at most 200 buckets: minutes for an hour, quarter hours for a day, hours for 7 days and days for 30 days |
 | Errors | Calls by error class, and the failing methods and targets; the breakdown groups the errors by message and JSON-RPC code |
 | Clients | Calls by client name, or by name and version; names and versions are what the clients reported about themselves |
 | Users | The users behind the calls |
 | Sessions | The MCP sessions |
-| Operations | Every operation, filtered by target, method, client, error class, session or user, a page at a time |
+| Operations | Every operation, newest first, a page at a time: its start, method, target, server, client, duration and status. **Failed calls only** keeps the failures; a filter by target, client, session or user comes from a link on another page. The API also filters by method and by error class |
 | Operation | One operation: its captured arguments and result (the first 16 KiB of each), the other side's record of it, and the rounds of a multi-round call |
 | Deploys | Each server's deploys: version, who observed it, first and last seen |
-| Compare | Two deploys of one server, or a time range against an earlier one |
+| Compare | Two deploys of one server: the tools added, removed or with a changed schema, and each tool's calls, error rate, p50 and p99 in both. The API also compares a time range against an earlier one |
 
 A server is named by `crucible.mcp.server.name`, else its resource's `service.name`. A deploy is the resource's
 `crucible.deploy.id`, else the server's version (`crucible.mcp.server.version`, else `service.version`), as seen on

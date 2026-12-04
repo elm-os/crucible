@@ -30,24 +30,14 @@ In **Settings**, **API keys**, choose **Create key**, leave only **Ingest** chec
 `csk_...`, which is shown once ([quickstart step 4](../self-hosting/quickstart.md#4-make-an-api-key)). A key belongs
 to one project: use one project per environment ([notes](#notes-for-mcp-servers)).
 
-### 3. Add the proxy or an SDK wrapper
+### 3. Add an SDK wrapper or the proxy
 
-Both send to the Crucible server's OTLP listener, `http://<crucible host>:4318`, with the key.
+An SDK wrapper records the most: besides what the proxy sees, error subclasses, the caller's identity on stdio
+too, and the calls the server makes to other systems. The proxy needs no code change. Both send to the Crucible
+server's OTLP listener, `http://<crucible host>:4318`, with the key.
 
-The proxy needs no code change. Install the `crucible` binary on the server's host
-([the binary](../self-hosting/README.md#the-binary)) and put it in front of the server:
-
-```sh
-export CRUCIBLE_ENDPOINT=http://<crucible host>:4318 CRUCIBLE_SECRET_KEY=csk_...
-crucible proxy stdio -- node server.js                                        # a stdio server
-crucible proxy http --listen 127.0.0.1:8090 --upstream http://127.0.0.1:3000  # HTTP: clients use :8090/mcp
-```
-
-[MCP proxy](mcp-proxy.md) has the configuration of an MCP client that starts the proxy.
-
-An SDK wrapper sees more than the proxy: error subclasses, the caller's identity on stdio too, and the calls the
-server makes to other systems. Install the SDK of the server's language and add these lines. TypeScript and Python
-read `CRUCIBLE_ENDPOINT` and `CRUCIBLE_SECRET_KEY` from the environment.
+For an SDK, install the one of the server's language and add these lines. TypeScript and Python read
+`CRUCIBLE_ENDPOINT` and `CRUCIBLE_SECRET_KEY` from the environment.
 
 TypeScript, with the 2.x line of the official MCP SDK ([guide](sdk-typescript.md#instrument-an-mcp-server)):
 
@@ -89,6 +79,17 @@ crucible_sdk::init(crucible_sdk::Options { endpoint: std::env::var("CRUCIBLE_END
 let instrumentation = crucible_sdk::mcp::Instrumentation::new(crucible_sdk::mcp::Options::default())?;
 let running = instrumentation.wrap(handler).serve(rmcp::transport::stdio()).await?;
 ```
+
+For the proxy, install the `crucible` binary on the server's host
+([the binary](../self-hosting/README.md#the-binary)) and put it in front of the server:
+
+```sh
+export CRUCIBLE_ENDPOINT=http://<crucible host>:4318 CRUCIBLE_SECRET_KEY=csk_...
+crucible proxy stdio -- node server.js                                        # a stdio server
+crucible proxy http --listen 127.0.0.1:8090 --upstream http://127.0.0.1:3000  # HTTP: clients use :8090/mcp
+```
+
+[MCP proxy](mcp-proxy.md) has the configuration of an MCP client that starts the proxy.
 
 ### 4. Make one tool call
 
