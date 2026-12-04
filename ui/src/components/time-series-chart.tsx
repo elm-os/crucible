@@ -1,7 +1,14 @@
 "use client";
 
 import { Toggle } from "@ui-sdk/react/toggle";
-import { type PointerEvent, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  type PointerEvent,
+  type RefObject,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   barPath,
   bucketTimes,
@@ -79,6 +86,7 @@ export function TimeSeriesChart({
   const [active, setActive] = useState<number | null>(null);
   const [table, setTable] = useState(false);
   const tick = axisFormat ?? format;
+  const fonts = useSyncExternalStore(subscribeFonts, loadedFonts, () => 0);
   const height = width < 480 ? 180 : 220;
   const yCount = height < 200 ? 3 : 4;
 
@@ -87,7 +95,7 @@ export function TimeSeriesChart({
   // so it is measured after the merge, which goes by the room the labels of single buckets leave.
   const gutter = (s: ChartSeries[]) => {
     const y = chartModel(s, { width: 400, height, ...PAD, left: 0 }, form).y;
-    return Math.ceil(Math.max(16, ...y.ticks(yCount).map((v) => textWidth(tick(v))))) + 10;
+    return Math.ceil(Math.max(16, ...y.ticks(yCount).map((v) => textWidth(tick(v), fonts)))) + 10;
   };
   const baseStep = step ?? minStep(bucketTimes(base));
   const factor =
@@ -108,7 +116,7 @@ export function TimeSeriesChart({
   const bucket = (minStep(times) ?? step ?? 0) || 0;
   const span = (times.at(-1) ?? 0) - (times[0] ?? 0) + bucket;
   const yTicks = model.y.ticks(yCount).map((v) => ({ value: v, position: model.y(v) }));
-  const xTicks = placeTimeTicks(model, plotWidth, span, width);
+  const xTicks = placeTimeTicks(model, plotWidth, span, width, fonts);
   const baseline = model.y(0);
   const at = active === null ? null : (times[active] ?? null);
   const banded = form === "bar" || form === "range";
@@ -463,6 +471,7 @@ function placeTimeTicks(
   plotWidth: number,
   span: number,
   width: number,
+  fonts: number,
 ): PlacedTick[] {
   const label = timeTickFormat(span);
   const count = Math.max(2, Math.floor(plotWidth / 110));
@@ -470,7 +479,7 @@ function placeTimeTicks(
   let lastEnd = Number.NEGATIVE_INFINITY;
   for (const d of model.x.ticks(count)) {
     const text = label(d.getTime());
-    const w = textWidth(text);
+    const w = textWidth(text, fonts);
     const position = model.x(d);
     let anchor: PlacedTick["anchor"] = "middle";
     let startX = position - w / 2;
@@ -622,11 +631,31 @@ function useWidth(ref: RefObject<HTMLDivElement | null>): number {
   return width;
 }
 
+// A web font that loads after a label was measured changes how wide it renders, so the number of loaded fonts
+// is an input of every measurement, and a chart measures its labels again when it grows. jsdom has no fonts.
+function subscribeFonts(onChange: () => void): () => void {
+  document.fonts?.addEventListener("loadingdone", onChange);
+  return () => document.fonts?.removeEventListener("loadingdone", onChange);
+}
+
+function loadedFonts(): number {
+  let count = 0;
+  document.fonts?.forEach((face) => {
+    if (face.status === "loaded") count += 1;
+  });
+  return count;
+}
+
+const measuredWidths = new Map<string, number>();
+
 // An axis label's width as it renders, from a hidden text element with the labels' classes. A canvas measures
 // neither the tabular figures nor the letter spacing, so a label measured there outgrows its room.
-function textWidth(text: string): number {
+function textWidth(text: string, fonts: number): number {
   // Where nothing has layout (prerendering, jsdom), about 7 px a character.
   if (typeof SVGTextContentElement === "undefined") return text.length * 7;
+  const key = `${fonts} ${text}`;
+  const known = measuredWidths.get(key);
+  if (known !== undefined) return known;
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("width", "0");
   svg.setAttribute("height", "0");
@@ -639,5 +668,6 @@ function textWidth(text: string): number {
   document.body.append(svg);
   const width = label.getComputedTextLength();
   svg.remove();
+  measuredWidths.set(key, width);
   return width;
 }
