@@ -94,6 +94,11 @@ pub struct TraceListParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub name: Option<String>,
+    /// `true` keeps traces with at least one span in the window whose status or level is `error`, `false` the
+    /// traces without one. A window with more than 10,000 such traces is refused as `query_too_broad`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub has_errors: Option<bool>,
 }
 
 /// One trace of the list: its head (the earliest root span, or the earliest span while no root has arrived) and

@@ -8481,6 +8481,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "has_errors",
+            "in": "query",
+            "description": "`true` keeps spans whose status or level is `error`, `false` the others.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -10293,6 +10302,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "has_errors",
+            "in": "query",
+            "description": "`true` keeps traces with at least one span in the window whose status or level is `error`, `false` the\ntraces without one. A window with more than 10,000 such traces is refused as `query_too_broad`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -13680,6 +13698,13 @@
               "type": "string"
             },
             "description": "Environments, such as `production`."
+          },
+          "has_errors": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Spans whose status or level is `error`; on the trace list, traces with at least one such span in the\nwindow."
           },
           "level": {
             "type": [

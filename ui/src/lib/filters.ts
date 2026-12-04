@@ -20,7 +20,8 @@ export const OBSERVATION_TYPES: readonly ObservationType[] = [
   "guardrail",
 ];
 
-type ListField = Exclude<keyof ListFilters, "name">;
+// The members a person adds as typed or chosen text; `has_errors` is a flag the filter bar does not offer.
+type ListField = Exclude<keyof ListFilters, "name" | "has_errors">;
 
 export interface FilterField {
   key: ListField;

@@ -53,6 +53,11 @@ pub(crate) struct ListFilter {
     /// Text the name contains, without regard to ASCII case.
     #[serde(default)]
     name: Option<String>,
+    /// `true` keeps spans whose status or level is `error`, `false` the others. On list_traces it keeps traces with
+    /// at least one such span in the window, and a window with more than 10,000 such traces is refused as too
+    /// broad.
+    #[serde(default)]
+    has_errors: Option<bool>,
 }
 
 impl ListFilter {
@@ -75,6 +80,7 @@ impl ListFilter {
             tags: some(filter.tags),
             metadata: some(filter.metadata),
             name: filter.name,
+            has_errors: filter.has_errors,
         };
         plan_filter(&filter, list).unwrap_or_else(|problems| {
             for problem in problems {

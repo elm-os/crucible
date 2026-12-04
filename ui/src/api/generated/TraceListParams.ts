@@ -76,4 +76,9 @@ metadata?: Array<string>,
 /**
  * Keep traces whose head span's name contains this text, without regard to ASCII case.
  */
-name?: string, };
+name?: string, 
+/**
+ * `true` keeps traces with at least one span in the window whose status or level is `error`, `false` the
+ * traces without one. A window with more than 10,000 such traces is refused as `query_too_broad`.
+ */
+has_errors?: boolean, };

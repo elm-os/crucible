@@ -141,6 +141,9 @@ pub fn plan_filter(filter: &ListFilter, list: FilterList) -> Result<Filter, Vec<
     if let Some(text) = &filter.name {
         conditions.push(Filter::Name(text.clone()));
     }
+    if let Some(failed) = filter.has_errors {
+        conditions.push(Filter::HasErrors(failed));
+    }
     let planned = Filter::And(conditions);
     if list == FilterList::Traces {
         let tags = filter.tags.as_ref().map_or(0, Vec::len);
@@ -233,6 +236,15 @@ pub(crate) fn list_filter(params: &mut Params, list: FilterList) -> Filter {
     let (tags, metadata) = (text("tags"), text("metadata"));
     let (level, observation_type) = (text("level"), text("observation_type"));
     let name = params.optional("name");
+    let has_errors = match params.optional("has_errors").as_deref() {
+        None => None,
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        Some(_) => {
+            params.error("has_errors", "invalid_value", "expected `true` or `false`");
+            None
+        }
+    };
     let filter = ListFilter {
         environment,
         release,
@@ -245,6 +257,7 @@ pub(crate) fn list_filter(params: &mut Params, list: FilterList) -> Filter {
         tags,
         metadata,
         name,
+        has_errors,
     };
     plan_filter(&filter, list).unwrap_or_else(|problems| {
         for problem in problems {

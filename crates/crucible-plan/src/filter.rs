@@ -21,9 +21,10 @@
 //! bytes tag every node and prefix every list and string with its length, so no two canonical forms share their
 //! bytes. The filter that keeps every row has the empty byte string.
 
-use crucible_records::{FactTargetKind, Level, ObservationType, TableId, TagOp};
+use crucible_records::{FactTargetKind, Level, ObservationType, StatusCode, TableId, TagOp};
 use crucible_schema::{
     Column, ColumnRef, FactTagsCol, SpanCoreCol, SpanMetricsCol, SpanPayloadCol, TraceHeadsCol,
+    TraceStatsCol,
 };
 use sha2::{Digest, Sha256};
 
@@ -64,11 +65,14 @@ pub enum FilterField {
     Metadata,
     /// `name`: a text match.
     Name,
+    /// `has_errors`: whether a span failed, its status or its level `error`; on the trace list, whether the trace
+    /// has such a span in the window.
+    HasErrors,
 }
 
 impl FilterField {
     /// Every field.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Text(TextField::Environment),
         Self::Text(TextField::Release),
         Self::Text(TextField::Version),
@@ -80,6 +84,7 @@ impl FilterField {
         Self::Tags,
         Self::Metadata,
         Self::Name,
+        Self::HasErrors,
     ];
 
     /// The wire name.
@@ -96,17 +101,18 @@ impl FilterField {
             Self::Tags => "tags",
             Self::Metadata => "metadata",
             Self::Name => "name",
+            Self::HasErrors => "has_errors",
         }
     }
 
     /// The operator of the field's condition: `in` (one of a list of values), `has_any` (shares a value with
-    /// a list), `eq` (a metadata key with a value) or `contains` (a substring without regard to ASCII case).
-    /// Every condition can be negated and combined with `and` and `or`.
+    /// a list), `eq` (a metadata key with a value, or the flag of `has_errors`) or `contains` (a substring
+    /// without regard to ASCII case). Every condition can be negated and combined with `and` and `or`.
     pub const fn operator(self) -> &'static str {
         match self {
             Self::Text(_) | Self::Level | Self::ObservationType => "in",
             Self::Tags => "has_any",
-            Self::Metadata => "eq",
+            Self::Metadata | Self::HasErrors => "eq",
             Self::Name => "contains",
         }
     }
@@ -124,6 +130,7 @@ impl FilterField {
             Self::Tags => 22,
             Self::Metadata => 23,
             Self::Name => 24,
+            Self::HasErrors => 25,
         }
     }
 }
@@ -132,7 +139,8 @@ impl FilterField {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum FilterTarget {
     /// `trace_heads` (the trace list): every field but `observation_type` and `metadata`. `tags` tests the
-    /// trace's effective tags, its tag edits applied (contract 3.8).
+    /// trace's effective tags, its tag edits applied (contract 3.8), and `has_errors` whether the trace has a
+    /// failed span in the window, through its `trace_stats` rows.
     TraceHeads,
     /// `span_core` (the span list): every field but `metadata`.
     SpanCore,
@@ -190,7 +198,9 @@ impl FilterTarget {
     pub fn supports(self, field: FilterField) -> bool {
         match field {
             FilterField::Metadata => self == Self::SpanPayload,
-            FilterField::Name => matches!(self, Self::TraceHeads | Self::SpanCore),
+            FilterField::Name | FilterField::HasErrors => {
+                matches!(self, Self::TraceHeads | Self::SpanCore)
+            }
             other => self.column(other).is_some(),
         }
     }
@@ -230,6 +240,9 @@ pub enum Filter {
     },
     /// A name that contains the text, without regard to ASCII case.
     Name(String),
+    /// A span that failed, its status or its level `error`, as every aggregate counts errors; on the trace list, a
+    /// trace with such a span in the window. `false` keeps the others.
+    HasErrors(bool),
 }
 
 /// The most values one member of a list filter takes.
@@ -302,6 +315,38 @@ fn effective_tags(values: &[String]) -> Result<Pred, PlanError> {
     Ok(Pred::Or(any))
 }
 
+/// The spans that failed: their status or their level is `error`, as the shipper counts errors in every aggregate.
+fn failed_spans() -> Pred {
+    Pred::Or(vec![
+        Pred::eq(
+            SpanCoreCol::StatusCode,
+            Literal::Enum(StatusCode::Error.value()),
+        ),
+        Pred::eq(SpanCoreCol::Level, Literal::Enum(Level::Error.value())),
+    ])
+}
+
+/// `has_errors` on the trace list: the trace is among those whose `trace_stats` rows of the window count an error,
+/// a set read like the effective tags' ([`effective_tags`]) and summed as the trace list's stats sum errors. A set
+/// above [`crate::DEFAULT_MAX_IDS`] traces refuses the read as too broad.
+fn failed_traces() -> Result<Pred, PlanError> {
+    let failed = Aggregate::new(
+        TableId::TraceStats,
+        Pred::all(),
+        [TraceStatsCol::TraceId],
+        vec![Measure::Sum(TraceStatsCol::ErrorCount.column_ref())],
+    )?
+    .having(vec![Having {
+        measure: 0,
+        op: CmpOp::Gt,
+        value: Literal::UInt(0),
+    }])?;
+    Ok(Pred::InSet(
+        TraceHeadsCol::TraceId.column_ref(),
+        Box::new(failed),
+    ))
+}
+
 fn put_str(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(&(text.len() as u64).to_be_bytes());
     out.extend_from_slice(text.as_bytes());
@@ -338,7 +383,7 @@ impl Filter {
             Self::Not(operand) => operand.values(),
             Self::Text(_, values) | Self::Tags(values) => values.len(),
             Self::Metadata { .. } => 1,
-            Self::Level(_) | Self::ObservationType(_) | Self::Name(_) => 0,
+            Self::Level(_) | Self::ObservationType(_) | Self::Name(_) | Self::HasErrors(_) => 0,
         }
     }
 
@@ -352,6 +397,7 @@ impl Filter {
             Self::Tags(_) => Some(FilterField::Tags),
             Self::Metadata { .. } => Some(FilterField::Metadata),
             Self::Name(_) => Some(FilterField::Name),
+            Self::HasErrors(_) => Some(FilterField::HasErrors),
         }
     }
 
@@ -383,7 +429,7 @@ impl Filter {
             Self::Level(values) => Self::Level(set(values)),
             Self::ObservationType(values) => Self::ObservationType(set(values)),
             Self::Tags(values) => Self::Tags(set(values)),
-            Self::Metadata { .. } | Self::Name(_) => self.clone(),
+            Self::Metadata { .. } | Self::Name(_) | Self::HasErrors(_) => self.clone(),
         }
     }
 
@@ -429,6 +475,10 @@ impl Filter {
             Self::Name(text) => {
                 out.push(FilterField::Name.tag());
                 put_str(out, text);
+            }
+            Self::HasErrors(failed) => {
+                out.push(FilterField::HasErrors.tag());
+                out.push(u8::from(*failed));
             }
         }
     }
@@ -510,6 +560,18 @@ impl Filter {
             Self::Metadata { .. } => return Err(refused(FilterField::Metadata)),
             Self::Name(text) if target.supports(FilterField::Name) => Pred::TextMatch(text.clone()),
             Self::Name(_) => return Err(refused(FilterField::Name)),
+            Self::HasErrors(failed) if target.supports(FilterField::HasErrors) => {
+                let failing = match target {
+                    FilterTarget::TraceHeads => failed_traces()?,
+                    _ => failed_spans(),
+                };
+                if *failed {
+                    failing
+                } else {
+                    Pred::Not(Box::new(failing))
+                }
+            }
+            Self::HasErrors(_) => return Err(refused(FilterField::HasErrors)),
         })
     }
 

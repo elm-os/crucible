@@ -160,7 +160,8 @@ proptest! {
     /// A filter compiles for a target exactly when the target evaluates every field it names; the refusal
     /// names the first field it does not. No condition is dropped: the predicate holds one leaf per condition
     /// of the canonical form, and on the trace list one per tag of a tags condition, which tests the trace's
-    /// effective tags (its sets of edited traces are not leaves of the filtered table).
+    /// effective tags (its sets of edited traces are not leaves of the filtered table), and none for
+    /// `has_errors`, whose failing traces are a set too; on a span `has_errors` is two, its status and its level.
     #[test]
     fn a_filter_compiles_only_where_every_field_is_evaluated(filter in filter()) {
         fn conditions(filter: &Filter, target: FilterTarget) -> usize {
@@ -170,6 +171,8 @@ proptest! {
                 }
                 Filter::Not(operand) => conditions(operand, target),
                 Filter::Tags(values) if target == FilterTarget::TraceHeads => values.len(),
+                Filter::HasErrors(_) if target == FilterTarget::TraceHeads => 0,
+                Filter::HasErrors(_) => 2,
                 _ => 1,
             }
         }

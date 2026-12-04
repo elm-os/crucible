@@ -63,6 +63,11 @@ pub struct ListFilter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub name: Option<String>,
+    /// Spans whose status or level is `error`; on the trace list, traces with at least one such span in the
+    /// window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub has_errors: Option<bool>,
 }
 
 #[cfg(test)]

@@ -51,4 +51,9 @@ metadata?: Array<string>,
 /**
  * Text the name contains, without regard to ASCII case.
  */
-name?: string, };
+name?: string, 
+/**
+ * Spans whose status or level is `error`; on the trace list, traces with at least one such span in the
+ * window.
+ */
+has_errors?: boolean, };

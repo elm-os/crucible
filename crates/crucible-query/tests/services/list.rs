@@ -159,7 +159,11 @@ fn has_errors_keeps_the_traces_with_a_failed_span() {
     world.ack(vec![span(2, 20, 0, at(-20)), span(2, 21, 20, at(-19))]);
     world.ack(vec![logged.clone()]);
     for entry in [&failed, &logged] {
-        let team = if entry.summary.span_id == span_id(11) { "team=pay" } else { "team=ops" };
+        let team = if entry.summary.span_id == span_id(11) {
+            "team=pay"
+        } else {
+            "team=ops"
+        };
         world.store.insert(
             TableId::SpanPayload,
             span_payload_row(entry, lsn, NOW, "", &[team]),

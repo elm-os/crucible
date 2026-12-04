@@ -92,6 +92,10 @@ pub struct SpanListParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub name: Option<String>,
+    /// `true` keeps spans whose status or level is `error`, `false` the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub has_errors: Option<bool>,
 }
 
 /// One span of the list.

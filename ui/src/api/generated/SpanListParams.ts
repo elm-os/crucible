@@ -76,4 +76,8 @@ metadata?: Array<string>,
 /**
  * Keep spans whose name contains this text, without regard to ASCII case.
  */
-name?: string, };
+name?: string, 
+/**
+ * `true` keeps spans whose status or level is `error`, `false` the others.
+ */
+has_errors?: boolean, };

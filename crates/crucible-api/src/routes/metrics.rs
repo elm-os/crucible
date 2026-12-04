@@ -163,7 +163,10 @@ fn filter(
                     }
                     Some(Filter::ObservationType(types?))
                 }
-                FilterField::Tags | FilterField::Metadata | FilterField::Name => {
+                FilterField::Tags
+                | FilterField::Metadata
+                | FilterField::Name
+                | FilterField::HasErrors => {
                     named("the field takes another operator", errors);
                     None
                 }
