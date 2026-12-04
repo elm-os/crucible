@@ -11,6 +11,8 @@ as `crucible_sdk`.
 It supports Python 3.10 to 3.14. `crucible_sdk.mcp` works with the official `mcp` package from 2.3 up to but not
 including 3.0.
 
+MCP server only? Go to [Instrument an MCP server](#instrument-an-mcp-server), then open **MCP**, **Servers**.
+
 ## Install
 
 Install the package, `crucible-sdk`, from the GitHub release of Crucible 0.1.4 into your project's environment; the

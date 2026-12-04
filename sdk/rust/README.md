@@ -9,6 +9,8 @@ OTLP/HTTP. It has one module that is always built and two optional features:
 | `crucible_sdk::mcp` (feature `mcp`) | `CrucibleService`, a wrapper for MCP servers built on rmcp 3.11 that records one span per operation in both protocol eras, over stdio and streamable HTTP |
 | `crucible_sdk::mcp_client` (feature `mcp-client`) | `TracedClient`, which records the calls of an rmcp client and carries their trace context to the server |
 
+MCP server only? Go to [Instrument an MCP server](#instrument-an-mcp-server), then open **MCP**, **Servers**.
+
 ## Install
 
 Depend on it by git, pinned to the tag of a Crucible release:

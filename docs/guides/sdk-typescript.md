@@ -13,6 +13,8 @@ It needs Node.js 24 or newer. The MCP entry points work with the 2.x line of the
 (`@modelcontextprotocol/server` and `@modelcontextprotocol/client`, from 2.0.0 up to but not including 3.0.0).
 Servers on the 1.x line can use `crucible proxy` instead; see [MCP proxy](mcp-proxy.md).
 
+MCP server only? Go to [Instrument an MCP server](#instrument-an-mcp-server), then open **MCP**, **Servers**.
+
 ## Install
 
 Install the package from npm, at the version of the Crucible server you run: the SDK has the server's version. In

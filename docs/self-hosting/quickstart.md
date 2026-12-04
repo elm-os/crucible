@@ -155,6 +155,9 @@ project's name, slug and id, with **Copy id**, and project admins rename the pro
 the header's menu also puts its id in the address bar as `?project=<project id>`. The trace list takes a time window
 of at most 30 days: `.../traces?from=<RFC 3339>&to=<RFC 3339>`.
 
+MCP server only? Go to [MCP server analytics in five steps](../guides/mcp.md#mcp-server-analytics-in-five-steps):
+put the proxy or an SDK wrapper on the server, then open **MCP**, **Servers**.
+
 ## People and outages
 
 - Invite people from **Settings**, **Members**: the invitation link is shown once, to pass on. The link starts with

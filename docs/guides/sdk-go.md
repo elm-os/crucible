@@ -10,6 +10,8 @@ It has two packages:
 
 It needs Go 1.26 or newer.
 
+MCP server only? Go to [Instrument an MCP server](#instrument-an-mcp-server), then open **MCP**, **Servers**.
+
 ## Install
 
 Add the module at the version of Crucible 0.1.4; the SDK has the server's version:

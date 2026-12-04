@@ -7,6 +7,12 @@ and sends one span per MCP operation to a Crucible server, which records each as
 1.x line of an official MCP SDK, or to get a first look before adding an SDK. It is a subcommand of the `crucible`
 binary and starts no server subsystem.
 
+To start, install the `crucible` binary on the MCP server's host with the release's shell or PowerShell
+installer ([the binary](../self-hosting/README.md#the-binary)). The proxy keeps no write-ahead log, so the note
+there about the Windows binary concerns the server only. Put the proxy in front of the server
+([stdio](#stdio-servers), [Streamable HTTP](#streamable-http-servers)), make a tool call, and then open **MCP**,
+**Servers**, with **Server side**: the server is listed with its calls ([MCP](mcp.md#5-open-mcp-servers)).
+
 What an SDK sees and the proxy cannot: error subclasses, the split between validation and not-found errors,
 calls the server makes to other systems, and any user identity on stdio. A server can run with both: each call is
 then recorded once per capture source, and the rows stay apart by `capture_source`.
@@ -35,6 +41,10 @@ In an MCP client configuration:
   }
 }
 ```
+
+A desktop client started from a menu may not have the shell installer's directory, `$HOME/.cargo/bin`, on its
+`PATH`. Then give `command` the absolute path of `crucible`, which `command -v crucible` prints in a shell and
+`(Get-Command crucible).Source` in PowerShell.
 
 Behaviour:
 
