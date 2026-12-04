@@ -1,6 +1,6 @@
 //! The lifecycle simulation suite (contract 13, invariant I9): the retention executor, the mask scheduler, the
 //! deletion executor and the node timer of `crucible-lifecycle` over `ChModel` and `PgModel` under crashes,
-//! shipper stalls, store faults and lease steals, with the oracle for L1 to L3 and I9 and the eight seeded
+//! shipper stalls, store faults and lease steals, with the oracle for L1 to L3 and I9 and the nine seeded
 //! defects it must catch (docs/testing/lifecycle-simulation.md).
 //!
 //! Replay one seed:
@@ -157,7 +157,11 @@ fn a_project_is_deleted_in_every_run_also_when_every_node_is_down_at_first() {
     ] {
         let outcome = run_lifecycle_sim(seed, Options::FAULTY);
         assert_holds(&outcome);
-        assert_eq!(outcome.stats.by_project, 1, "seed {seed}: {:?}", outcome.stats);
+        assert_eq!(
+            outcome.stats.by_project, 1,
+            "seed {seed}: {:?}",
+            outcome.stats
+        );
     }
 }
 
@@ -246,6 +250,23 @@ fn dropping_partitions_that_a_live_project_can_still_write_to_is_caught() {
     };
     let caught = catching(8_000..8_006, options, "I9:");
     println!("drop within max_event_age: caught in seeds {caught:?}");
+    assert!(!caught.is_empty());
+    for seed in caught.into_iter().take(2) {
+        assert_holds(&run_lifecycle_sim(seed, Options::CALM));
+    }
+}
+
+/// The mutant "retention drops within max_event_age": retention drops a partition in which every project with rows has
+/// expired without the event-age bound, although the project that keeps everything can still write there, and the
+/// late row it writes as retention's drop is sent goes with the partition.
+#[test]
+fn retention_dropping_partitions_that_a_live_project_can_still_write_to_is_caught() {
+    let options = Options {
+        mutant: Some(Mutant::RetentionDropWithinEventAge),
+        ..Options::CALM
+    };
+    let caught = catching(9_200..9_206, options, "I9:");
+    println!("retention drops within max_event_age: caught in seeds {caught:?}");
     assert!(!caught.is_empty());
     for seed in caught.into_iter().take(2) {
         assert_holds(&run_lifecycle_sim(seed, Options::CALM));

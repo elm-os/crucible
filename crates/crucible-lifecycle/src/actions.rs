@@ -9,7 +9,7 @@
 //!
 //! A step of a purge of a project deletion also tells the request what happened, in the transaction that records the
 //! step ([`told`]): while the request is logged or applied, where rows of the project keep landing after its delete;
-//! once it has ended, each purge of rows that landed after it that deleted them, and one that was given up.
+//! in every state, each purge of the purge sweep that deleted rows; once it has completed, one that was given up.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -20,7 +20,7 @@ use crucible_env::{MutationId, MutationStatus, StoreError, TelemetryStore};
 use crucible_jobs::{JobError, JobResult, LeaderCtx};
 use crucible_records::{
     DeletionRequestId, DeletionState, PartitionId, ProjectId, ProjectScope, TableId, Timestamp,
-    Uuid,
+    Uuid, WalEpoch,
 };
 
 use crate::config::LifecycleConfig;
@@ -37,6 +37,8 @@ pub(crate) struct Shared {
     pub(crate) telemetry: Arc<dyn TelemetryStore>,
     pub(crate) subjects: Arc<dyn crate::Subjects>,
     pub(crate) exports: Option<crucible_export::ExportObjects>,
+    /// The WAL epoch of this server, which names it in what a deletion request records about its own disk.
+    pub(crate) server: WalEpoch,
     pub(crate) config: LifecycleConfig,
 }
 
@@ -103,7 +105,7 @@ pub(crate) async fn plan(
 }
 
 /// How the key of a purge that the purge sweep plans begins.
-const SWEPT: &str = "sweep:";
+pub(crate) const SWEPT: &str = "sweep:";
 /// How the note begins that a purge of a logged or applied project deletion leaves when it finds rows of the project
 /// again after its delete.
 pub(crate) const LANDED_AGAIN: &str = "rows of the project landed again in ";
@@ -126,12 +128,12 @@ pub(crate) enum Told {
 }
 
 /// The request as `told` leaves it, by a step of its purge `action` at `now`; `None` when it does not change
-/// (contract 13.4). The purges that the purge sweep plans tell a request that has ended: each one that deleted rows
-/// counts one more late purge, at `now`; one given up leaves a completed request a note with the table, the
-/// partition, the attempts and why, which a later purge of that table and partition takes away once it is verified,
-/// so the note stays while the partition can still hold the rows. A purge that finds rows of its project again
-/// leaves a logged or applied request a note of where and when, in place of the one before; the executor takes it
-/// away when the request leaves `applied`.
+/// (contract 13.4). The purges that the purge sweep plans tell their request in every state: each one that deleted
+/// rows counts one more late purge, at `now`, so a request that waits at `verified` while the sweep passes counts them
+/// too; one given up leaves a completed request a note with the table, the partition, the attempts and why, which a
+/// later purge of that table and partition takes away once it is verified, so the note stays while the partition can
+/// still hold the rows. A purge that finds rows of its project again leaves a logged or applied request a note of
+/// where and when, in place of the one before; the executor takes it away when the request leaves `applied`.
 pub(crate) fn told(
     request: &DeletionRequest,
     action: &LifecycleAction,
@@ -140,13 +142,9 @@ pub(crate) fn told(
     config: &LifecycleConfig,
 ) -> Option<DeletionRequest> {
     let swept = action.key.starts_with(SWEPT);
-    let ended = matches!(
-        request.state,
-        DeletionState::Completed | DeletionState::Failed
-    );
     let mut next = request.clone();
     match told {
-        Told::Ran | Told::Dropped | Told::Verified if swept && ended => {
+        Told::Ran | Told::Dropped | Told::Verified if swept => {
             if matches!(told, Told::Ran | Told::Dropped) {
                 let mut progress = Progress::parse(&request.places);
                 progress.late = progress.late.saturating_add(1);
@@ -635,11 +633,12 @@ mod tests {
         )
     }
 
-    /// Contract 13.4: a purge of the purge sweep counts on a request that has ended once it deleted rows; one given up
-    /// leaves a completed request a note that a later purge of the same table and partition takes away once it is
-    /// verified, and no other purge does; nothing of it touches an open request or a purge of the deletion itself.
+    /// Contract 13.4: a purge of the purge sweep counts on its request once it deleted rows, in every state of the
+    /// request, so one that waits at `verified` while the sweep passes counts it too; one given up leaves a completed
+    /// request a note that a later purge of the same table and partition takes away once it is verified, and no other
+    /// purge does; a purge of the deletion itself counts nothing.
     #[test]
-    fn a_late_purge_tells_its_ended_request_what_it_did() {
+    fn a_late_purge_tells_its_request_what_it_did() {
         let config = LifecycleConfig::default();
         let now = Timestamp::from_micros(2 * 86_400_000_000);
         let swept = purge(
@@ -662,16 +661,15 @@ mod tests {
             )
             .is_some()
         );
-        assert_eq!(
-            told(
-                &request(DeletionState::Applied, None),
-                &swept,
-                &Told::Ran,
-                now,
-                &config
-            ),
-            None
-        );
+        for open in [
+            DeletionState::Logged,
+            DeletionState::Applied,
+            DeletionState::Verified,
+        ] {
+            let counted = told(&request(open, None), &swept, &Told::Ran, now, &config);
+            let late = counted.map(|request| Progress::parse(&request.places).late);
+            assert_eq!(late, Some(1), "{open:?}");
+        }
         let own = purge(
             "deletion:r:purge:span_core:20270115",
             TableId::SpanCore,

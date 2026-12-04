@@ -7,6 +7,14 @@
 //! them has expired there, otherwise delete the rows of each expired project, with the time predicate that a
 //! partition straddling the cut-off needs. The plan is a set of action rows keyed by project, table, partition
 //! and cut-off day, so a rerun plans nothing twice; the actions are issued by [`crate::actions::advance`].
+//!
+//! A drop also takes every row that lands in the partition after the projects were listed, so it is planned only
+//! where no project that keeps rows of the partition can still write one: the partition ends at or before the write
+//! horizon of the projects that keep rows there, live or made later ([`write_horizon`]), and every live server's clock
+//! is close to the database clock ([`clocks_agree`]). A project that keeps rows of the partition is one whose cut-off
+//! for the table is not at or after the partition's end; one that has expired for the whole partition only ever lands
+//! rows there that are expired too. Elsewhere the expired projects' rows are deleted instead, which keeps every row
+//! that lands later.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -22,6 +30,7 @@ use crucible_schema::RetentionSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::{Place, Shared, plan, planned};
+use crate::deletion::{clocks_agree, write_horizon};
 use crate::detail::Detail;
 use crate::partitions::{day_of, partition_window, partitions_between};
 use crate::reach::retention_tables;
@@ -108,7 +117,9 @@ pub(crate) fn settings(project: &Project) -> RetentionSettings {
 pub enum Decision {
     /// No project with rows in the partition has expired rows there.
     Keep,
-    /// Every project with rows in the partition has expired for the whole of it: drop the partition.
+    /// Every project with rows in the partition has expired for the whole of it: drop the partition. The executor
+    /// drops it only where no project that keeps rows there can still write one, and deletes the expired projects'
+    /// rows elsewhere.
     Drop,
     /// Delete the rows before each project's cut-off. The projects are those with rows in the partition whose
     /// cut-off lies inside or after it.
@@ -196,6 +207,8 @@ pub(crate) async fn run(ctx: LeaderCtx, shared: Arc<Shared>) -> JobResult {
         .collect();
 
     let mut candidates = Candidates::new();
+    // Where each project keeps the rows of a table: from its cut-off on; all of them without one.
+    let mut kept_from: BTreeMap<(TableId, ProjectId), Timestamp> = BTreeMap::new();
     let mut whole = true;
     for project in &projects {
         let Ok(scope) = stored_project_scope(project) else {
@@ -207,6 +220,7 @@ pub(crate) async fn run(ctx: LeaderCtx, shared: Arc<Shared>) -> JobResult {
             let Ok(Some(cutoff)) = clamp.cutoff(table) else {
                 continue;
             };
+            kept_from.insert((table, project.id), cutoff);
             let Ok(window) = TimeWindow::new(Timestamp::EPOCH, cutoff) else {
                 continue;
             };
@@ -246,6 +260,9 @@ pub(crate) async fn run(ctx: LeaderCtx, shared: Arc<Shared>) -> JobResult {
     }
 
     let known: BTreeSet<ProjectId> = projects.iter().map(|project| project.id).collect();
+    // Whether every live server's clock is close enough to the database clock for the write horizon to hold, read
+    // once per run.
+    let mut clocks: Option<bool> = None;
     let mut actions = Vec::new();
     for ((table, partition), cutoffs) in &candidates {
         let Some(window) = partition_window(*table, config.granularity, *partition) else {
@@ -271,9 +288,43 @@ pub(crate) async fn run(ctx: LeaderCtx, shared: Arc<Shared>) -> JobResult {
         };
         // A project the control plane does not list (it was deleted, or its row is yet to be read) is
         // never taken for expired.
-        match decide(window, &live, cutoffs) {
+        let mut decision = decide(window, &live, cutoffs);
+        if decision == Decision::Drop && !live.iter().all(|project| known.contains(project)) {
+            decision = Decision::Keep;
+        }
+        if decision == Decision::Drop && !config.retention_drops_within_event_age() {
+            // A drop also takes a row that a project keeping rows of the partition writes there later, as a server
+            // that was behind ships a span late: it waits until no such project, live or made later, can write one.
+            let keeping = projects.iter().map(|project| project.id).filter(|id| {
+                kept_from
+                    .get(&(*table, *id))
+                    .is_none_or(|from| *from < window.to())
+            });
+            let horizon = write_horizon(db_now, keeping, config.clock_margin, config.max_event_age);
+            let agree = match clocks {
+                Some(agree) => agree,
+                None => {
+                    let nodes = ctx
+                        .store()
+                        .lifecycle()
+                        .live_nodes(config.live_within)
+                        .await?;
+                    *clocks.insert(clocks_agree(&nodes, config.clock_margin).is_ok())
+                }
+            };
+            if !agree || window.to() > horizon {
+                decision = Decision::Delete(
+                    live.iter()
+                        .filter_map(|project| {
+                            cutoffs.get(project).map(|cutoff| (*project, *cutoff))
+                        })
+                        .collect(),
+                );
+            }
+        }
+        match decision {
             Decision::Keep => {}
-            Decision::Drop if live.iter().all(|project| known.contains(project)) => {
+            Decision::Drop => {
                 actions.push(planned(
                     ctx.env.new_id(),
                     db_now,
@@ -283,7 +334,6 @@ pub(crate) async fn run(ctx: LeaderCtx, shared: Arc<Shared>) -> JobResult {
                     &Detail::Drop,
                 ));
             }
-            Decision::Drop => {}
             Decision::Delete(expired) => {
                 for (project, cutoff) in expired {
                     actions.push(planned(

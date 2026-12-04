@@ -435,6 +435,7 @@ fn second_server(node: &Node) -> crucible_jobs::Running {
         telemetry: Arc::new(node.ch.clone()),
         subjects: Arc::new(NoSalt),
         exports: Some(ExportObjects::new(node.objects.clone(), "media")),
+        server: WalEpoch::from_uuid(Uuid::from_v7_parts(1_700_000_000_000, 2)),
     };
     let source: LeaderSource = Arc::new(move || Some(stores.clone()));
     let mut registry = Registry::new();
@@ -553,6 +554,7 @@ where
             exports: config
                 .media
                 .then(|| ExportObjects::new(objects.clone(), "media")),
+            server: log.epoch(),
         };
         let source: LeaderSource = Arc::new(move || Some(stores.clone()));
         let mut registry = Registry::new();
@@ -2210,7 +2212,11 @@ fn retention_keeps_a_late_row_of_a_project_that_keeps_everything() {
             1,
             "the kept project's row went with retention's action: {actions:?}"
         );
-        assert_eq!(node.visible(short.id), 0, "the expired row is still visible");
+        assert_eq!(
+            node.visible(short.id),
+            0,
+            "the expired row is still visible"
+        );
         assert_eq!(actions, [(ActionKind::Delete, Some(short.id))]);
     });
 }
@@ -2271,7 +2277,11 @@ fn retention_after_a_purge_keeps_a_late_row_of_a_project_that_keeps_everything()
             1,
             "the kept project's row went with retention's action: {actions:?}"
         );
-        assert_eq!(node.visible(short.id), 0, "the expired row is still visible");
+        assert_eq!(
+            node.visible(short.id),
+            0,
+            "the expired row is still visible"
+        );
         assert_eq!(actions, [(ActionKind::Delete, Some(short.id))]);
     });
 }
@@ -2298,7 +2308,11 @@ fn retention_drops_a_partition_that_no_project_keeping_rows_there_can_write_to()
             retention_actions(&node, day(10)),
             [(ActionKind::Drop, None)]
         );
-        assert_eq!(node.visible(short.id), 0, "the expired row is still visible");
+        assert_eq!(
+            node.visible(short.id),
+            0,
+            "the expired row is still visible"
+        );
     });
 }
 
@@ -2337,8 +2351,8 @@ async fn export_on_disk(node: &Node, n: u8, disk: Option<&dyn crucible_env::Disk
         .unwrap();
     let file = format!("{project}/{id}.{}.jsonl", claim[0].attempt);
     if let Some(disk) = disk {
-        let dir = crucible_env::DiskPath::new(crucible_env::Root::Exports, &project.to_string())
-            .unwrap();
+        let dir =
+            crucible_env::DiskPath::new(crucible_env::Root::Exports, &project.to_string()).unwrap();
         disk.create_dir_all(&dir).await.unwrap();
         let path = crucible_env::DiskPath::new(crucible_env::Root::Exports, &file).unwrap();
         let written = disk
@@ -2406,7 +2420,11 @@ fn a_project_deletion_completes_while_its_export_file_is_on_another_server() {
             )
             .await;
         assert_eq!(done.state, DeletionState::Completed, "{done:?}");
-        assert_eq!((done.attempts, done.error.as_deref()), (0, None), "{done:?}");
+        assert_eq!(
+            (done.attempts, done.error.as_deref()),
+            (0, None),
+            "{done:?}"
+        );
         assert!(
             done.places.contains("\"export_files\":\"done\""),
             "{}",
@@ -2431,7 +2449,11 @@ fn a_project_that_never_had_an_export_is_deleted_completely() {
         node.ingest(1, 0..2).await;
         node.sleep(Duration::from_secs(2)).await;
         let done = node.delete_and_purge(project, 0x45).await;
-        assert_eq!((done.attempts, done.error.as_deref()), (0, None), "{done:?}");
+        assert_eq!(
+            (done.attempts, done.error.as_deref()),
+            (0, None),
+            "{done:?}"
+        );
     });
 }
 
@@ -2456,7 +2478,11 @@ fn a_project_whose_export_directory_is_gone_is_deleted_completely() {
             )
             .await;
         assert_eq!(done.state, DeletionState::Completed, "{done:?}");
-        assert_eq!((done.attempts, done.error.as_deref()), (0, None), "{done:?}");
+        assert_eq!(
+            (done.attempts, done.error.as_deref()),
+            (0, None),
+            "{done:?}"
+        );
         node.assert_purged(project);
     });
 }
@@ -2487,7 +2513,11 @@ fn a_deletion_whose_export_directory_is_gone_completes() {
             .wait_for(id, DeletionState::Completed, Duration::from_secs(3 * 1_800))
             .await;
         assert_eq!(done.state, DeletionState::Completed, "{done:?}");
-        assert_eq!((done.attempts, done.error.as_deref()), (0, None), "{done:?}");
+        assert_eq!(
+            (done.attempts, done.error.as_deref()),
+            (0, None),
+            "{done:?}"
+        );
         let job = node
             .pg
             .export_jobs()
@@ -2612,7 +2642,11 @@ fn a_project_deletion_waiting_at_verified_across_a_sweep_counts_its_late_purge()
             node.sleep(Duration::from_secs(2 * 1_800 + 180)).await;
             let after = node.request(request.id).await;
             let progress = Progress::parse(&after.places);
-            assert_eq!(progress.late, 1, "the late purge is not counted: {}", after.places);
+            assert_eq!(
+                progress.late, 1,
+                "the late purge is not counted: {}",
+                after.places
+            );
             for (table, place) in &progress.tables {
                 assert_eq!(
                     (place.done, place.verified),
@@ -2640,7 +2674,11 @@ async fn land_with_rollups(
 ) {
     let epoch = WalEpoch::from_uuid(Uuid::from_v7_parts(1_700_000_000_000, 8));
     let trace = TraceId::from_bytes([tag; 16]);
-    for table_id in [TableId::SpanCore, TableId::SessionRollup, TableId::UserRollup] {
+    for table_id in [
+        TableId::SpanCore,
+        TableId::SessionRollup,
+        TableId::UserRollup,
+    ] {
         let def = table(table_id);
         let marker = def.kind == crucible_schema::TableKind::Aggregating;
         let has = |name: &str| def.column(name).is_some();

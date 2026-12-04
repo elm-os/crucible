@@ -112,6 +112,7 @@ impl Lifecycle {
             telemetry,
             subjects,
             exports: self.objects.clone(),
+            server: self.node.epoch(),
         });
     }
 }

@@ -51,7 +51,7 @@ use std::time::Duration;
 use crucible_control::LeaseName;
 use crucible_env::TelemetryStore;
 use crucible_jobs::{Cadence, Job, JobResult, LeaderCtx};
-use crucible_records::ProjectId;
+use crucible_records::{ProjectId, WalEpoch};
 use futures::future::BoxFuture;
 
 pub use config::{LifecycleConfig, Mutant};
@@ -90,7 +90,7 @@ pub trait Subjects: fmt::Debug + Send + Sync {
 }
 
 /// What the leader jobs act on: the telemetry store, the project salts that a deletion by user hashes its
-/// subject with, and the object store that holds export files when the deployment has one.
+/// subject with, the object store that holds export files when the deployment has one, and which server they run on.
 #[derive(Clone, Debug)]
 pub struct LeaderStores {
     /// The telemetry store.
@@ -99,6 +99,9 @@ pub struct LeaderStores {
     pub subjects: Arc<dyn Subjects>,
     /// Where export files are, when the deployment has an object store; `None` keeps them on the nodes' disks.
     pub exports: Option<crucible_export::ExportObjects>,
+    /// The WAL epoch of this server, which names it in the error of a deletion request that a removal from its own
+    /// disk, or the object store's refusal to it, holds up.
+    pub server: WalEpoch,
 }
 
 /// Where the leader jobs find their stores. A node opens its telemetry store after its jobs start, and may
@@ -166,6 +169,7 @@ fn leader(
                         telemetry: stores.telemetry,
                         subjects: stores.subjects,
                         exports: stores.exports,
+                        server: stores.server,
                         config,
                     }),
                 ),

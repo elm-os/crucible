@@ -24,9 +24,16 @@ A project has three settings, all in days. Project admins change them in **Setti
   success, as one that started more than 400 days ago is
   ([sending traces](../guides/sending-traces.md#what-an-acknowledgement-means)), so expired data is not stored
   again. Every server applies a changed setting within 5 seconds.
-- The retention job runs hourly on the server that holds the `lifecycle` lease. It drops whole partitions where it
-  can and deletes the expired rows of the rest, at day boundaries in UTC. ClickHouse removes deleted rows from
-  storage within 24 hours.
+- The retention job runs hourly on the server that holds the `lifecycle` lease, at day boundaries in UTC. It drops a
+  whole partition only when every project with rows in it has expired there and no project that keeps data there can
+  still write a row into it: a server that was behind can ship a span late, and ingest takes a span that started up
+  to `ingest.max_event_age` (400 days) before it arrived. So the partition must end more than `ingest.max_event_age`
+  before now, and before each live project that keeps data there was made, with an hour on each side for server
+  clocks, and every running server's clock must be within 30 minutes of the Postgres server's clock. Everywhere else
+  the job deletes the expired projects' rows, which keeps every row that lands later. Each partition is deleted once,
+  and ClickHouse removes the deleted rows from storage, which gives their space back, within 24 hours. With the
+  default `ingest.max_event_age`, retention deletes rows rather than dropping partitions in practice; a lower
+  `ingest.max_event_age` lets it drop partitions sooner.
 
 ## Deletion requests
 
@@ -51,7 +58,7 @@ A request moves through these states, which the settings page shows with the pla
 | `logged` | Deleting | Every server has recorded it; the deletes are running |
 | `applied` | Deleted | Every place reports its delete done, and the data is gone from every read, the SQL workspace included |
 | `verified`, `completed` | Removed | Each place was counted again and is empty, and the deleted rows are removed from storage |
-| `failed` | Failed | A step ran out of attempts; the server log says which. Some of the data may be readable again. A project deletion still finishes once no table holds a row of the project ([the purge sweep](#the-purge-sweep)) |
+| `failed` | Failed | A step ran out of attempts; the request's `error` says which and what to do, and so does the server log. Some of the data may be readable again. A project deletion still finishes once no table holds a row of the project ([the purge sweep](#the-purge-sweep)) |
 
 The places a request reaches are the span tables, the trace heads and trace statistics, the session and user
 rollups, the four fact tables (scores, tags, flags, corrections), the MCP operations and their arguments and
@@ -59,7 +66,19 @@ results, export files made before the request, which expire and are removed (fro
 expiry is recorded, when export files are kept there), and with an object store, the uses of media by the traces
 deleted: media follow `payload_retention_days`, and an object is removed once nothing uses it
 ([media](media.md#deletion-and-retention)). The minute rollups that power charts and alerts, and the hourly rollup
-of MCP calls, hold counts with no user, session or content, and are kept, unless the whole project is deleted.
+of MCP calls, hold counts with no user, session or content, and are kept, unless the whole project is deleted. A
+deletion by session removes the session's rollup rows on every day that holds them, and a deletion by user the
+user's, also where an earlier deletion removed the spans of those days.
+
+A request is `completed` once the server that holds the `lifecycle` lease has removed everything it can reach: the
+rows in Postgres, the export files' objects when export files are kept in an object store, and the export files on
+its own disk. A project directory that its disk does not hold has nothing to remove. Without an object store, an
+export file is on the disk of the server that wrote it, and every server removes the files on its own disk whose
+export expired or was removed: within 10 minutes while it runs, and when it starts again after a stop. Such a file is not reachable through Crucible once its export has expired or is gone. A removal
+that keeps failing ends the request as `failed` after 8 attempts, with an `error` that names the server by its WAL
+epoch, what it could not remove and what to do; `attempts` never goes past 8. After a failed request of kind
+`trace`, `user` or `session`, fix what the error names and ask for the deletion again: the new request removes what
+this one could not.
 
 A request also reaches data that is not in ClickHouse yet. Spans received before the request that still wait in a
 server's write-ahead log, because ClickHouse was slow or unreachable, are dropped before they are sent, and the
@@ -149,12 +168,15 @@ deletion makes in the same transaction:
    that a server that cannot reach Postgres keeps accepting the keys it last loaded, the project's revoked keys among
    them, under `auth.pg_outage_mode = "fail_open"` (the default): check that every server reaches Postgres. The
    `error` goes once the request is `verified`.
-5. Then the project's export files and every object left under its key prefix are removed, and so are its rows in
-   Postgres: memberships, alert rules with their state and history, notification channels with their sealed secrets,
-   saved queries, SQL runs, exports, the revoked API keys, its retention floor and its salt. The request is
-   `completed`. While the object store refuses, the request stays `verified`, shows the error with how many attempts
-   failed, and the server tries again every 30 seconds: check that the object store is reachable and that the
-   server's credentials may list and delete objects under the project's key prefix.
+5. Then the project's export files on the disk of the server that holds the `lifecycle` lease and every object left
+   under its key prefix are removed, and so are its rows in Postgres: memberships, alert rules with their state and
+   history, notification channels with their sealed secrets, saved queries, SQL runs, exports, the revoked API keys,
+   its retention floor and its salt. The request is `completed`. Export files on another server's disk go at that
+   server's own sweep, as for any deletion ([above](#deletion-requests)). While the object store refuses, the request
+   stays `verified`, shows the error with how many attempts failed, and the server tries again every 30 seconds:
+   check that the object store is reachable and that the server's credentials may list and delete objects under the
+   project's key prefix. After 8 failed attempts the request is `failed`, and once the store answers, the purge sweep
+   finishes it at its next pass.
 
 From the moment of deletion nothing runs for the project: its alert rules are not evaluated, nothing is sent to its
 channels, an export waiting to run ends with `project_deleted`, and the SQL workspace drops the project's ClickHouse
@@ -162,10 +184,11 @@ user at its next pass. The project's row and its deletion requests stay in Postg
 reads them before it sends anything of the project it still holds.
 
 Org owners and admins follow the purge with `GET /api/v1/projects/{project_id}/deletion-requests`, under the deleted
-project's id: the request of kind `project` lists each table with its deletes, as any deletion request does, and the
-place `control_plane` once the Postgres rows are gone. After the request has completed, `late_purges` counts how many
-times a purge deleted rows that landed after the purge, one per partition each time, and `late_purged_at` says when
-it last did; the request stays `completed`. Nobody else can read a deleted project's requests.
+project's id: the request of kind `project` lists each table with its own deletes, as any deletion request does, and
+the place `control_plane` once the Postgres rows are gone. `late_purges` counts how many times a purge of the purge
+sweep deleted rows that landed after the purge, one per partition each time, in any state of the request, and
+`late_purged_at` says when it last did; a completed request stays `completed`. Nobody else can read a deleted
+project's requests.
 
 A project deleted on an earlier version has no such request. After the upgrade, once no server of 0.1.4 or earlier
 runs or has reported within the last day ([below](#rolling-upgrades-from-014-or-earlier)), the server that holds the

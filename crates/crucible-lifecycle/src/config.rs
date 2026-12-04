@@ -34,6 +34,10 @@ pub enum Mutant {
     /// bound, although a live project can still write rows there.
     #[cfg(feature = "test-mutants")]
     DropWithinEventAge,
+    /// Retention drops a partition in which every project with rows has expired without the event-age bound, although
+    /// a project that keeps rows there can still write one.
+    #[cfg(feature = "test-mutants")]
+    RetentionDropWithinEventAge,
     /// The purge sweep never runs, so rows of a deleted project that land after its purge stay.
     #[cfg(feature = "test-mutants")]
     SweepDisabled,
@@ -63,15 +67,15 @@ pub struct LifecycleConfig {
     pub max_attempts: u32,
     /// How far a node's clock may be from the database clock. The retention executor computes its cut-offs this
     /// far behind the database clock, so that it removes no row that a node with a slower clock still serves, and
-    /// a project deletion takes it into the instant before which no project can write, the end of what it may drop.
-    /// While a live node's clock is more than half of it off, a project deletion drops nothing.
+    /// a project deletion and retention take it into the instant before which no project can write, the end of what
+    /// they may drop. While a live node's clock is more than half of it off, neither drops anything.
     pub clock_margin: Duration,
     /// Whether the deployment stores media (an object store is configured): a completed deletion request
     /// then reports the media place `done`, otherwise `not_present`.
     pub media: bool,
     /// `ingest.max_event_age` (contract 1.2): ingest takes no span that starts longer than this before it arrives,
-    /// so a project deletion may drop a partition only where no project can write any more. The binary passes the
-    /// value its ingest runs with.
+    /// so a project deletion may drop a partition only where no project can write any more, and retention only where
+    /// no project that keeps rows there can. The binary passes the value its ingest runs with.
     pub max_event_age: Duration,
     /// How often the purge sweep looks again for rows of each project deleted in the last
     /// [`SWEEP_RECENT`](crate::SWEEP_RECENT); older deletions are looked at every
@@ -152,6 +156,14 @@ impl LifecycleConfig {
     pub(crate) fn drops_within_event_age(&self) -> bool {
         #[cfg(feature = "test-mutants")]
         return self.mutant == Some(Mutant::DropWithinEventAge);
+        #[cfg(not(feature = "test-mutants"))]
+        false
+    }
+
+    /// Whether retention drops partitions without the event-age bound (a seeded defect).
+    pub(crate) fn retention_drops_within_event_age(&self) -> bool {
+        #[cfg(feature = "test-mutants")]
+        return self.mutant == Some(Mutant::RetentionDropWithinEventAge);
         #[cfg(not(feature = "test-mutants"))]
         false
     }

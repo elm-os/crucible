@@ -96,10 +96,10 @@ server's.
 
 Each server reports its clock with its heartbeat, every 5 seconds. While a running server's clock is more than 30
 minutes from the Postgres server's clock, or a server of 0.1.4 or earlier, which reports none, is running, a project
-deletion deletes the project's rows instead of dropping whole partitions, which is slower but correct whatever the
-clocks say. While a project deletion runs, the server that holds the `lifecycle` lease then logs a warning with each
-such server's WAL epoch and how far its clock is off, in seconds. Set the clock right and the next deletion drops
-partitions again.
+deletion and the retention job delete rows instead of dropping whole partitions, which is slower but correct
+whatever the clocks say. While a project deletion runs, the server that holds the `lifecycle` lease then logs a
+warning with each such server's WAL epoch and how far its clock is off, in seconds. Set the clock right and the next
+deletion drops partitions again.
 
 ## Backups
 
@@ -226,6 +226,14 @@ unset or empty, the server logs info and above. The Compose files pass it from t
   memory it may use, at most 1 GiB), 512 MiB of request bytes in flight during ingest and 1 GiB of rows in the
   shipper. At startup it adds them up and logs a warning when they exceed 90% of the memory it may use, with the
   amount to give it. With the defaults, give the container at least 2 GiB.
+- **Export files.** Without an object store, an export's file stays in `data.dir`, under `exports/`, on the server
+  that wrote it. Each server removes the files on its own disk whose export expired, a deletion request expired, or
+  is gone with its project: every 10 minutes, and when it starts. A deletion request completes once the server that
+  holds the `lifecycle` lease has removed the files on its own disk; a server that is stopped removes its files when
+  it starts again, and none of them is reachable through Crucible meanwhile. When a server cannot remove such a file,
+  its log says which and why; a deletion request whose removal keeps failing ends as `failed` after 8 attempts and
+  names the server by its WAL epoch, the file and what to do
+  ([retention and deletion](retention-and-deletion.md#deletion-requests)).
 - **Disk.** The write-ahead log lives in `data.dir`. It grows while ClickHouse is unreachable and shrinks as the
   shipper catches up. When the log is above its high-water mark or the disk is nearly full, ingest answers 503 with
   `Retry-After` instead of accepting what it might not keep.

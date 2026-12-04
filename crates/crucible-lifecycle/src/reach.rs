@@ -3,8 +3,11 @@
 //!
 //! A deletion resolves the traces it selects in pages. Each page becomes deletes by trace id on the tables that
 //! only a trace id reaches. Once every page is planned, the tables that carry the selector's own column
-//! (`user_id` or `session_id`) get one delete per partition by that column. The span tables are among these,
-//! so the spans that the resolution reads are still there while it pages.
+//! (`user_id` or `session_id`) get one delete per partition by that column, in the partitions of the resolved
+//! traces' days. The span tables are among these, so the spans that the resolution reads are still there while it
+//! pages. The rollup of that column (`user_rollup` or `session_rollup`) keeps its rows by key, which can outlive every
+//! span that leads to them, so it also gets a delete in each partition in which it holds rows of the user or the
+//! session itself.
 //!
 //! A deletion by user also reaches the MCP tables by the user's own columns, `user_id` and
 //! `user_subject_hash` ([`identity_reach`]): an MCP operation can carry the user when no span of its trace

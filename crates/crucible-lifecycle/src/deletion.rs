@@ -22,7 +22,8 @@
 //! - it is `applied` when every delete has finished, `verified` when every delete is verified after the mask
 //!   cycle, and `completed` once the places outside ClickHouse are accounted for: for a project deletion, once
 //!   its remaining objects and its control-plane rows are removed too ([`finish`]). A step of those that fails is
-//!   recorded on the request, which stays `verified`, and the next run tries again;
+//!   recorded on the request, which stays `verified`, with one more failed attempt, and the next run tries again;
+//!   the attempt that reaches `max_attempts` ends the request as failed, and the count never climbs past that;
 //! - it is `failed` when one of its actions was given up. A failed project deletion is finished by the purge sweep
 //!   once it finds no row of the project in any table.
 //!
@@ -42,24 +43,25 @@ use crucible_env::StoreError;
 use crucible_export::FilesError;
 use crucible_jobs::{JobError, JobResult, LeaderCtx};
 use crucible_plan::{
-    DELETION_TRACES_PAGE, Row, TRACE_ID_LIST_CHUNK, TraceSelector, Value, deletion_issuers,
-    deletion_traces, lifecycle_column,
+    CmpOp, DELETION_TRACES_PAGE, Literal, Pred, Row, TRACE_ID_LIST_CHUNK, TraceSelector, Value,
+    deletion_issuers, deletion_traces, lifecycle_column, lifecycle_oldest,
 };
 use crucible_records::{
-    DeletionRequestId, DeletionState, PartitionId, ProjectId, ProjectScope, TableId, Timestamp,
-    TraceId, WalEpoch,
+    DeletionRequestId, DeletionState, PartitionId, ProjectId, ProjectScope, TableId, TimeWindow,
+    Timestamp, TraceId, WalEpoch,
 };
+use crucible_schema::route;
 use serde::{Deserialize, Serialize};
 
-use crate::actions::{self, LANDED_AGAIN, Place, Shared, advance, planned};
+use crate::actions::{self, LANDED_AGAIN, Place, SWEPT, Shared, advance, planned};
 use crate::config::LifecycleConfig;
 use crate::detail::{Detail, subject_hash, subject_hex};
-use crate::partitions::{days_spanned, partition_window, partitions_of_days};
+use crate::partitions::{day_of, days_spanned, partition_window, partitions_of_days};
 use crate::reach::{
     CONTROL_PLANE, EXPORT_FILES, MEDIA, OTHER_PLACES, Reach, final_reach, identity_reach,
     page_reach, project_reach,
 };
-use crate::sweep::with_note;
+use crate::sweep::{next_pass_within, with_note};
 
 /// The most pages of traces one run resolves for one request.
 const MAX_PAGES_PER_RUN: usize = 20;
@@ -117,9 +119,9 @@ pub struct Progress {
     /// For a project deletion: the last partition probed of the next table, when a run's probes ran out in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probed: Option<String>,
-    /// For a project deletion that has ended: how many times a purge deleted rows of the project that reached the
-    /// telemetry store after the purge, one per partition each time. The deletion executor counts each purge of the
-    /// purge sweep as it finishes.
+    /// For a project deletion: how many times a purge of the purge sweep deleted rows of the project that reached the
+    /// telemetry store after the purge, one per partition each time, in any state of the request. The deletion
+    /// executor counts each as it finishes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub late: u32,
     /// When such a purge last deleted rows, in microseconds since the epoch.
@@ -153,11 +155,15 @@ impl Progress {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".to_owned())
     }
 
+    /// The places of the request's own deletes and drops. The purges that the purge sweep plans count in `late`
+    /// instead, as they delete rows, so places that are verified stay verified whatever lands later.
     fn count(&mut self, actions: &[LifecycleAction]) {
         self.tables.clear();
         for action in actions {
             // A project deletion also drops partitions; a drop is verified when it returns.
-            if !matches!(action.kind, ActionKind::Delete | ActionKind::Drop) {
+            if !matches!(action.kind, ActionKind::Delete | ActionKind::Drop)
+                || action.key.starts_with(SWEPT)
+            {
                 continue;
             }
             let place = self
@@ -176,6 +182,23 @@ impl Progress {
             }
         }
     }
+}
+
+/// The rollup that a request reaches by its own column, with that column and the request's value of it:
+/// `user_rollup` for a deletion by user and `session_rollup` for a deletion by session (contract 13.4).
+fn own_rollup(selector: &DeletionSelector) -> Option<(TableId, (&'static str, &str))> {
+    match selector {
+        DeletionSelector::User { user_id, .. } => Some((TableId::UserRollup, ("user_id", user_id))),
+        DeletionSelector::Session(session_id) => {
+            Some((TableId::SessionRollup, ("session_id", session_id)))
+        }
+        DeletionSelector::Traces(_) | DeletionSelector::Project => None,
+    }
+}
+
+/// One more failed attempt of a deletion request: the count never climbs past `max_attempts` (contract 13.3).
+pub(crate) fn one_more(attempts: u32, config: &LifecycleConfig) -> u32 {
+    attempts.saturating_add(1).min(config.max_attempts)
 }
 
 /// Whether every live node satisfies `ok` with its acknowledgement. No live node at all is not enough: the
@@ -218,7 +241,8 @@ fn made_at(project: ProjectId) -> Timestamp {
 }
 
 /// The oldest instant at which a project, live now or made later, can still write a row: the latest end of a
-/// partition that a project deletion may drop (contract 13.4).
+/// partition that a project deletion may drop (contract 13.4), and, over the projects that keep rows of a partition,
+/// of one that retention may drop (contract 13.2).
 ///
 /// Ingest refuses a span that starts more than `ingest.max_event_age` before it arrives (contract 1.2), and spans
 /// place every row: each table holds a row at the start of a span its project sent, a fact at the start of its target,
@@ -259,7 +283,7 @@ pub(crate) struct Purges {
 /// Whether every node of `live` reported, at its latest heartbeat, a clock within half of `margin` of the database
 /// clock. The drop rule ([`write_horizon`]) holds while every clock is within the margin, so a node whose clock is
 /// further off, or that reports none (a version before nodes reported their clocks), keeps every partition from
-/// being dropped: the purge deletes the project's rows instead, which is correct whatever the clocks say. So does a
+/// being dropped: the purge, and retention, delete rows instead, which is correct whatever the clocks say. So does a
 /// registry without a live node, in which no clock was checked: the leader itself heartbeats, so such a registry has
 /// not been written yet.
 pub(crate) fn clocks_agree(live: &[Node], margin: Duration) -> Result<(), Vec<&Node>> {
@@ -487,7 +511,7 @@ impl Executor<'_> {
             "a deletion request failed and needs an operator; its row and its actions are kept"
         );
         request.state = DeletionState::Failed;
-        request.attempts = request.attempts.saturating_add(1);
+        request.attempts = one_more(request.attempts, &self.shared.config);
         request.error = Some(why);
         self.save(request).await
     }
@@ -628,18 +652,71 @@ impl Executor<'_> {
             );
         }
         let days: BTreeSet<u32> = progress.days.iter().copied().collect();
-        let mut actions = self.deletes(
-            request,
-            "final",
-            &final_reach(&request.selector),
-            &days,
-            &[],
-            &[],
-        );
+        // The rollup of the request's own column keeps its rows by key, which can outlive every span that leads to
+        // them, as when a deletion by user removed the spans of a session before the session's deletion: it is reached
+        // on its own days as well as on the days of the resolved traces.
+        let rollup = own_rollup(&request.selector).map(|(table, _)| table);
+        let (own, rest): (Vec<Reach>, Vec<Reach>) = final_reach(&request.selector)
+            .into_iter()
+            .partition(|place| Some(place.table) == rollup);
+        let mut actions = self.deletes(request, "final", &rest, &days, &[], &[]);
+        if !own.is_empty() {
+            let mut reached = days.clone();
+            reached.extend(self.rollup_days(&request.selector, scope).await?);
+            actions.extend(self.deletes(request, "final", &own, &reached, &[], &[]));
+        }
         actions.extend(identity);
         progress.planned = true;
         request.error = None;
         self.record(request, progress, actions, &[]).await
+    }
+
+    /// The UTC days on which the rollup of the request's own column ([`own_rollup`]) holds rows of it, whatever their
+    /// arrival: one day of each partition that holds some, read from the rollup itself, one read per such partition
+    /// and one more. On a cluster each read goes to every replica.
+    async fn rollup_days(
+        &self,
+        selector: &DeletionSelector,
+        scope: ProjectScope,
+    ) -> Result<BTreeSet<u32>, JobError> {
+        let mut days = BTreeSet::new();
+        let Some((table, (name, value))) = own_rollup(selector) else {
+            return Ok(days);
+        };
+        let failed = |what: String| {
+            JobError::Failed(format!("the read of the days of {} {what}", table.name()))
+        };
+        let column =
+            lifecycle_column(table, name).ok_or_else(|| failed(format!("has no {name}")))?;
+        let granularity = self.shared.config.granularity;
+        let mut from = Timestamp::EPOCH;
+        while let Ok(window) = TimeWindow::new(from, Timestamp::MAX_EXCLUSIVE) {
+            let pred = Pred::Cmp(column, CmpOp::Eq, Literal::from(value));
+            let plan = lifecycle_oldest(scope, table, window, pred)
+                .map_err(|error| failed(format!("was refused: {error}")))?
+                .on_every_replica();
+            let rows = match self.shared.telemetry.execute(plan).await {
+                Ok(stream) => stream.rows().await,
+                Err(error) => Err(error),
+            }
+            .map_err(|error| failed(format!("failed: {error}")))?;
+            let Some(oldest) = crate::retention::oldest(&rows) else {
+                break;
+            };
+            let Some(day) = day_of(oldest) else {
+                break;
+            };
+            days.insert(day);
+            // The next read starts where the partition of that day ends.
+            let next = route(table, granularity, oldest)
+                .ok()
+                .and_then(|partition| partition_window(table, granularity, partition));
+            match next {
+                Some(next) if next.to() > from => from = next.to(),
+                _ => break,
+            }
+        }
+        Ok(days)
     }
 
     /// One page of the traces `selector` resolves, after the trace `after`.
@@ -959,7 +1036,7 @@ impl Executor<'_> {
         table: TableId,
         error: &StoreError,
     ) -> JobResult {
-        request.attempts = request.attempts.saturating_add(1);
+        request.attempts = one_more(request.attempts, &self.shared.config);
         tracing::warn!(
             request = %request.id, project = %request.project_id, table = table.name(), %error,
             attempts = request.attempts,
@@ -973,15 +1050,39 @@ impl Executor<'_> {
         self.save(request).await
     }
 
-    /// A step of a request whose telemetry is verified failed (contract 13.3, step 8): the request stays `verified`
-    /// and records it, with one more failed attempt, so that the list of deletion requests shows why, and the next
-    /// run tries again.
+    /// A step of a request whose telemetry is verified failed (contract 13.3, step 8). While the control store is
+    /// unavailable or a transaction lost a race, the request stays as it is and the next run tries again. Any other
+    /// failure, such as a removal that failed, stays `verified` and records it with one more failed attempt, so that
+    /// the list of deletion requests shows why, and the next run tries again; the attempt that reaches
+    /// `max_attempts` ends the request as failed, with what to do.
     async fn retry(&self, request: &mut DeletionRequest, error: &JobError) -> JobResult {
+        if let JobError::Store(store) = error
+            && (store.is_retryable() || *store == TxError::CommitUnknown)
+        {
+            return Err(error.clone());
+        }
+        let config = &self.shared.config;
+        if request.attempts.saturating_add(1) >= config.max_attempts {
+            let next = if request.selector == DeletionSelector::Project {
+                format!(
+                    "once that is fixed, the purge sweep finishes this deletion at its next pass, within {}",
+                    next_pass_within(config, request.requested_at, self.ctx.env.clock.wall_now())
+                )
+            } else {
+                "once that is fixed, ask for this deletion again: the new request removes what this one could not"
+                    .to_owned()
+            };
+            let why = format!(
+                "{error}; this failed {} times, so the request ended as failed: {next}",
+                config.max_attempts
+            );
+            return self.fail(request, why).await;
+        }
         let why = format!(
             "{error}; the server tries again every {} s",
-            self.shared.config.deletion_every.as_secs()
+            config.deletion_every.as_secs()
         );
-        request.attempts = request.attempts.saturating_add(1);
+        request.attempts = one_more(request.attempts, config);
         // Once per failure that repeats, rather than at every run.
         if request.error.as_deref() == Some(why.as_str()) {
             tracing::debug!(request = %request.id, %error, attempts = request.attempts, "the last step of a deletion request failed again");
@@ -1090,11 +1191,14 @@ impl Executor<'_> {
 }
 
 /// Step 8 of a request whose telemetry is verified (contract 13.3): the export files made before it are expired and
-/// removed, and a project deletion then removes the project's objects and control-plane rows. The media uses of the
-/// request's traces went with each page, and their objects go with the media collector's next run; without an object
-/// store there is no media. Comments have no store yet. A place that is not there is reported as not present, so that
-/// the request's status says what was and was not reached. Every step can run again: on an error the stored request
-/// is as it was, and the caller records the error and tries again.
+/// removed, and a project deletion then removes the project's objects and control-plane rows. The request completes
+/// once the server that holds the `lifecycle` lease has removed everything it can reach: the rows in Postgres, the
+/// objects in the object store when the deployment has one, and the export files on its own disk. The export files
+/// on another server's disk go at that server's own sweep of its export files, within one sweep interval while it
+/// runs and at its start after a stop. The media uses of the request's traces went with each page, and their objects
+/// go with the media collector's next run; without an object store there is no media. Comments have no store yet. A
+/// place that is not there is reported as not present, so that the request's status says what was and was not
+/// reached. Every step can run again: on an error the caller records it and tries again.
 pub(crate) async fn finish(
     ctx: &LeaderCtx,
     shared: &Shared,
@@ -1116,28 +1220,28 @@ pub(crate) async fn finish(
     Ok(())
 }
 
-/// Expires the exports of the project that were created before the request and removes their files from this node
-/// (contract 13.4). The expiry is a fenced write; a file on another node goes at that node's next sweep. Files on the
-/// object store go once the expiry has committed, because the transaction must not wait on the store; what that
-/// misses, the exports sweep removes, and for a project deletion the removal of the project's objects that follows.
+/// Expires the exports of the project that were created before the request, so their downloads answer
+/// `export_expired`, then removes the files on this server's disk that no export needs any more (contract 13.4): the
+/// expired ones among them. The expiry is a fenced write that commits first, and the files are found again from the
+/// disk at each attempt, so a removal that failed is tried again by the next run. A project directory that this
+/// server's disk does not have holds nothing to remove. A file on another server's disk goes at that server's own
+/// sweep. Files on the object store go once the expiry has committed, because the transaction must not wait on the
+/// store; what that misses, the exports sweep removes, and for a project deletion the removal of the project's
+/// objects that follows.
 async fn purge_exports(ctx: &LeaderCtx, shared: &Shared, request: &DeletionRequest) -> JobResult {
-    let disk = Arc::clone(&ctx.env.disk);
     let now = ctx.env.clock.wall_now();
     let (project_id, requested_at) = (request.project_id, request.requested_at);
-    let purged = ctx
+    let expired = ctx
         .fenced(move |tx| {
             Box::pin(async move {
-                crucible_export::purge(tx, disk.as_ref(), project_id, requested_at, now)
+                tx.export_jobs()
+                    .expire_before(project_id, requested_at, now)
                     .await
-                    .map_err(|error| match error {
-                        FilesError::Store(error) => error,
-                        other => TxError::Unavailable(other.to_string()),
-                    })
             })
         })
         .await?;
     if let Some(objects) = &shared.exports
-        && let Err(error) = objects.remove(&purged.expired).await
+        && let Err(error) = objects.remove(&expired).await
     {
         tracing::warn!(
             %error,
@@ -1145,6 +1249,20 @@ async fn purge_exports(ctx: &LeaderCtx, shared: &Shared, request: &DeletionReque
             "removing the export files of a deletion from the object store failed; the exports sweep removes them, \
              or for a project deletion the removal of the project's objects"
         );
+    }
+    let swept = crucible_export::sweep_project(ctx.store(), ctx.env.disk.as_ref(), project_id, now)
+        .await
+        .map_err(|error| match error {
+            FilesError::Store(error) => JobError::Store(error),
+            other => JobError::Failed(format!(
+                "the server with WAL epoch {} could not remove the export files of this deletion from its data \
+                 directory ({other}); give the server's process write access to that file and its directory, or \
+                 remove the file yourself",
+                shared.server
+            )),
+        })?;
+    if swept.files > 0 {
+        tracing::info!(request = %request.id, project = %project_id, files = swept.files, "removed the export files of a deletion from this server's disk");
     }
     Ok(())
 }
@@ -1161,9 +1279,10 @@ async fn purge_project(ctx: &LeaderCtx, shared: &Shared, request: &DeletionReque
             .await
             .map_err(|error| {
                 JobError::Failed(format!(
-                    "the object store refused to remove the deleted project's objects under {} ({error}); check \
-                     that the object store is reachable and that the server's credentials may list and delete \
-                     objects under that prefix",
+                    "the server with WAL epoch {} could not remove the deleted project's objects under {}: the object \
+                     store refused ({error}); check that the object store is reachable and that the server's \
+                     credentials may list and delete objects under that prefix",
+                    shared.server,
                     objects.project_root(request.project_id)
                 ))
             })?;

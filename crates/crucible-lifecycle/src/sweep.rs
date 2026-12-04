@@ -17,8 +17,9 @@
 //! rows when it runs, and one whose delete has run is sent again. The deletion executor sends it at its next run, as
 //! the delete of the project's rows or as the drop of a partition that no project can write to, and verifies it.
 //! While a project deletion still finds where the project's rows are, the sweep looks at the tables it has passed. A
-//! request that has completed stays completed, and the executor counts each of these late purges that deleted rows,
-//! with the time of the last. A request that failed is finished here once a pass checked every table, no
+//! request that has completed stays completed, and the executor counts each of these late purges that deleted rows on
+//! the request, in whatever state it is, with the time of the last. A request that failed is finished here once a pass
+//! checked every table, no
 //! table holds a row of its project and each of its deletes is removed from storage: its objects and control-plane
 //! rows go, and it completes.
 //!
@@ -45,7 +46,7 @@ use crucible_records::{DeletionState, PartitionId, ProjectId, TableId, Timestamp
 
 use crate::actions::{self, Place, Shared, planned};
 use crate::config::LifecycleConfig;
-use crate::deletion::{MAX_PROBES_PER_RUN, Progress, find, finish};
+use crate::deletion::{MAX_PROBES_PER_RUN, Progress, find, finish, one_more};
 use crate::detail::Detail;
 use crate::reach::project_reach;
 use crate::retention::Schedule;
@@ -138,7 +139,7 @@ pub(crate) async fn run(ctx: LeaderCtx, shared: Arc<Shared>) -> JobResult {
                 Ok(()) => {}
                 Err(JobError::LeaseLost) => return Err(JobError::LeaseLost),
                 // The request says why and the next pass looks again; the other projects are not held back.
-                Err(error) => record(&ctx, request, &error, every).await?,
+                Err(error) => record(&ctx, config, request, &error, every).await?,
             }
             last = request.deletion_seq;
         }
@@ -291,15 +292,16 @@ pub(crate) fn with_note(error: Option<&str>, prefix: &str, note: Option<&str>) -
 }
 
 /// Records on a project deletion that the sweep could not look at its project, or not finish it: one more failed
-/// attempt and the error ([`with_sweep`]), which the list of deletion requests shows. The next pass looks again,
-/// within `every`.
+/// attempt, up to `max_attempts`, and the error ([`with_sweep`]), which the list of deletion requests shows. The next
+/// pass looks again, within `every`.
 async fn record(
     ctx: &LeaderCtx,
+    config: &LifecycleConfig,
     request: &DeletionRequest,
     error: &JobError,
     every: Duration,
 ) -> JobResult {
-    let attempts = request.attempts.saturating_add(1);
+    let attempts = one_more(request.attempts, config);
     tracing::warn!(
         request = %request.id, project = %request.project_id, %error, attempts,
         "the purge sweep could not look at a deleted project; its next pass looks again"
@@ -410,7 +412,7 @@ async fn sweep(
         ..request.clone()
     };
     if !unchecked.is_empty() {
-        row.attempts = request.attempts.saturating_add(1);
+        row.attempts = one_more(request.attempts, &shared.config);
         row.error = Some(with_unchecked(request.error.as_deref(), &unchecked, every));
         let tables: Vec<&str> = unchecked.iter().map(|(table, _)| table.name()).collect();
         tracing::warn!(

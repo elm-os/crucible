@@ -152,6 +152,9 @@ pub enum Mutant {
     /// A project deletion drops a partition in which every project with rows is deleted without the event-age
     /// bound, although a live project can still write rows there.
     DropWithinEventAge,
+    /// Retention drops a partition in which every project with rows has expired without the event-age bound, although
+    /// a project that keeps rows there can still write one.
+    RetentionDropWithinEventAge,
     /// The purge sweep never runs.
     SweepDisabled,
     /// The purge sweep removes the rows it finds without the project predicate: it drops their partition.
@@ -695,7 +698,11 @@ impl Audited {
             (late.lsn, trace, span)
         };
         // No request selects retention's late frames: they name a user and a session of their own.
-        let who = if by_retention { "late-retention" } else { "late" };
+        let who = if by_retention {
+            "late-retention"
+        } else {
+            "late"
+        };
         let spans = Spans {
             project: self.projects[1],
             trace: TraceId::from_bytes(u128::from(trace).to_be_bytes()),
@@ -1127,7 +1134,8 @@ impl World {
         state.watermark = lsn;
     }
 
-    fn source(&self) -> LeaderSource {
+    /// The stores of the leader jobs of the node whose WAL epoch is `server`.
+    fn source(&self, server: WalEpoch) -> LeaderSource {
         let stores = LeaderStores {
             telemetry: Arc::new(Audited {
                 ch: self.ch.clone(),
@@ -1144,6 +1152,7 @@ impl World {
                 ledger: Arc::clone(&self.ledger),
             }),
             exports: None,
+            server,
         };
         Arc::new(move || Some(stores.clone()))
     }
@@ -1188,7 +1197,7 @@ async fn node(sim: &Sim, world: World, n: usize, faulty_until: u64, end: u64) {
         });
         let mut registry = Registry::new();
         registry.register(node_job(state, &world.config));
-        for job in leader_jobs(&world.source(), world.config) {
+        for job in leader_jobs(&world.source(log.epoch), world.config) {
             registry.register(job);
         }
         let mut running = registry.start(&host.env, Some(control), &name);
@@ -1421,18 +1430,21 @@ async fn ingest(world: World, rng: Arc<dyn Rng>, today: u32, until: u64) {
 }
 
 /// Deletes the third project at `at`, as `DELETE projects/{id}` does: in one transaction its row is marked deleted
-/// and its project deletion request made (contract 13.4). A call that fails is sent again; one whose commit has an
-/// unknown outcome is decided by what is stored.
-async fn delete_project(world: World, rng: Arc<dyn Rng>, at: u64) {
+/// and its project deletion request made (contract 13.4). While no server is up, it waits for one, as a client of the
+/// API does, until `until`; a call that fails is sent again, up to 60 calls, and one whose commit has an unknown
+/// outcome is decided by what is stored.
+async fn delete_project(world: World, rng: Arc<dyn Rng>, at: u64, until: u64) {
     let clock = &world.database.clock;
     clock.sleep_until(Instant::from_nanos(at)).await;
     let id = world.projects[2];
-    for _ in 0..60 {
+    let mut calls = 0;
+    while calls < 60 && clock.now().nanos() < until {
         let ready = world.ready();
         let Some((_, up)) = ready.get(below(rng.as_ref(), ready.len() as u64) as usize) else {
             clock.sleep(Duration::from_secs(1)).await;
             continue;
         };
+        calls += 1;
         let now = up.clock.wall_now();
         let request = DeletionRequest::project(
             DeletionRequestId::from_uuid(Uuid::from_v7_parts(
@@ -2405,6 +2417,9 @@ fn config(mutant: Option<Mutant>) -> LifecycleConfig {
         Some(Mutant::DropWithinEventAge) => {
             config.with_mutant(crucible_lifecycle::Mutant::DropWithinEventAge)
         }
+        Some(Mutant::RetentionDropWithinEventAge) => {
+            config.with_mutant(crucible_lifecycle::Mutant::RetentionDropWithinEventAge)
+        }
         Some(Mutant::SweepDisabled) => {
             config.with_mutant(crucible_lifecycle::Mutant::SweepDisabled)
         }
@@ -2532,7 +2547,7 @@ async fn simulate(sim: Sim, options: Options) -> Outcome {
             sim.rng("lifecycle-sim/requests"),
             faulty_until
         ),
-        delete_project(world.clone(), delete_rng, delete_at),
+        delete_project(world.clone(), delete_rng, delete_at, end),
         after_completion(
             world.clone(),
             sim.rng("lifecycle-sim/after-completion"),

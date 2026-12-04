@@ -88,7 +88,34 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   that failed for good is finished by the purge sweep once no table holds a row of the project and the rows its
   deletes hid are removed from storage: its objects and its rows in Postgres go, and the request completes.
 - While the object store refuses, a project deletion whose telemetry is removed stays `verified`, shows the error and
-  the failed attempts, and the server tries again every 30 seconds.
+  the failed attempts, and the server tries again every 30 seconds, up to 8 attempts; then the request is `failed`,
+  and once the store answers, the purge sweep finishes it at its next pass.
+- Retention keeps a row that a live project writes late into a partition whose other rows have expired. In 0.1.4 the
+  retention job dropped a partition once every project with rows in it had expired there, so a row that arrived
+  later, such as a span that a server that was behind shipped late, went with the drop. Retention now drops a
+  partition only when no project that keeps data there can still write into it: the partition ends more than
+  `ingest.max_event_age` before now and before each such live project was made, with an hour on each side for server
+  clocks, and every running server's clock is within 30 minutes of the Postgres server's clock. Everywhere else it
+  deletes the expired rows, once per partition, and ClickHouse removes them from storage within 24 hours. With the
+  default `ingest.max_event_age` of 400 days retention deletes rather than drops in practice; a lower
+  `ingest.max_event_age` lets it drop partitions sooner.
+- A deletion request completes once the server that holds the `lifecycle` lease has removed everything it can reach:
+  the rows in Postgres, the export files' objects when an object store keeps them, and the export files on its own
+  disk, where a project directory that the disk does not hold is nothing to remove. In 0.1.4 a deletion whose export
+  file was on another server's disk, or whose export directory was gone, stayed `verified` with the error "the control
+  plane is unavailable: the exports directory failed: not found" and a failed attempt every 30 seconds. Each server
+  removes the export files on its own disk whose export expired or is gone, within 10 minutes while it runs and when
+  it starts.
+- A removal that keeps failing ends a deletion request as `failed` after 8 attempts, and `attempts` never goes past
+  8. Its `error` names the server by its WAL epoch, the file or the object store's key prefix it could not remove, and
+  what to do: once that is fixed, the purge sweep finishes a project deletion at its next pass, and a deletion of
+  another kind is asked for again.
+- A deletion by session removes the session's `session_rollup` rows on every day that holds them, and a deletion by
+  user the user's `user_rollup` rows, also where an earlier deletion removed the spans of those days. In 0.1.4 a
+  deletion by session that followed a deletion by user of the session's traces left the session's rollup rows of the
+  days whose spans were gone, and a deletion by user after a deletion by session did the same to the user's.
+- A project deletion counts every purge of the purge sweep that deleted rows in `late_purges`, also while it waits at
+  `verified`, and its places count its own deletes only, so a completed request shows every table verified.
 - During a rolling upgrade from 0.1.4 or earlier, which cannot read a project deletion request, no such request is
   made while a server of those versions runs or has reported within the last day: the deleted project's list of
   deletion requests shows it as pending and names each server it waits for, running or with the time of its last
