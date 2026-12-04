@@ -178,10 +178,10 @@ only as the table says. **Removed by** names the project's
 
 | Field | Leaves your server | Crucible keeps | Removed by | Where senders differ |
 |---|---|---|---|---|
-| Method, tool name, JSON-RPC id, outcome, error class and subclass, JSON-RPC code, duration, protocol era and version, transport, result type, content block counts | Always | As sent, on the MCP operation | **Keep data for** | Go sends the JSON-RPC id only through `Transport` or `Handler` of its `Instrumentation` |
+| Method, tool name, JSON-RPC id, outcome, error class, JSON-RPC code, duration, protocol era and version, transport, result type, content block counts | Always | As sent, on the MCP operation | **Keep data for** | Go sends the JSON-RPC id only through `Transport` or `Handler` of its `Instrumentation`. An error subclass comes only from an SDK, when a handler gives one |
 | Server name, version and deploy id | Always; the deploy id when one is set | As sent | **Keep data for** | |
 | Client name and version, as the client reports them | Always | As sent | **Keep data for** | Python also sends a hash of the client's capabilities |
-| Request and response sizes | Always | As sent | **Keep data for** | The SDKs send the request size on HTTP, from `Content-Length`; only the proxy sends both, measured |
+| Request and response sizes | The request size on HTTP; both sizes from the proxy | As sent | **Keep data for** | The SDKs take the request size from `Content-Length`; the proxy measures both messages, on stdio too |
 | User agent | On HTTP | As sent, at most 512 bytes | **Keep data for** | Python's `identity="none"` stops it; no other option does |
 | Client address | Only its /24 (IPv4) or /48 (IPv6) prefix | The prefix | **Keep data for** | Python sends it on HTTP, except with `identity="none"`, and `crucible proxy http` always, whatever `--identity` says. TypeScript, Go and Rust never send it |
 | Session id | Only as the first 16 bytes of its SHA-256 | The hash | **Keep data for** | |
@@ -190,7 +190,8 @@ only as the table says. **Removed by** names the project's
 | Issuer and subject of a token | By default for a token the hosting server verified, in Python and Go | The issuer raw; the subject only as a keyed hash (HMAC-SHA256 with a per-project salt, 16 bytes), the raw subject discarded | **Keep data for** | TypeScript and Rust send them only from the identify hook or call; the proxy only with `--identity claims` or `verified` |
 | User id and tenant | Opt-in: the identify hook or call | Raw, and the user id on the span too | **Keep data for** | The proxy sends no user id, and a tenant claim only with `--identity` |
 | Handle id | Opt-in: `handleParams` or the identify hook; scrubbed, at most 256 bytes | As sent | **Keep data for** | Go's `NoIdentity` and Rust's `no_identity` still send a handle id from `HandleParams` or `handle_params`. Python and Go cut a handle id from the identify hook without scrubbing it |
-| Tool listings | Each `tools/list` answer: tool names and full schemas | Each tool's name and a hash of its schema | **Keep data for**, counted from its last listing | Only TypeScript sends them |
+| Tool listings | Each `tools/list` answer: tool names and full schemas | Each tool's name and a hash of its schema | Hidden by **Keep data for**, counted from its last listing | Only TypeScript sends them |
+| Resource URI of a `resources/*` request | From TypeScript: the raw URI, unscrubbed | As sent, as the operation's target | **Keep data for** | Python, Go, Rust and the proxy do not send it |
 | Arguments and results | Opt-in per tool, by a capture rule: sampled, scrubbed, cut at 16 KiB per field by default | Beside the operation, as the tool span's input and output, and the first 1,024 bytes of each as the span's preview | **Keep MCP arguments and results for**, **Keep inputs and outputs for**, and **Keep data for** (the preview) | A rule records both by default in TypeScript, Python and the proxy, and only what it sets in Go and Rust. TypeScript records the whole result but its `requestState`; the others its content, structured content and `isError`. Python also replaces the values under `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `requestState` keys; Go and Rust run their custom scrub hook |
 | State of a multi-round request | Only as a keyed hash (HMAC-SHA256 with the sender's secret key, 16 bytes) | The hash | **Keep data for** | |
 | `Authorization` and cookie values, raw IP addresses, raw session ids, `requestState` values, baggage, `Mcp-Param-*` values | Never | | | |
@@ -204,9 +205,10 @@ instrumentation, and the spans a server makes with an SDK's span helper (`observ
 rules of `conformance/scrub-rules.json` match values, not key names: PEM blocks, JWTs, bearer tokens, Crucible secret
 keys, card numbers that pass the Luhn check, email addresses, IP addresses and phone numbers.
 
-The Python SDK writes Crucible's keys onto the span that the `mcp` library opens with the global tracer provider. Any
-other exporter on that provider receives them, the raw token subject and captured content included, and every other
-span of that provider goes to Crucible too.
+The Python SDK writes Crucible's keys onto the span that the `mcp` library opens with the global tracer provider, so any
+other exporter on that provider receives them: the raw token subject and issuer, the user id and tenant, and the
+captured content, scrubbed. It also receives the span's error message and exception events unscrubbed, because the SDK
+scrubs those as it exports to Crucible. Every other span of that provider goes to Crucible too.
 
 ## Servers with a search tool and an execute tool
 
@@ -219,9 +221,12 @@ calls together, not per tool.
 What `execute` does inside a call takes an SDK wrapper; the proxy sees each call from outside only.
 
 - **Each API call as a child span.** In the `execute` handler, wrap each call that the code makes to the API in the
-  SDK's span helper. The handler runs under the operation's span, so each call shows under the `tools/call execute`
-  span on the trace page, and as a row of its own in the **Spans** list. These spans are sent as given, without
-  scrubbing: record the method, path and status of a call, not its body or credentials.
+  SDK's span helper. The handler runs under the operation's span, so each call shows under the `tools/call execute` span
+  on the trace page, and as a row of its own in the **Spans** list. That holds where the helper runs in the handler's
+  own context: in the same async flow in TypeScript and Python, with the handler's `ctx` in Go, and in Rust in the
+  handler's task, or in a task given the handler's `Context`. A span made outside it, such as in a thread or process
+  that the server starts for the code, starts a trace of its own. These spans are sent as given, without scrubbing:
+  record the method, path and status of a call, not its body or credentials.
 - **Failures by kind.** When `execute` fails, answer with a tool error (`isError: true`) and give it a subclass:
   `rate_limit`, `auth`, `upstream` or `business` (`annotateError` in TypeScript, `annotate_error` in Python and Rust,
   `cruciblemcp.AnnotateError` in Go). A TypeScript handler that throws, a tool of a Python `MCPServer` that raises
