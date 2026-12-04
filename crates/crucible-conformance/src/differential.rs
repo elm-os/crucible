@@ -802,8 +802,36 @@ fn plans(f: &Extra) -> Result<Vec<(&'static str, QueryPlan, usize)>> {
 }
 
 /// The extra reads, before and after the model merges every partition down to one part.
+/// One more failing trace than a set may hold, in a project of their own: `trace_stats` rows that count an error.
+async fn failing_traces(ctx: &Ctx) -> Result<Extra> {
+    let (project, epoch) = (ctx.project(), ctx.epoch());
+    let traces = crucible_plan::DEFAULT_MAX_IDS as usize + 1;
+    let rows = crate::reads::rollup(TableId::TraceStats, project, epoch, 1, traces)
+        .each("trace_id", |row| {
+            let mut id = [0xd0; 16];
+            id[8..].copy_from_slice(&(row as u64).to_be_bytes());
+            Value::Bytes(id.to_vec())
+        })
+        .all("row_day", Value::Date(T0.date()))
+        .all("min_start", Value::Time(T0))
+        .all("max_end", Value::Time(T0))
+        .all("min_head_start", Value::Time(T0))
+        .all("span_count", Value::UInt(1))
+        .all("error_count", Value::UInt(1));
+    let token = ctx.token(epoch, 1, TableId::TraceStats, T0)?;
+    insert(ctx, stamped(rows, epoch, 1), token).await?;
+    Ok(Extra {
+        scope: scope(project).map_err(|e| anyhow!("{e}"))?,
+        window: TimeWindow::new(at(-HOUR), at(2 * HOUR)).map_err(|e| anyhow!("{e}"))?,
+        trace: TraceId::from_bytes([0xd0; 16]),
+    })
+}
+
 pub(crate) async fn extra(ctx: &Ctx) -> Result<usize> {
     let fixture = load(ctx).await?;
+    let failing = failing_traces(ctx)
+        .await
+        .context("the fixture of more failing traces than a set holds")?;
     let mut done = 0;
     let mut failures: Vec<String> = Vec::new();
     for merged in [false, true] {
@@ -833,6 +861,22 @@ pub(crate) async fn extra(ctx: &Ctx) -> Result<usize> {
         refused(ctx, over, &QueryError::TooBroad)
             .await
             .context("a semi-join over its cap of distinct ids")?;
+        // `has_errors` on the trace list keeps the heads of the traces that failed in the window, a set that the
+        // read refuses as too broad above its cap like every semi-join.
+        let heads = Scan::new(
+            TableId::TraceHeads,
+            [TraceHeadsCol::TraceId],
+            Filter::HasErrors(true).pred(FilterTarget::TraceHeads)?,
+        )?;
+        let over = query_plan(
+            failing.scope,
+            failing.window,
+            QueryClass::List,
+            Node::Scan(heads),
+        );
+        refused(ctx, over, &QueryError::TooBroad)
+            .await
+            .context("the trace list's has_errors over more failing traces than a set holds")?;
         // The server's distinct count of a nullable column is nullable, and so is the plan's output: four
         // spans of the fixture carry a completion time, each its own.
         let distinct = Aggregate::new(

@@ -4,8 +4,11 @@
 // Test code throughout: lets the helpers below use `unwrap`, `expect` and `panic!` under the workspace lints.
 #![cfg(test)]
 
-use crucible_plan::{Filter, FilterField, FilterTarget, PlanError, Pred, TextField};
-use crucible_records::{Level, ObservationType};
+use crucible_plan::{
+    CmpOp, Filter, FilterField, FilterTarget, Having, Literal, Measure, PlanError, Pred, TextField,
+};
+use crucible_records::{Level, ObservationType, StatusCode, TableId};
+use crucible_schema::{Column, SpanCoreCol, TraceHeadsCol, TraceStatsCol};
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};
 
@@ -43,6 +46,7 @@ fn condition() -> impl Strategy<Value = Filter> {
         texts().prop_map(Filter::Tags),
         (text(), text()).prop_map(|(key, value)| Filter::Metadata { key, value }),
         text().prop_map(Filter::Name),
+        any::<bool>().prop_map(Filter::HasErrors),
     ]
 }
 
@@ -289,7 +293,8 @@ fn each_target_evaluates_its_own_fields() {
             "session_id",
             "service_name",
             "tags",
-            "name"
+            "name",
+            "has_errors"
         ]
     );
     assert_eq!(
@@ -304,7 +309,8 @@ fn each_target_evaluates_its_own_fields() {
             "session_id",
             "service_name",
             "tags",
-            "name"
+            "name",
+            "has_errors"
         ]
     );
     assert_eq!(
@@ -326,6 +332,7 @@ fn each_target_evaluates_its_own_fields() {
             value: "v".to_owned(),
         },
         FilterField::Name => Filter::Name("x".to_owned()),
+        FilterField::HasErrors => Filter::HasErrors(true),
     };
     for target in TARGETS {
         for field in FilterField::ALL {
@@ -442,4 +449,75 @@ fn a_split_keeps_whole_conjuncts_together() {
     let (core, rest) = mixed.split(FilterTarget::SpanCore);
     assert!(core.is_all());
     assert_eq!(rest.canonical(), mixed.canonical());
+}
+
+/// `has_errors` keeps the spans whose status or its level is `error`, as the shipper counts errors. On the trace
+/// list it keeps the traces with such a span in the window: the trace ids whose `trace_stats` rows sum to errors,
+/// through a set the read refuses as too broad above its cap like every semi-join. `false` keeps the rest. The
+/// payloads and the metrics rollup cannot tell, and refuse it by name.
+#[test]
+fn has_errors_tests_each_span_and_on_the_trace_list_each_trace() {
+    let failing = Filter::HasErrors(true);
+    let span_failed = Pred::Or(vec![
+        Pred::eq(
+            SpanCoreCol::StatusCode,
+            Literal::Enum(StatusCode::Error.value()),
+        ),
+        Pred::eq(SpanCoreCol::Level, Literal::Enum(Level::Error.value())),
+    ]);
+    assert_eq!(failing.pred(FilterTarget::SpanCore).unwrap(), span_failed);
+    let Pred::InSet(column, set) = failing.pred(FilterTarget::TraceHeads).unwrap() else {
+        panic!("a set of failing traces")
+    };
+    assert_eq!(column, TraceHeadsCol::TraceId.column_ref());
+    assert_eq!(set.table(), TableId::TraceStats);
+    assert_eq!(set.pred(), &Pred::all());
+    assert_eq!(set.group(), [TraceStatsCol::TraceId.column_ref()]);
+    assert_eq!(
+        set.measures(),
+        [Measure::Sum(TraceStatsCol::ErrorCount.column_ref())]
+    );
+    assert_eq!(
+        set.having_conditions(),
+        [Having {
+            measure: 0,
+            op: CmpOp::Gt,
+            value: Literal::UInt(0),
+        }]
+    );
+    let passing = Filter::HasErrors(false);
+    for target in [FilterTarget::SpanCore, FilterTarget::TraceHeads] {
+        assert_eq!(
+            passing.pred(target).unwrap(),
+            Pred::Not(Box::new(failing.pred(target).unwrap())),
+            "{target:?}"
+        );
+    }
+    for target in [FilterTarget::SpanPayload, FilterTarget::SpanMetrics] {
+        assert_eq!(
+            failing.pred(target),
+            Err(PlanError::UnsupportedFilter {
+                field: "has_errors",
+                target: target.as_str(),
+            })
+        );
+    }
+    // Its own tag, 25, and the flag; the two values are two filters.
+    assert_eq!(hex(&failing.canonical_bytes()), "1901");
+    assert_eq!(hex(&passing.canonical_bytes()), "1900");
+    assert_ne!(failing.hash(), passing.hash());
+    assert_eq!(failing.values(), 0);
+    // On the trace list it tests the heads, beside a metadata condition that the spans' table tests.
+    let metadata = Filter::Metadata {
+        key: "team".to_owned(),
+        value: "pay".to_owned(),
+    };
+    let both = Filter::And(vec![failing.clone(), metadata.clone()]);
+    let (heads, spans) = both.split(FilterTarget::TraceHeads);
+    assert_eq!(heads.canonical(), failing);
+    assert_eq!(spans.canonical(), metadata);
+    // In a search the payload's hits leave it to the core rows.
+    let (payload, rest) = both.split(FilterTarget::SpanPayload);
+    assert_eq!(payload.canonical(), metadata);
+    assert_eq!(rest.canonical(), failing);
 }

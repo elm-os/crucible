@@ -209,6 +209,29 @@ fn an_outage_leaves_the_index_answer_partial_and_fails_filtered_lists() {
     );
 }
 
+/// `has_errors` on the span list keeps the spans whose status or level is `error`, as the shipper counts them, and
+/// `false` keeps the others.
+#[test]
+fn has_errors_keeps_the_spans_whose_status_or_level_is_error() {
+    let mut world = World::new(100);
+    let mut failed = span(1, 11, 10, at(-29));
+    failed.summary.status_code = crucible_records::StatusCode::Error;
+    let mut logged = span(1, 12, 10, at(-28));
+    logged.summary.level = Level::Error;
+    let mut warned = span(1, 13, 10, at(-27));
+    warned.summary.level = Level::Warning;
+    world.ack(vec![span(1, 10, 0, at(-30)), failed, logged, warned]);
+    world.settle();
+    assert_eq!(
+        ids(&spans(&world, Filter::HasErrors(true), 10, None)),
+        [span_id(12), span_id(11)]
+    );
+    assert_eq!(
+        ids(&spans(&world, Filter::HasErrors(false), 10, None)),
+        [span_id(13), span_id(10)]
+    );
+}
+
 fn traces(world: &World, filter: Filter) -> Vec<TraceId> {
     let query = TraceListQuery {
         window: window(),

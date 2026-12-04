@@ -13,7 +13,7 @@ use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::world::{NOW, World, four_services, project, trace};
+use crate::world::{NOW, World, four_services, project, span, trace};
 use crate::{Client, cursor_keys, key, keys, mcp, run};
 
 const DAY: i64 = 86_400_000_000;
@@ -198,5 +198,35 @@ fn the_service_member_tests_the_head_span_of_a_trace_and_each_span() {
             ids(&all, "service_name"),
             ["", "billing", "billing", "go-orders-service"]
         );
+    });
+}
+
+/// `has_errors` on `list_traces` keeps the traces with a failed span, a child's included, and `false` the others.
+#[test]
+fn list_traces_keeps_the_traces_with_a_failed_span() {
+    run(|env| async move {
+        let mut world = World::new(100);
+        let at = |ms: i64| NOW.saturating_add_micros(-ms * 1_000);
+        let mut failed = span(1, 11, 10, at(29));
+        failed.summary.status_code = crucible_records::StatusCode::Error;
+        world.ack(vec![span(1, 10, 0, at(30)), failed]);
+        world.ack(vec![span(2, 20, 0, at(20)), span(2, 21, 20, at(19))]);
+        world.settle();
+        let server = mcp(&env, &world);
+        let mut client = Client::modern(&server, &key(1));
+        let traces = |page: &Value| -> Vec<String> {
+            page["data"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{page:#}"))
+                .iter()
+                .map(|row| row["trace_id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let failing = json!({ "has_errors": true });
+        let found = client.output("list_traces", arguments(&failing)).await;
+        assert_eq!(traces(&found), [trace(1).to_string()]);
+        let clean = json!({ "has_errors": false });
+        let found = client.output("list_traces", arguments(&clean)).await;
+        assert_eq!(traces(&found), [trace(2).to_string()]);
     });
 }

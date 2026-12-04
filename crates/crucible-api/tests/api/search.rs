@@ -160,6 +160,9 @@ fn search_takes_the_filters_of_the_lists() {
             orders.body["data"][1]["span"]["service_name"],
             "go-orders-service"
         );
+        // Failed spans: the two whose level is error.
+        let failed = search(&api, &filtered(json!({"has_errors": true}))).await;
+        assert_eq!(span_ids(&failed), ["000000000000000b", "000000000000000c"]);
         // No filter, and an empty one, find every span.
         assert_eq!(span_ids(&search(&api, &request("refund")).await).len(), 3);
         assert_eq!(span_ids(&search(&api, &filtered(json!({}))).await).len(), 3);

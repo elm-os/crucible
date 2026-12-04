@@ -17,7 +17,8 @@ use crucible_records::{
 
 use crate::store::stored_row;
 use crate::world::{
-    DAY, EPOCH, NOW, World, ctx, project, run, span, span_id, tagged_head_row, trace,
+    DAY, EPOCH, NOW, World, ctx, project, run, span, span_id, span_payload_row, tagged_head_row,
+    trace,
 };
 
 const MS: i64 = 1_000;
@@ -142,6 +143,48 @@ fn the_tags_filter_matches_the_effective_tags() {
     };
     let page = run(world.service.trace_list(&ctx(1), not_reviewed)).unwrap();
     assert_eq!(traces(&page.data), [trace(2), trace(3)]);
+}
+
+/// `has_errors` on the trace list tests the trace, not its head: it keeps trace 1, whose only failed span is a
+/// child, and trace 3, whose root logged an error, and drops trace 2, which has no error; it holds beside a
+/// metadata condition, and `false` keeps exactly the traces without an error.
+#[test]
+fn has_errors_keeps_the_traces_with_a_failed_span() {
+    let mut world = World::new(100);
+    let mut failed = span(1, 11, 10, at(-29));
+    failed.summary.status_code = crucible_records::StatusCode::Error;
+    let mut logged = span(3, 30, 0, at(-10));
+    logged.summary.level = crucible_records::Level::Error;
+    let lsn = world.ack(vec![span(1, 10, 0, at(-30)), failed.clone()]);
+    world.ack(vec![span(2, 20, 0, at(-20)), span(2, 21, 20, at(-19))]);
+    world.ack(vec![logged.clone()]);
+    for entry in [&failed, &logged] {
+        let team = if entry.summary.span_id == span_id(11) { "team=pay" } else { "team=ops" };
+        world.store.insert(
+            TableId::SpanPayload,
+            span_payload_row(entry, lsn, NOW, "", &[team]),
+        );
+    }
+    world.settle();
+    let filtered = |filter: Filter| {
+        let query = TraceListQuery {
+            window: window(),
+            filter,
+            limit: Some(10),
+            cursor: None,
+        };
+        traces(&run(world.service.trace_list(&ctx(1), query)).unwrap().data)
+    };
+    assert_eq!(filtered(Filter::HasErrors(true)), [trace(3), trace(1)]);
+    assert_eq!(filtered(Filter::HasErrors(false)), [trace(2)]);
+    let pay = Filter::Metadata {
+        key: "team".to_owned(),
+        value: "pay".to_owned(),
+    };
+    assert_eq!(
+        filtered(Filter::And(vec![Filter::HasErrors(true), pay])),
+        [trace(1)]
+    );
 }
 
 /// The sums rule of contract 3.1 on the list: a usage aggregate is counted as a span and left out of the token

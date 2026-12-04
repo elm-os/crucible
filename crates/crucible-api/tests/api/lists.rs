@@ -250,6 +250,35 @@ fn the_service_filter_tests_the_head_span_of_a_trace_and_each_span() {
     });
 }
 
+/// `has_errors=true` keeps the spans whose status or level is `error`, and on the trace list the traces with such a
+/// span: trace 1, whose failed span is a child. `false` keeps the others, and any other value is refused at
+/// `has_errors`.
+#[test]
+fn has_errors_keeps_failed_spans_and_the_traces_that_hold_one() {
+    run(|env| async move {
+        let world = world();
+        let api = api(&env, &world);
+        let failing = get(&api, &uri("/traces", "&has_errors=true")).await;
+        assert_eq!(failing.status, StatusCode::OK, "{:#}", failing.body);
+        assert_eq!(
+            field(&failing.body["data"], "trace_id"),
+            [trace(1).to_string()]
+        );
+        let clean = get(&api, &uri("/traces", "&has_errors=false")).await;
+        assert_eq!(
+            field(&clean.body["data"], "trace_id"),
+            [trace(3).to_string(), trace(2).to_string()]
+        );
+        let spans = get(&api, &uri("/spans", "&has_errors=true")).await;
+        assert_eq!(field(&spans.body["data"], "span_id"), ["000000000000000b"]);
+        for route in ["/traces", "/spans"] {
+            let reply = get(&api, &uri(route, "&has_errors=yes")).await;
+            reply.assert_problem(422, "validation_failed");
+            assert_eq!(reply.field_errors(), [("/has_errors", "invalid_value")]);
+        }
+    });
+}
+
 /// Five spans of trace 7, a second apart, that lasted 0.5, 3, 1.5, 1 and 2.5 ms.
 fn durations() -> World {
     let mut world = World::new(100);
