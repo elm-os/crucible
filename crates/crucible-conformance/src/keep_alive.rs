@@ -305,9 +305,7 @@ async fn closed_by_server(
         }
         if waited >= bound {
             bail!(
-                "{waited:.1?} after a read the server still held {} of the {} connections the store opened: {}",
-                open.len(),
-                conns.len(),
+                "{waited:.1?} after a read the server still kept these connections of the store open: {}",
                 open.join(", ")
             );
         }
@@ -345,15 +343,18 @@ pub(crate) async fn above_server(ctx: &Ctx) -> Result<String> {
     })?;
     read(&store).await?;
     let (waited, pooled) = closed_by_server(ctx, &net, keep_alive.max(receive) * 2).await?;
+    let connections = match pooled {
+        1 => "the store's connection".to_owned(),
+        n => format!("the store's {n} connections"),
+    };
     let (start, counted) = (net.connects(), metric(ctx));
     read(&store)
         .await
-        .context("the read after the server closed every connection of the store")?;
+        .with_context(|| format!("the read after the server closed {connections}"))?;
     let opened = net.connects() - start;
     expect(opened == 1, || {
         format!(
-            "after the server closed all {pooled} connections of the store, the next read opened {opened} \
-             connections, not one"
+            "after the server closed {connections}, the next read opened {opened} connections, not one"
         )
     })?;
     let metered = metric(ctx) - counted;
@@ -364,8 +365,8 @@ pub(crate) async fn above_server(ctx: &Ctx) -> Result<String> {
     })?;
     Ok(format!(
         "with the pool keeping idle connections for {idle:?} and the server for {keep_alive:?}, the server closed \
-         all {pooled} connections of the store {waited:.1?} after a read, and the next read succeeded on one new \
-         connection, which the metric counted"
+         {connections} {waited:.1?} after a read, and the next read succeeded on one new connection, which the \
+         metric counted"
     ))
 }
 
