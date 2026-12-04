@@ -1,7 +1,7 @@
 import type { Locator, Route } from "@playwright/test";
 import type { Dashboard } from "../src/api/generated/Dashboard";
 import type { MetricsSchema } from "../src/api/generated/MetricsSchema";
-import { AS_OF, expect, json, PROJECT, signedIn, test } from "./fixtures";
+import { type Api, AS_OF, expect, json, PROJECT, signedIn, test } from "./fixtures";
 
 const ID = "0193a1b2-0000-7000-8000-0000000d0001";
 const ONE_PATH = new RegExp(`/projects/${PROJECT}/dashboards/${ID}$`);
@@ -120,16 +120,31 @@ function yLabels(chart: Locator) {
   );
 }
 
-async function expectLabelsInside(chart: Locator): Promise<void> {
+// Every y-axis label lies inside the chart, and the widest starts at the chart's edge: the gutter is no wider than
+// it needs. Polled, as a chart measures its labels again when a web font loads.
+async function expectLabelsFit(chart: Locator): Promise<void> {
   await expect
     .poll(
-      async () =>
-        (await yLabels(chart))
-          .filter((label) => !label.inside)
-          .map((label) => `${label.text} starts at x ${label.left.toFixed(2)}`),
-      { message: "y-axis labels outside the chart" },
+      async () => {
+        const labels = await yLabels(chart);
+        const widest = Math.min(...labels.map((label) => label.left));
+        return [
+          ...labels
+            .filter((label) => !label.inside)
+            .map((label) => `${label.text} starts at x ${label.left.toFixed(2)}`),
+          ...(widest >= 1 ? [`the widest label starts at x ${widest.toFixed(2)}`] : []),
+        ];
+      },
+      { message: "y-axis labels that don't fit their gutter" },
     )
     .toEqual([]);
+}
+
+function chartsDashboard(api: Api): void {
+  signedIn(api);
+  api.on(SCHEMA_PATH, json(SCHEMA));
+  api.on(ONE_PATH, json(DASHBOARD));
+  api.on(QUERY_PATH, answer);
 }
 
 for (const viewport of [
@@ -140,10 +155,7 @@ for (const viewport of [
     test.use({ viewport });
 
     test.beforeEach(async ({ page, api }) => {
-      signedIn(api);
-      api.on(SCHEMA_PATH, json(SCHEMA));
-      api.on(ONE_PATH, json(DASHBOARD));
-      api.on(QUERY_PATH, answer);
+      chartsDashboard(api);
       await page.goto(VIEW_URL);
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
     });
@@ -154,9 +166,7 @@ for (const viewport of [
       const chart = page.getByRole("region", { name: "Spans", exact: true });
       await expect(chart.locator("svg [data-series]")).toHaveCount(1);
       expect((await yLabels(chart)).map((label) => label.text).at(-1)).toBe("1,000");
-      await expectLabelsInside(chart);
-      const lefts = (await yLabels(chart)).map((label) => label.left);
-      expect(Math.min(...lefts), "the widest label starts at the chart's edge").toBeLessThan(1);
+      await expectLabelsFit(chart);
     });
 
     test("bars added together fit their larger labels inside the chart", async ({ page }) => {
@@ -166,7 +176,34 @@ for (const viewport of [
       expect(await bars.count(), "hours are added together").toBeLessThan(HOURS.length);
       // No hour reaches 800, so a label of 1,000 is a sum.
       expect((await yLabels(chart)).map((label) => label.text)).toContain("1,000");
-      await expectLabelsInside(chart);
+      await expectLabelsFit(chart);
     });
   });
 }
+
+test.describe("chart: y-axis labels and the web font", () => {
+  test("labels drawn before the font arrives are measured again once it has", async ({
+    page,
+    api,
+  }) => {
+    chartsDashboard(api);
+    let release = () => {};
+    const arrived = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/*.woff2", async (route) => {
+      await arrived;
+      await route.continue();
+    });
+    // The fonts are held, so the page's load event waits for them.
+    await page.goto(VIEW_URL, { waitUntil: "domcontentloaded" });
+    const chart = page.getByRole("region", { name: "Spans", exact: true });
+    await expect(chart.locator("svg [data-series]")).toHaveCount(1);
+    expect(await page.evaluate(() => document.fonts.status), "drawn before the font").toBe(
+      "loading",
+    );
+    release();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await expectLabelsFit(chart);
+  });
+});
