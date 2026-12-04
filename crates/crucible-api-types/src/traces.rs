@@ -96,7 +96,7 @@ pub struct TraceListParams {
     pub name: Option<String>,
 }
 
-/// One trace of the list: its head (the root span, or the earliest span while the root has not arrived) and
+/// One trace of the list: its head (the earliest root span, or the earliest span while no root has arrived) and
 /// the trace's merged aggregates.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, ToSchema, TS)]
 pub struct TraceListItem {

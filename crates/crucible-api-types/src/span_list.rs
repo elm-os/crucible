@@ -25,10 +25,18 @@ pub struct SpanListParams {
     #[param(minimum = 1, maximum = 200)]
     #[ts(optional)]
     pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page, with the same window and filters.
+    /// The `next_cursor` of the previous page, with the same window, filters, `order` and `min_duration_us`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cursor: Option<String>,
+    /// `start_desc` (newest first, the default) or `duration_desc` (the slowest first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub order: Option<String>,
+    /// Keeps spans that lasted at least this many microseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub min_duration_us: Option<SafeU64>,
     /// Keep spans whose environment is one of these. Repeat the parameter for several values; different
     /// parameters must all hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,7 +154,7 @@ pub struct SpanListItem {
     pub saturated: bool,
 }
 
-/// One page of the span list, newest first.
+/// One page of the span list, in the order asked for.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, ToSchema, TS)]
 pub struct SpanListPage {
     /// The spans.

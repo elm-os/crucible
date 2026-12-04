@@ -5,11 +5,14 @@ use axum::http::Uri;
 use axum::routing::get;
 use axum::{Json, Router};
 use crucible_api_types as wire;
-use crucible_api_types::{Problem, Saturation, SpanListPage, SpanListParams, usd_from_nanos};
+use crucible_api_types::{
+    MAX_SAFE_INTEGER, Problem, ProblemCode, Saturation, SpanListPage, SpanListParams,
+    usd_from_nanos,
+};
 use crucible_plan::{Filter, SPAN_LIST_MAX_LIMIT};
 use crucible_query as query;
-use crucible_query::{SpanListQuery, SpanOrder};
-use crucible_records::SpanId;
+use crucible_query::{QueryServiceError, SpanListQuery, SpanOrder};
+use crucible_records::{RequestId, SpanId};
 use utoipa::OpenApi;
 
 use super::cursor_invalid;
@@ -32,8 +35,9 @@ pub(super) struct Paths;
 
 /// List spans
 ///
-/// The spans that started in the window, newest first, under the filter parameters, each of which tests the
-/// span's own value. A cursor works only with the window and filters it was issued for.
+/// The spans that started in the window, newest first or, with `order=duration_desc`, the slowest first, under
+/// the filter parameters, each of which tests the span's own value. A cursor works only with the window, filters,
+/// order and least duration it was issued for.
 #[utoipa::path(
     get,
     path = "/api/v1/projects/{project_id}/spans",
@@ -62,6 +66,24 @@ pub(crate) async fn list_spans(
     let limit = params.limit(SPAN_LIST_MAX_LIMIT);
     let page = params.optional("cursor");
     let filter = list_filter(&mut params, FilterList::Spans);
+    let order = match params.optional("order").as_deref() {
+        None | Some("start_desc") => SpanOrder::StartDesc,
+        Some("duration_desc") => SpanOrder::DurationDesc,
+        Some(_) => {
+            let message = "`order` is `start_desc` (the default) or `duration_desc`";
+            params.error("order", "invalid_value", message);
+            SpanOrder::StartDesc
+        }
+    };
+    let least = params.optional("min_duration_us");
+    let min_duration_us = least.and_then(|text| match text.parse::<u64>() {
+        Ok(micros) if micros <= MAX_SAFE_INTEGER => Some(micros),
+        _ => {
+            let message = format!("expected an integer from 0 to {MAX_SAFE_INTEGER}");
+            params.error("min_duration_us", "out_of_range", &message);
+            None
+        }
+    });
     params.finish()?;
     let Some(window) = window else {
         return Err(ApiError::validation(rid, Vec::new()));
@@ -76,12 +98,26 @@ pub(crate) async fn list_spans(
         filter: filter.clone(),
         limit,
         cursor,
-        order: SpanOrder::StartDesc,
-        min_duration_us: None,
+        order,
+        min_duration_us,
     };
     let page = service.span_list(&project.ctx, query).await;
-    let page = page.map_err(|e| ApiError::query(rid, &e))?;
+    let page = page.map_err(|e| read_error(rid, order, &e))?;
     Ok(Json(span_page(&page, &cursors, &filter)))
+}
+
+/// A failed read. The slowest spans come from a sort of every span the window and the filter keep, so a read the
+/// store refuses as too broad says how to narrow it, `min_duration_us` included.
+fn read_error(rid: RequestId, order: SpanOrder, error: &QueryServiceError) -> ApiError {
+    let failed = ApiError::query(rid, error);
+    match ProblemCode::parse(error.problem_code()) {
+        Some(ProblemCode::QueryTooBroad) if order == SpanOrder::DurationDesc => ApiError::new(
+            rid,
+            ProblemCode::QueryTooBroad,
+            "the query reads too much; narrow the window, or set a larger min_duration_us",
+        ),
+        _ => failed,
+    }
 }
 
 fn span_page(
@@ -133,10 +169,7 @@ fn span_page(
 
 #[cfg(test)]
 mod tests {
-    use crucible_api_types::ProblemCode;
     use crucible_env::QueryError;
-    use crucible_query::QueryServiceError;
-    use crucible_records::RequestId;
 
     use super::*;
 

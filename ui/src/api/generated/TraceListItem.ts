@@ -6,7 +6,7 @@ import type { StatusCode } from "./StatusCode";
 import type { TraceFacts } from "./TraceFacts";
 
 /**
- * One trace of the list: its head (the root span, or the earliest span while the root has not arrived) and
+ * One trace of the list: its head (the earliest root span, or the earliest span while no root has arrived) and
  * the trace's merged aggregates.
  */
 export type TraceListItem = { 

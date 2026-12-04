@@ -8262,7 +8262,7 @@
           "traces"
         ],
         "summary": "List spans",
-        "description": "The spans that started in the window, newest first, under the filter parameters, each of which tests the\nspan's own value. A cursor works only with the window and filters it was issued for.",
+        "description": "The spans that started in the window, newest first or, with `order=duration_desc`, the slowest first, under\nthe filter parameters, each of which tests the span's own value. A cursor works only with the window, filters,\norder and least duration it was issued for.",
         "operationId": "list_spans",
         "parameters": [
           {
@@ -8309,10 +8309,28 @@
           {
             "name": "cursor",
             "in": "query",
-            "description": "The `next_cursor` of the previous page, with the same window and filters.",
+            "description": "The `next_cursor` of the previous page, with the same window, filters, `order` and `min_duration_us`.",
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "`start_desc` (newest first, the default) or `duration_desc` (the slowest first).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "min_duration_us",
+            "in": "query",
+            "description": "Keeps spans that lasted at least this many microseconds.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SafeU64"
             }
           },
           {
@@ -18063,7 +18081,7 @@
       },
       "SpanListPage": {
         "type": "object",
-        "description": "One page of the span list, newest first.",
+        "description": "One page of the span list, in the order asked for.",
         "required": [
           "data",
           "next_cursor",
@@ -18812,7 +18830,7 @@
               "boolean",
               "null"
             ],
-            "description": "The `public` flag; null when it was never set."
+            "description": "The `public` flag: the latest flag fact, else the value the head span was sent with (`crucible.trace.public`,\nor the attribute an integration maps to it); null when neither set it. In trace lists only a flag fact sets\nit."
           },
           "scores": {
             "type": "array",
@@ -18832,7 +18850,7 @@
       },
       "TraceListItem": {
         "type": "object",
-        "description": "One trace of the list: its head (the root span, or the earliest span while the root has not arrived) and\nthe trace's merged aggregates.",
+        "description": "One trace of the list: its head (the earliest root span, or the earliest span while no root has arrived) and\nthe trace's merged aggregates.",
         "required": [
           "trace_id",
           "name",

@@ -15,7 +15,9 @@ tags: Array<string>,
  */
 bookmarked: boolean, 
 /**
- * The `public` flag; null when it was never set.
+ * The `public` flag: the latest flag fact, else the value the head span was sent with (`crucible.trace.public`,
+ * or the attribute an integration maps to it); null when neither set it. In trace lists only a flag fact sets
+ * it.
  */
 public: boolean | null, 
 /**
