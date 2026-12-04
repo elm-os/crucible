@@ -900,13 +900,14 @@ fn ui_check(chrome: &str, rig: &Rig, api: &Api, traces: [&Trace; 4]) -> Value {
     let rows = seen["rows"].as_array().unwrap();
     assert_eq!(rows.len(), traces.len(), "{seen}");
     for trace in traces {
-        // Started, Name, Duration, Spans, Cost, Status.
+        // Started, Name, Service, Duration, Spans, Cost, Status.
         let row = rows
             .iter()
             .find(|row| row[1] == trace.name.as_str())
             .unwrap_or_else(|| panic!("{} is not in the table: {seen}", trace.name));
-        assert_eq!(row[3], "2", "{seen}");
-        assert_eq!(row[5], "1 error", "{seen}");
+        assert_eq!(row[2], "crucible-e2e", "{seen}");
+        assert_eq!(row[4], "2", "{seen}");
+        assert_eq!(row[6], "1 error", "{seen}");
     }
     seen
 }
