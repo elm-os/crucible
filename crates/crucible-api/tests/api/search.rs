@@ -12,7 +12,7 @@ use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::world::{NOW, World, span, span_payload_row, text};
+use crate::world::{NOW, World, disks, span, span_payload_row, text};
 use crate::{Reply, api, api_without_store, key, path, run, send};
 
 const MINUTE: i64 = 60_000_000;
@@ -382,5 +382,56 @@ fn the_route_takes_post_only_and_checks_the_key_and_the_store() {
         search(&api, &request("refund"))
             .await
             .assert_problem(503, "telemetry_store_unavailable");
+    });
+}
+
+/// `status_message` among the fields searches the spans' status messages, and each hit's match names it. Without
+/// `fields` the search stays on input and output; a cursor binds the fields; and a search that includes status
+/// messages cannot filter by metadata, which their table does not hold.
+#[test]
+fn status_messages_are_searched_when_the_fields_name_them() {
+    run(|env| async move {
+        let world = disks();
+        let api = api(&env, &world);
+        let mut status = request("disk");
+        status["fields"] = json!(["status_message"]);
+        let found = search(&api, &status).await;
+        assert_eq!(found.status, StatusCode::OK, "{:#}", found.body);
+        assert_eq!(span_ids(&found), ["000000000000000c", "000000000000000b"]);
+        for hit in found.body["data"].as_array().unwrap() {
+            assert_eq!(hit["matches"][0]["field"], "status_message", "{hit:#}");
+        }
+        assert_eq!(
+            found.body["data"][1]["span"]["status_message"],
+            "Disk quota exceeded"
+        );
+        let plain = search(&api, &request("disk")).await;
+        assert_eq!(span_ids(&plain), ["000000000000000d", "000000000000000e"]);
+
+        let mut first = request("disk");
+        first["limit"] = json!(1);
+        let page = search(&api, &first).await;
+        let mut wider = request("disk");
+        wider["fields"] = json!(["input", "output", "status_message"]);
+        wider["limit"] = json!(1);
+        wider["cursor"] = page.body["next_cursor"].clone();
+        search(&api, &wider)
+            .await
+            .assert_problem(400, "cursor_invalid");
+
+        let mut entries = request("disk");
+        entries["fields"] = json!(["input", "status_message"]);
+        entries["filters"] = json!({"metadata": ["k=v"]});
+        let reply = search(&api, &entries).await;
+        reply.assert_problem(422, "validation_failed");
+        assert_eq!(
+            reply.body["errors"],
+            json!([{
+                "pointer": "/filters/metadata",
+                "code": "unsupported",
+                "message": "a search of `status_message` cannot filter by metadata; remove the metadata filter, \
+                            or leave `status_message` out of `fields`",
+            }])
+        );
     });
 }

@@ -439,6 +439,18 @@ fn span_and_search_plans_fit_one_request() {
                 search_spans(s, hour(), &c, caller, &hits, &planned.rest),
             );
         }
+        // A search of status messages applies the whole filter on `span_core`, which holds no metadata.
+        let request = SearchRequest {
+            tokens: texts("token", MAX_SNIPPET_TOKENS),
+            mode: TokenMode::All,
+            fields: vec![SearchField::StatusMessage],
+            filter: filter_at_caps(&TEXT_FIELDS, MAX_FILTER_VALUES, false, true),
+            limit: SEARCH_MAX_LIMIT,
+            cursor: Some((T0, 7, span(1))),
+            as_of: T0,
+        };
+        let planned = search(s, hour(), &c, caller, &request).unwrap().unwrap();
+        budget.check("status message hits", &planned.hits);
         budget.plan(
             "payload_range",
             payload_range(

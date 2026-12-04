@@ -20,7 +20,7 @@ use crucible_env::{InsertSettings, MutationId, MutationStatus, QueryError, Telem
 use crucible_plan::test_support::{batch_probe, query_plan};
 use crucible_plan::{
     AggOutput, Aggregate, CmpOp, DeletePlan, Direction, FieldRange, Fill, Filter, FilterTarget,
-    Literal, Measure, Node, Order, Pred, QueryClass, QueryPlan, Row, Scan, SemiJoin, Step,
+    Literal, Measure, Node, Order, Pred, QueryClass, QueryPlan, Row, Scan, SemiJoin, Snippet, Step,
     TextSearch, TimeSeries, TokenMode, Value,
 };
 use crucible_records::{
@@ -187,6 +187,20 @@ const NAMES: [&str; 10] = [
     "past the end",
 ];
 
+/// The fixture spans' status messages: the word `disk` in several cases, beside a hyphen and an accented word.
+const STATUS_MESSAGES: [&str; 10] = [
+    "Disk quota exceeded",
+    "disk full",
+    "",
+    "DISK-error",
+    "h\u{e9}llo disk",
+    "diskette",
+    "",
+    "",
+    "disk at the first instant",
+    "",
+];
+
 async fn load(ctx: &Ctx) -> Result<Extra> {
     let (project, epoch) = (ctx.project(), ctx.epoch());
     let trace = TraceId::from_bytes([0xb1; 16]);
@@ -216,6 +230,7 @@ async fn load(ctx: &Ctx) -> Result<Extra> {
         .each("user_id", |row| text(&format!("u{}", row % 3)))
         .each("total_tokens", |row| Value::UInt(row as u64))
         .each("parent_span_id", |row| id8(SALT, row / 2))
+        .each("status_message", |row| text(STATUS_MESSAGES[row]))
         .each("completion_start_time", |row| {
             if row % 2 == 1 && row < 8 {
                 Value::Time(at(row as i64))
@@ -709,6 +724,33 @@ fn plans(f: &Extra) -> Result<Vec<(&'static str, QueryPlan, usize)>> {
         )?;
         out.push((name, plan(QueryClass::Point, Node::FieldRange(range)), 1));
     }
+
+    // Status messages through the text index of `span_core`, keyed like the hits of a payload search: a page of
+    // two newest first with their snippets, then the hits after the second.
+    let status = |after: Option<usize>| -> Result<QueryPlan> {
+        let mut search = TextSearch::new(
+            TableId::SpanCore,
+            [SpanCoreCol::StatusMessage],
+            TokenMode::All,
+            vec!["disk".to_owned()],
+            Pred::all(),
+            2,
+        )?
+        .keyed([
+            SpanCoreCol::StartMinute,
+            SpanCoreCol::TraceHash,
+            SpanCoreCol::SpanId,
+        ])?
+        .with_snippets(Snippet { before: 4, len: 8 })?
+        .ordered(Direction::Desc);
+        if let Some(row) = after {
+            let minute = T0.floor_minute().into();
+            search = search.after(vec![minute, f.trace.trace_hash().into(), span(row)])?;
+        }
+        Ok(plan(QueryClass::Search, Node::TextSearch(search)))
+    };
+    out.push(("status messages keyed like payload hits", status(None)?, 2));
+    out.push(("status messages after a hit", status(Some(3))?, 2));
 
     // The right side yields ten ids of which five are distinct: the cap counts the distinct ones.
     let parents = Scan::new(TableId::SpanCore, [SpanCoreCol::ParentSpanId], Pred::all())?;

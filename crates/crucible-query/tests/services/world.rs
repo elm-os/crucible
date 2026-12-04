@@ -427,7 +427,7 @@ fn user_of(s: &SpanSummary) -> &str {
 }
 
 /// The `span_payload` row of a span with this input and these `metadata_kv` entries, as the shipper writes
-/// it; every other payload field is empty.
+/// it, with the span's user and session; every other payload field is empty.
 pub fn span_payload_row(
     entry: &SpanEntry,
     lsn: Lsn,
@@ -448,6 +448,8 @@ pub fn span_payload_row(
             ("span_id", bytes(s.span_id.as_bytes())),
             ("trace_id", bytes(s.trace_id.as_bytes())),
             ("start_time", Value::Time(s.start_time)),
+            ("user_id", text(&s.user_id)),
+            ("session_id", text(&s.session_id)),
             ("input", text(input)),
             (
                 "metadata_kv",
@@ -688,6 +690,35 @@ pub fn four_services() -> World {
     world.ack(vec![first, second, third, child]);
     world.settle();
     world.store_before_the_service_step(&span(4, 40, 0, at(-10)), "go-orders-service");
+    world
+}
+
+/// Four spans of trace 1 whose text holds the word `disk`, newest first along the key of search hits: 12 and 11
+/// share a minute, where that key orders them by span id while `span_core`'s own key puts 11, the later start,
+/// first; then 13 and 14, a minute apart. 11 and 12 hold the word in their status messages ("Disk quota
+/// exceeded", "disk full"), 13 and 14 in their inputs. 12 and 13 are bob's in `dev`, 11 and 14 ada's in `prod`.
+pub fn disks() -> World {
+    let mut world = World::new(100);
+    let at = |seconds: i64| NOW.saturating_add_micros(seconds * 1_000_000);
+    let of = |mut entry: SpanEntry, environment: &str, user: &str| {
+        entry.summary.environment = Arc::from(environment);
+        entry.summary.user_id = Arc::from(user);
+        entry
+    };
+    let quota = of(span(1, 11, 0, at(-10)), "prod", "ada");
+    let full = of(span(1, 12, 11, at(-20)), "dev", "bob");
+    let input = of(span(1, 13, 11, at(-90)), "dev", "bob");
+    let drive = of(span(1, 14, 11, at(-150)), "prod", "ada");
+    world.set_stored_columns(&quota, vec![("status_message", text("Disk quota exceeded"))]);
+    world.set_stored_columns(&full, vec![("status_message", text("disk full"))]);
+    let lsn = world.ack(vec![quota, full, input.clone(), drive.clone()]);
+    for (entry, words) in [(&input, "disk"), (&drive, "a disk drive")] {
+        world.store.insert(
+            TableId::SpanPayload,
+            span_payload_row(entry, lsn, NOW, words, &[]),
+        );
+    }
+    world.settle();
     world
 }
 

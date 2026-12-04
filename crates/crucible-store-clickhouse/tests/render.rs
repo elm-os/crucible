@@ -1055,6 +1055,21 @@ fn m2_search() {
         .unwrap()
         .unwrap();
     insta::assert_snapshot!("m2_search_metadata", rendered(&entries.hits));
+    // Status messages, read from `span_core` along the payload's key, under every condition of the filter but
+    // metadata, which `span_core` does not hold.
+    let status = SearchRequest {
+        fields: vec![SearchField::StatusMessage],
+        filter: Filter::And(vec![
+            Filter::Text(TextField::UserId, vec!["u1".to_owned()]),
+            Filter::Level(vec![Level::Error]),
+        ]),
+        cursor: Some((T0, trace().trace_hash(), span(1))),
+        ..request.clone()
+    };
+    let status = search(project(), window(), &clamp(), Caller::Session, &status)
+        .unwrap()
+        .unwrap();
+    insta::assert_snapshot!("m2_search_status_messages", rendered(&status.hits));
     let hits = [
         (T0, trace().trace_hash(), span(1)),
         (T0.saturating_add_micros(61_000_000), 7, span(2)),
@@ -1617,6 +1632,7 @@ enum Shape {
         both_fields: bool,
         snippets: bool,
         paged: bool,
+        status: bool,
     },
     TimeSeries {
         step: usize,
@@ -1698,13 +1714,14 @@ fn shape() -> impl Strategy<Value = Shape> {
         ),
         (0usize..7, flag()).prop_map(|(table, grouped)| Shape::AggregateRollup { table, grouped }),
         (flag(), pred_shape()).prop_map(|(right_scan, pred)| Shape::SemiJoin { right_scan, pred }),
-        (1usize..7, 0usize..3, flag(), flag(), flag()).prop_map(
-            |(tokens, mode, both_fields, snippets, paged)| Shape::TextSearch {
+        (1usize..7, 0usize..3, flag(), flag(), flag(), flag()).prop_map(
+            |(tokens, mode, both_fields, snippets, paged, status)| Shape::TextSearch {
                 tokens,
                 mode,
                 both_fields,
                 snippets,
                 paged,
+                status,
             }
         ),
         (0usize..6, flag(), flag()).prop_map(|(step, grouped, zero)| Shape::TimeSeries {
@@ -1984,22 +2001,42 @@ fn build(shape: &Shape, seed: u64) -> QueryPlan {
             both_fields,
             snippets,
             paged,
+            status,
         } => {
-            let mut fields = vec![SpanPayloadCol::Input];
-            if *both_fields {
-                fields.push(SpanPayloadCol::Output);
-            }
             let mode = [TokenMode::All, TokenMode::Any, TokenMode::Phrase][*mode];
             let tokens = (0..*tokens).map(|_| v.string()).collect();
-            let mut search = TextSearch::new(
-                TableId::SpanPayload,
-                fields,
-                mode,
-                tokens,
-                Pred::all(),
-                v.limit(),
-            )
-            .unwrap();
+            // Status messages are searched in `span_core`, keyed like the payload's hits.
+            let mut search = if *status {
+                TextSearch::new(
+                    TableId::SpanCore,
+                    [SpanCoreCol::StatusMessage],
+                    mode,
+                    tokens,
+                    Pred::all(),
+                    v.limit(),
+                )
+                .unwrap()
+                .keyed([
+                    SpanCoreCol::StartMinute,
+                    SpanCoreCol::TraceHash,
+                    SpanCoreCol::SpanId,
+                ])
+                .unwrap()
+            } else {
+                let mut fields = vec![SpanPayloadCol::Input];
+                if *both_fields {
+                    fields.push(SpanPayloadCol::Output);
+                }
+                TextSearch::new(
+                    TableId::SpanPayload,
+                    fields,
+                    mode,
+                    tokens,
+                    Pred::all(),
+                    v.limit(),
+                )
+                .unwrap()
+            };
             if *snippets {
                 let snippet = Snippet {
                     before: v.below(1_000) as u32,

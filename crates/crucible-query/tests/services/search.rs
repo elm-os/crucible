@@ -2,7 +2,7 @@
 //! recent index and retention (contract 8.7, 8.9 and 12.4).
 
 use crucible_env::QueryError;
-use crucible_plan::{Caller, Filter, SearchField, TokenMode};
+use crucible_plan::{Caller, Filter, SearchField, TextField, TokenMode};
 use crucible_query::{
     Consistency, QueryServiceError, ReadContext, RetentionSettings, SearchCursor, SearchHit,
     SearchPage, SearchQuery,
@@ -10,7 +10,9 @@ use crucible_query::{
 use crucible_recent::SpanEntry;
 use crucible_records::{SpanId, TableId, TimeWindow};
 
-use crate::world::{DAY, NOW, World, ctx, project, run, scoped, span, span_id, span_payload_row};
+use crate::world::{
+    DAY, NOW, World, ctx, disks, project, run, scoped, span, span_id, span_payload_row,
+};
 
 const MINUTE: i64 = 60_000_000;
 
@@ -307,4 +309,116 @@ fn a_filter_keeps_the_hits_whose_span_matches_and_binds_the_cursor() {
     assert!(!plain.canonical().windows(6).any(|w| w == b"filter"));
     assert_ne!(plain.canonical(), by_team.canonical());
     assert_ne!(by_team.canonical(), by_name.canonical());
+}
+
+const STATUS: [SearchField; 1] = [SearchField::StatusMessage];
+
+/// Every hit of `query`, one page of `limit` at a time.
+fn read_all(world: &World, mut query: SearchQuery, limit: u32) -> Vec<SpanId> {
+    query.limit = Some(limit);
+    let mut read = Vec::new();
+    for _ in 0..10 {
+        let page = search(world, query.clone()).unwrap();
+        read.extend(ids(&page.data));
+        match page.next_cursor {
+            Some(cursor) => query.cursor = Some(cursor),
+            None => return read,
+        }
+    }
+    panic!("more pages than hits")
+}
+
+/// Status messages are searched from `span_core` along the same key as the payload's fields, each hit with its
+/// words highlighted as written, and merge with the payload's hits by that key: a page of one reads each hit
+/// once, without a gap.
+#[test]
+fn status_messages_are_searched_and_merge_with_payload_hits_by_key() {
+    let world = disks();
+    let page = search(&world, query("disk", TokenMode::All, &STATUS)).unwrap();
+    assert_eq!(ids(&page.data), [span_id(12), span_id(11)]);
+    assert!(!page.has_more);
+    assert_eq!(
+        highlighted(&page.data[0]),
+        [(SearchField::StatusMessage, "disk".to_owned())]
+    );
+    assert_eq!(
+        highlighted(&page.data[1]),
+        [(SearchField::StatusMessage, "Disk".to_owned())]
+    );
+    assert_eq!(
+        read_all(&world, query("disk", TokenMode::All, &STATUS), 1),
+        [span_id(12), span_id(11)]
+    );
+    let phrase = query("quota exceeded", TokenMode::Phrase, &STATUS);
+    assert_eq!(ids(&search(&world, phrase).unwrap().data), [span_id(11)]);
+
+    let every = [
+        SearchField::Input,
+        SearchField::Output,
+        SearchField::StatusMessage,
+    ];
+    let all = [span_id(12), span_id(11), span_id(13), span_id(14)];
+    let page = search(&world, query("disk", TokenMode::All, &every)).unwrap();
+    assert_eq!(ids(&page.data), all);
+    assert_eq!(
+        highlighted(&page.data[2]),
+        [(SearchField::Input, "disk".to_owned())]
+    );
+    for limit in [1, 2, 3] {
+        assert_eq!(
+            read_all(&world, query("disk", TokenMode::All, &every), limit),
+            all
+        );
+    }
+}
+
+/// A filter keeps the same spans whichever table a hit came from: the status messages' search applies every
+/// condition on `span_core`, and the payload's hits are tested on their core rows for the conditions
+/// `span_payload` lacks, such as the environment, or on their payload rows for the user.
+#[test]
+fn a_filter_keeps_the_same_spans_among_status_and_payload_hits() {
+    let world = disks();
+    let both = [SearchField::Input, SearchField::StatusMessage];
+    for filter in [
+        Filter::Text(TextField::Environment, vec!["dev".to_owned()]),
+        Filter::Text(TextField::UserId, vec!["bob".to_owned()]),
+    ] {
+        let mut dev = query("disk", TokenMode::All, &both);
+        dev.filter = filter;
+        let page = search(&world, dev.clone()).unwrap();
+        assert_eq!(ids(&page.data), [span_id(12), span_id(13)], "{dev:?}");
+        assert_eq!(read_all(&world, dev, 1), [span_id(12), span_id(13)]);
+    }
+    // `span_core` holds no metadata: a search of status messages cannot filter by it, and reads nothing.
+    let mut entries = query("disk", TokenMode::All, &both);
+    entries.filter = Filter::Metadata {
+        key: "team".to_owned(),
+        value: "pay".to_owned(),
+    };
+    let reads = world.store.executed().len();
+    assert_eq!(
+        search(&world, entries),
+        Err(QueryServiceError::Validation("metadata"))
+    );
+    assert_eq!(world.store.executed().len(), reads);
+}
+
+/// A cursor's canonical form names the status messages when the search does, so a cursor of one search does not
+/// continue the other; a search without them keeps the form it had.
+#[test]
+fn the_canonical_form_names_the_status_messages() {
+    let input = query("disk", TokenMode::All, &[SearchField::Input]);
+    let with_status = query(
+        "disk",
+        TokenMode::All,
+        &[SearchField::Input, SearchField::StatusMessage],
+    );
+    let reordered = query(
+        "disk",
+        TokenMode::All,
+        &[SearchField::StatusMessage, SearchField::Input],
+    );
+    assert_ne!(input.canonical(), with_status.canonical());
+    assert_eq!(with_status.canonical(), reordered.canonical());
+    assert!(!input.canonical().windows(14).any(|w| w == b"status_message"));
 }
