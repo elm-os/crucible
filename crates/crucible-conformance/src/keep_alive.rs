@@ -327,6 +327,47 @@ pub(crate) async fn above_server(ctx: &Ctx) -> Result<String> {
             .await?,
     );
     let idle = keep_alive + Duration::from_secs(60);
+    // Validation, removed before review: the wait below on stores that hold a never-written connection.
+    let mut validated = Vec::new();
+    for attempt in 0..80 {
+        if validated.len() == 3 {
+            break;
+        }
+        let (store, net) = counted_store(
+            ctx,
+            StoreConfig {
+                idle_timeout: Some(idle),
+                ..ctx.config.clone()
+            },
+        );
+        store.detect().await.context("detect")?;
+        read(&store).await?;
+        let conns = net.conns();
+        let unused = conns
+            .iter()
+            .filter(|c| c.open.load(Ordering::Relaxed) && c.written.load(Ordering::Relaxed) == 0)
+            .count();
+        if unused == 0 {
+            continue;
+        }
+        let (waited, pooled) = closed_by_server(ctx, &net, keep_alive.max(receive) * 2).await?;
+        let (start, counted) = (net.connects(), metric(ctx));
+        read(&store).await.context("VALIDATION read")?;
+        let opened = net.connects() - start;
+        let metered = metric(ctx) - counted;
+        let line = format!(
+            "attempt {attempt}: {} connections, {unused} never written, all {pooled} closed {waited:.1?} after \
+             the first read, the next read opened {opened}, metric {metered}",
+            conns.len()
+        );
+        expect(opened == 1 && metered == 1, || format!("VALIDATION {line}"))?;
+        validated.push(line);
+    }
+    let validation = format!(
+        "VALIDATION {} stores with a never-written connection: {}",
+        validated.len(),
+        validated.join("; ")
+    );
     let (store, net) = counted_store(
         ctx,
         StoreConfig {
@@ -366,7 +407,7 @@ pub(crate) async fn above_server(ctx: &Ctx) -> Result<String> {
     Ok(format!(
         "with the pool keeping idle connections for {idle:?} and the server for {keep_alive:?}, the server closed \
          {connections} {waited:.1?} after a read, and the next read succeeded on one new connection, which the \
-         metric counted"
+         metric counted [{validation}]"
     ))
 }
 
