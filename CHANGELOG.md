@@ -4,6 +4,14 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 
 ## [Unreleased]
 
+- The Traces list has a Service column, and the Traces, Spans and Search filters a Service field (`service_name` on
+  `GET traces`, `GET spans`, `POST search` and the MCP server's list filters). On the trace list it tests the head
+  span's service; traces received before 0.1.5 have none there. Trace list rows carry that service as
+  `service_name`, in `GET traces` and the MCP server's list_traces, empty until the store serves the head.
+- Search also finds words in span status messages: choose Status message on the Search page, or `status_message` in
+  `fields` (`POST search`, the MCP server's search_spans); such a search cannot filter by metadata. The MCP server's
+  search_spans takes `filter`, the filter of list_spans, which keeps the hits whose span matches.
+- `GET spans` takes `order=duration_desc` and `min_duration_us`, as the MCP server's list_spans does.
 - Span rows carry the span's status message as `status_message`, cut to its first 1,024 bytes: in
   `GET .../traces/{trace_id}`, its children pages, `GET .../spans` and search hits, and in the MCP tools get_trace,
   get_span_children, list_spans and search_spans. It is empty when the span set none and null while only the recent
