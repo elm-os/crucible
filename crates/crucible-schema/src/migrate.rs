@@ -123,6 +123,42 @@ pub struct MigrationStep {
     pub settings: &'static [(&'static str, &'static str)],
 }
 
+/// What sets apart, on the clustered rendering, a statement that builds an object on every replica.
+const ON_CLUSTER: &str = " ON CLUSTER ";
+
+impl MigrationStep {
+    /// The statements that build one of Crucible's objects on each replica, in the step's order: on the clustered
+    /// rendering, exactly those that carry `ON CLUSTER`. On a replica that lacks the step's databases, tables,
+    /// users, roles, row policies or views they create what the other replicas hold, and they change nothing where
+    /// those exist. The step's other statements are its data statements, guards and inserts, which run on the
+    /// replica the store talks to, and whose rows reach every replica by replication.
+    pub fn replica_objects(&self) -> Vec<&str> {
+        self.statements
+            .iter()
+            .map(String::as_str)
+            .filter(|statement| statement.contains(ON_CLUSTER))
+            .collect()
+    }
+}
+
+/// The tables that the data statements of step `id` read: a replica that runs them must hold those tables' rows,
+/// or their guards miss a canary row or the record of a finished copy and write it again. `sql_probe` for the
+/// canary rows of access step A2, and both tiers of the MCP tool rollup for the copy of step 0005; empty for a step
+/// without data statements.
+pub fn guard_tables(id: &str) -> &'static [TableId] {
+    match id {
+        ACCESS_WORKSPACE => &[TableId::SqlProbe],
+        SCHEMA_MCP_TOOL_ROLLUP_HOURLY => &[TableId::McpToolRollupHourly, TableId::McpToolRollup],
+        _ => &[],
+    }
+}
+
+/// `statement` without the `ON CLUSTER <cluster>` clause that the clustered rendering gives it, so that it runs on
+/// the replica it is sent to alone; nothing else changes, and a statement without the clause comes back as it is.
+pub fn on_this_replica(statement: &str, cluster: &Ident) -> String {
+    statement.replacen(&format!("{ON_CLUSTER}{cluster}"), "", 1)
+}
+
 /// The base schema: both databases and every table.
 pub fn schema_base(variant: &Variant, granularity: Granularity) -> MigrationStep {
     let mut statements = vec![
@@ -841,6 +877,141 @@ mod tests {
                     readable
                 );
             }
+        }
+    }
+
+    /// Every step of this version in ledger order, rendered for `variant`.
+    fn release(variant: &Variant) -> Vec<MigrationStep> {
+        let hash = |c: &str| PasswordHash::new(&c.repeat(64)).unwrap();
+        let workspace = crate::workspace::WorkspaceParams {
+            admin_user: params().admin_user,
+            profile: crate::workspace::SqlProfile::default(),
+            statements_per_hour: 1_800,
+            probe: [hash("a"), hash("b")],
+        };
+        vec![
+            schema_base(variant, Granularity::Day),
+            access_service(variant, &params()),
+            crate::workspace::access_workspace(variant, &workspace),
+            schema_span_usage_aggregate(variant),
+            schema_mcp_tool_rollup_hourly(variant, &params().admin_user),
+            schema_trace_heads_service_name(variant),
+            schema_span_status_message_index(variant),
+        ]
+    }
+
+    /// On the clustered rendering, the statements that build each replica's objects are exactly those that carry
+    /// `ON CLUSTER`, each once, in the step's order. The rest are data statements: the check and the two canaries of
+    /// access step A2, the four guarded statements of step 0005 and none in the other steps; the tables they read
+    /// are the step's guard tables, which are named exactly when the step has a data statement.
+    #[test]
+    fn the_clustered_objects_of_each_step_are_its_on_cluster_statements() {
+        let steps = release(&variants()[1]);
+        let ids: Vec<&str> = steps.iter().map(|step| step.id).collect();
+        let order: Vec<&str> = LEDGER_ORDER.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, order);
+        for step in &steps {
+            let objects = step.replica_objects();
+            let carrying: Vec<&str> = step
+                .statements
+                .iter()
+                .map(String::as_str)
+                .filter(|statement| statement.contains(" ON CLUSTER crucible"))
+                .collect();
+            assert_eq!(objects, carrying, "{}", step.id);
+            for statement in &objects {
+                assert_eq!(
+                    statement.matches(" ON CLUSTER crucible").count(),
+                    1,
+                    "{statement}"
+                );
+            }
+            let data: Vec<&str> = step
+                .statements
+                .iter()
+                .map(String::as_str)
+                .filter(|statement| !objects.contains(statement))
+                .collect();
+            for statement in &data {
+                assert!(
+                    statement.starts_with("SELECT throwIf(")
+                        || statement.starts_with("INSERT INTO"),
+                    "{statement}"
+                );
+            }
+            let expected = match step.id {
+                ACCESS_WORKSPACE => 3,
+                SCHEMA_MCP_TOOL_ROLLUP_HOURLY => 4,
+                _ => 0,
+            };
+            assert_eq!(data.len(), expected, "{}", step.id);
+            let guards = guard_tables(step.id);
+            assert_eq!(guards.is_empty(), data.is_empty(), "{}", step.id);
+            for id in guards {
+                let table = format!("{DATABASE}.{}", table(*id).name());
+                assert!(
+                    data.iter().any(|statement| statement.contains(&table)),
+                    "no data statement of {} reads {table}",
+                    step.id
+                );
+            }
+        }
+        assert_eq!(guard_tables(ACCESS_WORKSPACE), [TableId::SqlProbe]);
+        assert_eq!(
+            guard_tables(SCHEMA_MCP_TOOL_ROLLUP_HOURLY),
+            [TableId::McpToolRollupHourly, TableId::McpToolRollup]
+        );
+    }
+
+    /// Without its `ON CLUSTER` clause a statement is what the single-server rendering gives wherever the two
+    /// differ in that clause alone: access step A2 and the steps that add a column or an index. A statement without
+    /// the clause comes back as it is.
+    #[test]
+    fn a_statement_on_this_replica_loses_its_on_cluster_clause_and_nothing_else() {
+        let cluster = Ident::new("crucible").unwrap();
+        let clustered = release(&variants()[1]);
+        let single = release(&Variant::SingleNode);
+        for (clustered, single) in clustered.iter().zip(&single) {
+            let alone: Vec<String> = clustered
+                .statements
+                .iter()
+                .map(|statement| on_this_replica(statement, &cluster))
+                .collect();
+            for statement in &alone {
+                assert!(!statement.contains(" ON CLUSTER "), "{statement}");
+            }
+            if [
+                ACCESS_WORKSPACE,
+                SCHEMA_SPAN_USAGE_AGGREGATE,
+                SCHEMA_TRACE_HEADS_SERVICE_NAME,
+                SCHEMA_SPAN_STATUS_MESSAGE_INDEX,
+            ]
+            .contains(&clustered.id)
+            {
+                assert_eq!(alone, single.statements, "{}", clustered.id);
+            }
+        }
+        // The clustered base schema keeps its replicated engines on the one replica.
+        let span_core = on_this_replica(
+            &create_table(table(TableId::SpanCore), &variants()[1], Granularity::Day),
+            &cluster,
+        );
+        assert!(span_core.starts_with("CREATE TABLE IF NOT EXISTS crucible.span_core\n("));
+        assert!(span_core.contains("ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')"));
+    }
+
+    proptest::proptest! {
+        /// The clause is removed wherever it sits, and only it.
+        #[test]
+        fn on_this_replica_removes_the_clause_wherever_it_sits(
+            head in "[A-Za-z_ .()]{0,40}",
+            tail in "[A-Za-z_ .()]{0,40}",
+        ) {
+            let cluster = Ident::new("crucible").unwrap();
+            proptest::prop_assume!(!head.contains(" ON CLUSTER ") && !tail.contains(" ON CLUSTER "));
+            let statement = format!("{head} ON CLUSTER crucible{tail}");
+            proptest::prop_assert_eq!(on_this_replica(&statement, &cluster), format!("{head}{tail}"));
+            proptest::prop_assert_eq!(on_this_replica(&format!("{head}{tail}"), &cluster), format!("{head}{tail}"));
         }
     }
 }

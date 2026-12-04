@@ -34,9 +34,9 @@ pub use migrate::{
     ACCESS_SERVICE, ACCESS_WORKSPACE, HOURLY_COPY_DONE, HOURLY_COPY_STARTED, LEDGER_ORDER,
     MigrationStep, PolicyForm, SCHEMA_BASE, SCHEMA_MCP_TOOL_ROLLUP_HOURLY,
     SCHEMA_SPAN_STATUS_MESSAGE_INDEX, SCHEMA_SPAN_USAGE_AGGREGATE, SCHEMA_TRACE_HEADS_SERVICE_NAME,
-    StepKind, WorkspaceAction, access_service, access_workspace_shape, schema_base,
-    schema_mcp_tool_rollup_hourly, schema_span_status_message_index, schema_span_usage_aggregate,
-    schema_trace_heads_service_name,
+    StepKind, WorkspaceAction, access_service, access_workspace_shape, guard_tables,
+    on_this_replica, schema_base, schema_mcp_tool_rollup_hourly, schema_span_status_message_index,
+    schema_span_usage_aggregate, schema_trace_heads_service_name,
 };
 pub use partition::{
     CutoffDay, DAY_COUNT, OutOfRange, PartitionFate, PartitionRule, RetentionSettings, clamp_from,

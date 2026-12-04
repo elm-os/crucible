@@ -344,12 +344,13 @@ async fn migrate(config: Config) -> anyhow::Result<()> {
         (Some(clickhouse), control) => {
             let clickhouse = store::ClickHouse::new(clickhouse, config.sql)?;
             let store = clickhouse.store(env);
-            // A changed step that waits for the master key the deployment was migrated with fails the command, so
-            // a script or an operator sees that the migration is not complete (contract 1.7).
-            if let Some(deferred) =
+            // A changed step that waits for the master key the deployment was migrated with fails the command, and so
+            // does a replica whose repair waits, so a script or an operator sees that the migration is not complete
+            // (contract 1.7).
+            if let Some(unfinished) =
                 store::apply_migrations(env, &clickhouse, &store, control.as_ref()).await?
             {
-                anyhow::bail!("{deferred}");
+                anyhow::bail!("{unfinished}");
             }
         }
         (None, Some(control)) => {

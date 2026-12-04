@@ -35,10 +35,13 @@ use crucible_schema::{
     workspace_user,
 };
 
-use crate::control::{ApplyStep, Applying, Control, Deferred, Misfit, Refusal};
+use crate::control::{
+    ApplyStep, Applying, Control, Incomplete, Misfit, Refusal, Repaired, Repairing, Unfinished,
+    Unrepaired,
+};
 use crucible_store_clickhouse::{
     ClickHouseSqlStore, ClickHouseStore, ClusterFacts, Credentials, ReplicaHoldings, SqlPasswords,
-    SqlStoreConfig, StoreConfig,
+    SqlStoreConfig, StoreConfig, Wait, incomplete,
 };
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
@@ -312,6 +315,113 @@ impl ApplyStep for ClickHouseStore {
             Ok((held == 0).then(|| missing_service_users(self.cluster())))
         })
     }
+
+    /// The replicas in the cluster that lack Crucible's objects which another replica holds, read from every
+    /// replica that answers.
+    fn incomplete(&self) -> Incomplete<'_> {
+        Box::pin(async move {
+            let Some(cluster) = self.cluster() else {
+                return Ok(None);
+            };
+            let holdings = self
+                .replica_holdings()
+                .await
+                .context("reading what each replica in the cluster holds of Crucible's objects")?;
+            let lacking = incomplete(&holdings);
+            Ok((!lacking.is_empty()).then(|| lacking_objects(cluster, &lacking)))
+        })
+    }
+
+    fn repair<'a>(&'a self, steps: &'a [MigrationStep]) -> Repairing<'a> {
+        Box::pin(async move {
+            let repair = self.repair_replicas(steps).await.context(
+                "creating Crucible's tables, users and row policies on the replicas that lack them",
+            )?;
+            let unrepaired = match (self.cluster(), repair.waiting) {
+                (Some(cluster), Some((lacking, wait))) => Some(Unrepaired {
+                    reason: unrepaired(cluster, &lacking, &wait),
+                    local: lacking.iter().any(|held| held.local),
+                }),
+                _ => None,
+            };
+            Ok(Repaired {
+                replicas: repair.repaired,
+                dropped: repair.dropped,
+                unrepaired,
+            })
+        })
+    }
+}
+
+/// `a`, `a and b`, or `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [head @ .., last] => format!("{} and {last}", head.join(", ")),
+    }
+}
+
+/// Each of `replicas` with what it lacks: `clickhouse-3:9000 (0 of 19 tables, ...)`.
+fn with_missing(replicas: &[&ReplicaHoldings]) -> Vec<String> {
+    replicas
+        .iter()
+        .map(|held| format!("{} ({})", held.replica, held.missing().join(", ")))
+        .collect()
+}
+
+/// The replicas in `cluster` that lack Crucible's objects which another replica holds, as the start of a sentence
+/// that names each and what it lacks.
+fn lacking_objects(cluster: &Ident, replicas: &[&ReplicaHoldings]) -> String {
+    match replicas {
+        [one] => format!(
+            "replica {} in cluster {cluster} lacks Crucible's tables, users or row policies ({})",
+            one.replica,
+            one.missing().join(", ")
+        ),
+        many => format!(
+            "replicas {} in cluster {cluster} lack Crucible's tables, users or row policies",
+            and_list(&with_missing(many))
+        ),
+    }
+}
+
+/// Why the repair of `lacking`, replicas in `cluster` that lack Crucible's objects, created nothing on them, and what
+/// to do (contract 1.7).
+fn unrepaired(cluster: &Ident, lacking: &[ReplicaHoldings], wait: &Wait) -> String {
+    let replicas: Vec<&ReplicaHoldings> = lacking.iter().collect();
+    let lacking = lacking_objects(cluster, &replicas);
+    let them = if replicas.len() == 1 { "it" } else { "them" };
+    match wait {
+        Wait::Silent(silent) => {
+            let silent = and_list(silent);
+            format!(
+                "{lacking}, and {silent} did not answer: every replica runs the ON CLUSTER statements that create \
+                 them. Start {silent}, then migrate again"
+            )
+        }
+        Wait::Key(reason) => format!(
+            "{lacking}, and the service identities refuse this server's master key ({reason}), so nothing was \
+             created on {them}. Migrate again with the master key this deployment was migrated with \
+             (master_key_file, --master-key-file or CRUCIBLE_MASTER_KEY)"
+        ),
+        Wait::NoSignIn(reason) => format!(
+            "{lacking}, and no replica that holds them answered when crucible_maint signed in to it to check this \
+             server's master key ({reason}), so nothing was created on {them}. Check that the replicas that hold \
+             them are up and reach each other, then migrate again"
+        ),
+    }
+}
+
+/// The refusal of a start without `--migrate` through `local`, the replica that `clickhouse.url` names, while it
+/// lacks Crucible's objects that other replicas in `cluster` hold (contract 1.7).
+fn local_lacks_objects(cluster: &Ident, local: &ReplicaHoldings) -> String {
+    format!(
+        "the replica clickhouse.url names, {}, lacks Crucible's tables, users or row policies ({}), which other \
+         replicas in cluster {cluster} hold: run `crucible migrate`, or start one server with --migrate",
+        local.replica,
+        local.missing().join(", ")
+    )
 }
 
 /// The refusal of a migrations ledger that records access step A1 over a ClickHouse that holds none of the service
@@ -337,14 +447,15 @@ fn missing_service_users(cluster: Option<&Ident>) -> String {
 /// Applies the ClickHouse schema and access steps. With a control plane, the Postgres migrations run first and
 /// the ledger of contract 6.6 (`schema_migrations`) decides which steps are still to apply, and then the probe
 /// identities are provisioned again ([`provision_probes`]). Without one there is no ledger: every step is applied
-/// each time, which their idempotence allows. Answers the changed steps that wait for another master key.
+/// each time, which their idempotence allows. Either way the replicas that lack Crucible's objects get them first.
+/// Answers the changed steps that wait for another master key, and a repair of such replicas that waits.
 pub(crate) async fn apply_migrations(
     env: &Env,
     config: &ClickHouse,
     store: &ClickHouseStore,
     control: Option<&Control>,
-) -> anyhow::Result<Option<Deferred>> {
-    let silent = config.check_cluster(store).await?;
+) -> anyhow::Result<Option<Unfinished>> {
+    let checked = config.check_cluster(store).await?;
     let sql = config.sql_store(store)?;
     let profile = sql
         .server_profile(SqlProfile::default())
@@ -353,26 +464,25 @@ pub(crate) async fn apply_migrations(
     let steps = config.steps(profile)?;
     match control {
         Some(control) => {
-            let deferred = control.migrate(env, &steps, store).await?;
-            if silent.is_empty() {
-                provision_probes(store, &sql).await?;
-            } else {
-                // A step that was still to apply has refused above; the reconciler repairs the probe identities
-                // once every replica answers.
-                tracing::warn!(
-                    replicas = silent.join(", "),
-                    "the SQL workspace's probe users are provisioned again once every replica answers"
-                );
+            let unfinished = control.migrate(env, &steps, store).await?;
+            match &unfinished {
+                // A replica without the SQL workspace's profile refuses its users; the reason says what to do.
+                Some(Unfinished::Unrepaired(_)) => {}
+                _ if !checked.silent.is_empty() => {
+                    // A step that was still to apply has refused above; the reconciler repairs the probe identities
+                    // once every replica answers.
+                    tracing::warn!(
+                        replicas = checked.silent.join(", "),
+                        "the SQL workspace's probe users are provisioned again once every replica answers"
+                    );
+                }
+                _ => provision_probes(store, &sql).await?,
             }
-            Ok(deferred)
+            Ok(unfinished)
         }
-        None => {
-            for step in &steps {
-                store.apply(step).await?;
-                tracing::info!(step = step.id, "migration step applied");
-            }
-            Ok(None)
-        }
+        None => Ok(crate::control::apply_without_ledger(&steps, store)
+            .await?
+            .map(Unfinished::Unrepaired)),
     }
 }
 
@@ -454,13 +564,22 @@ fn cluster_refusal(cluster: &Ident, facts: &ClusterFacts) -> Option<String> {
     None
 }
 
+/// What the checks of a cluster found that does not refuse it.
+#[derive(Debug, Default)]
+struct Checked {
+    /// The replicas that do not answer, as `host:port`.
+    silent: Vec<String>,
+    /// The replicas that lack Crucible's objects which another replica holds.
+    incomplete: Vec<ReplicaHoldings>,
+}
+
 impl ClickHouse {
     /// Refuses a configured cluster that cannot hold Crucible's tables, and ClickHouse Cloud, before any step
-    /// renders `ON CLUSTER`; warns about the replicas that do not answer, and returns them. Nothing happens without
-    /// a cluster name.
-    async fn check_cluster(&self, store: &ClickHouseStore) -> anyhow::Result<Vec<String>> {
+    /// renders `ON CLUSTER`; warns about the replicas that do not answer and those that lack Crucible's objects, and
+    /// returns them. Nothing happens without a cluster name.
+    async fn check_cluster(&self, store: &ClickHouseStore) -> anyhow::Result<Checked> {
         let Some(cluster) = &self.cluster else {
-            return Ok(Vec::new());
+            return Ok(Checked::default());
         };
         let facts = store
             .cluster_facts(cluster)
@@ -477,9 +596,24 @@ impl ClickHouse {
                  migration step for every one"
             );
         }
-        Ok(facts.silent)
+        let lacking = incomplete(&facts.holdings);
+        if !lacking.is_empty() {
+            tracing::warn!(
+                cluster = cluster.as_str(),
+                replicas = with_missing(&lacking).join(", "),
+                "{LACKING_WARNING}"
+            );
+        }
+        Ok(Checked {
+            incomplete: lacking.into_iter().cloned().collect(),
+            silent: facts.silent,
+        })
     }
 }
+
+/// The warning of a start on a cluster whose replicas lack Crucible's objects that another replica holds.
+const LACKING_WARNING: &str = "replicas in the cluster lack Crucible's tables, users or row policies; `crucible \
+                               migrate`, or a start with --migrate, creates them";
 
 /// The refusal of a ClickHouse Cloud service, which Crucible does not support.
 const CLOUD_REFUSAL: &str = "this server is a ClickHouse Cloud service, which Crucible does not support; point \
@@ -607,10 +741,26 @@ pub(crate) async fn bring_up(
 ) -> anyhow::Result<StoreFacts> {
     if migrate {
         // A changed step that waits for the right master key was logged when it was passed over; detection below
-        // says why the key is refused.
-        apply_migrations(env, config, store, control).await?;
+        // says why the key is refused. A repair that waits keeps this server out only when the replica it talks to
+        // is one that lacks Crucible's objects.
+        if let Some(Unfinished::Unrepaired(unrepaired)) =
+            apply_migrations(env, config, store, control).await?
+        {
+            anyhow::ensure!(!unrepaired.local, "{unrepaired}");
+            tracing::warn!(
+                reason = unrepaired.reason,
+                "replicas in the cluster lack Crucible's tables, users or row policies, and creating them waits; \
+                 this server takes ingest through the replica clickhouse.url names"
+            );
+        }
     } else {
-        let _silent = config.check_cluster(store).await?;
+        let checked = config.check_cluster(store).await?;
+        if let (Some(cluster), Some(local)) = (
+            &config.cluster,
+            checked.incomplete.iter().find(|held| held.local),
+        ) {
+            anyhow::bail!(local_lacks_objects(cluster, local));
+        }
         if let Some(control) = control {
             crate::control::ensure_migrated(&control.store, store).await?;
         }
@@ -998,17 +1148,40 @@ mod tests {
         }
     }
 
+    /// Replica `n` of cluster `crucible`, holding every one of Crucible's objects; the store talks to replica 1.
+    fn holding(n: u8) -> ReplicaHoldings {
+        ReplicaHoldings {
+            replica: format!("clickhouse-{n}:9000"),
+            name: format!("clickhouse-{n}"),
+            local: n == 1,
+            unreplicated: Vec::new(),
+            tables: TABLES.iter().map(|def| def.name().to_owned()).collect(),
+            service_users: 4,
+            service_policies: 19,
+            roles: 1,
+            views: 15,
+            probe_users: 2,
+        }
+    }
+
+    /// Replica `n` holding none of Crucible's objects, as one added later or rebuilt empty.
+    fn empty_holding(n: u8) -> ReplicaHoldings {
+        ReplicaHoldings {
+            tables: Vec::new(),
+            service_users: 0,
+            service_policies: 0,
+            roles: 0,
+            views: 0,
+            probe_users: 0,
+            ..holding(n)
+        }
+    }
+
     /// A configured cluster that cannot hold the tables is refused before any `ON CLUSTER` statement runs, each
     /// refusal naming the fix (contract 1.7); a replica that does not answer is not a refusal.
     #[test]
     fn a_cluster_is_refused_until_it_can_hold_the_tables() {
         let cluster = Ident::new("crucible").unwrap();
-        let holding = |n: u8| ReplicaHoldings {
-            replica: format!("clickhouse-{n}:9000"),
-            local: n == 1,
-            unreplicated: Vec::new(),
-            service_users: 4,
-        };
         let fits = ClusterFacts {
             cloud: false,
             shards: 1,
@@ -1104,6 +1277,132 @@ mod tests {
             fan_out.contains("Code: 516") && fan_out.contains("<secret>"),
             "{fan_out}"
         );
+    }
+
+    /// A replica with tables created for a single server is refused, also beside a replica that lacks Crucible's
+    /// objects: the refusal comes before any repair, which leaves such a replica as it is.
+    #[test]
+    fn single_server_tables_are_refused_before_any_replica_is_repaired() {
+        let cluster = Ident::new("crucible").unwrap();
+        let unreplicated = ReplicaHoldings {
+            unreplicated: vec!["span_core".to_owned()],
+            ..empty_holding(3)
+        };
+        let holdings = vec![holding(1), empty_holding(2), unreplicated];
+        let facts = ClusterFacts {
+            cloud: false,
+            shards: 1,
+            replicas: holdings.iter().map(|held| held.replica.clone()).collect(),
+            missing_macros: Vec::new(),
+            keeper: None,
+            ddl_initial_user_and_roles: true,
+            holdings: holdings.clone(),
+            fan_out: None,
+            silent: Vec::new(),
+        };
+        let refused = cluster_refusal(&cluster, &facts).unwrap();
+        assert_eq!(
+            Some(&refused),
+            single_server_tables_refusal(&cluster, &holdings).as_ref()
+        );
+        assert!(
+            refused.contains("replica clickhouse-3:9000 (span_core) in cluster crucible holds"),
+            "{refused}"
+        );
+        assert_eq!(incomplete(&holdings), [&holdings[1]]);
+    }
+
+    /// The texts about replicas that lack Crucible's objects name each replica, what it lacks and what to do
+    /// (contract 1.7): the warning of a start, the refusal of a start without `--migrate` through such a replica,
+    /// and why a repair created nothing.
+    #[test]
+    fn replicas_that_lack_the_objects_are_named_with_what_they_lack_and_the_fix() {
+        let cluster = Ident::new("crucible").unwrap();
+        let lacking = empty_holding(3);
+        let missing = "0 of 19 tables, 0 of 4 service users, 0 of 19 service row policies, the SQL workspace's role, \
+                       0 of 15 views, 0 of 2 probe users";
+        for needed in [
+            "replicas in the cluster lack Crucible's tables, users or row policies",
+            "`crucible migrate`, or a start with --migrate, creates them",
+        ] {
+            assert!(LACKING_WARNING.contains(needed), "{needed:?} is missing");
+        }
+        assert_eq!(
+            with_missing(&[&lacking]),
+            [format!("clickhouse-3:9000 ({missing})")]
+        );
+        assert_eq!(
+            local_lacks_objects(&cluster, &empty_holding(1)),
+            format!(
+                "the replica clickhouse.url names, clickhouse-1:9000, lacks Crucible's tables, users or row policies \
+                 ({missing}), which other replicas in cluster crucible hold: run `crucible migrate`, or start one \
+                 server with --migrate"
+            )
+        );
+        let one = format!(
+            "replica clickhouse-3:9000 in cluster crucible lacks Crucible's tables, users or row policies ({missing})"
+        );
+        assert_eq!(lacking_objects(&cluster, &[&lacking]), one);
+        let two = lacking_objects(&cluster, &[&empty_holding(2), &lacking]);
+        assert_eq!(
+            two,
+            format!(
+                "replicas clickhouse-2:9000 ({missing}) and clickhouse-3:9000 ({missing}) in cluster crucible lack \
+                 Crucible's tables, users or row policies"
+            )
+        );
+        assert_eq!(
+            unrepaired(
+                &cluster,
+                std::slice::from_ref(&lacking),
+                &Wait::Silent(vec!["clickhouse-2:9000".to_owned()])
+            ),
+            format!(
+                "{one}, and clickhouse-2:9000 did not answer: every replica runs the ON CLUSTER statements that \
+                 create them. Start clickhouse-2:9000, then migrate again"
+            )
+        );
+        let key = unrepaired(
+            &cluster,
+            std::slice::from_ref(&lacking),
+            &Wait::Key("Code: 516".to_owned()),
+        );
+        assert_eq!(
+            key,
+            format!(
+                "{one}, and the service identities refuse this server's master key (Code: 516), so nothing was \
+                 created on it. Migrate again with the master key this deployment was migrated with \
+                 (master_key_file, --master-key-file or CRUCIBLE_MASTER_KEY)"
+            )
+        );
+        let unanswered = unrepaired(
+            &cluster,
+            &[empty_holding(1), lacking],
+            &Wait::NoSignIn("clickhouse-2:9000: Code: 519".to_owned()),
+        );
+        for needed in [
+            "replicas clickhouse-1:9000 (",
+            "and no replica that holds them answered when crucible_maint signed in to it to check this server's \
+             master key (clickhouse-2:9000: Code: 519), so nothing was created on them",
+            "Check that the replicas that hold them are up and reach each other, then migrate again",
+        ] {
+            assert!(
+                unanswered.contains(needed),
+                "{needed:?} is missing from: {unanswered}"
+            );
+        }
+        let names = |items: &[&str]| {
+            and_list(
+                &items
+                    .iter()
+                    .map(|item| (*item).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(names(&[]), "");
+        assert_eq!(names(&["a"]), "a");
+        assert_eq!(names(&["a", "b"]), "a and b");
+        assert_eq!(names(&["a", "b", "c"]), "a, b and c");
     }
 
     /// A ledger that records access step A1 over a ClickHouse without any of the service users says that the ledger
