@@ -128,6 +128,14 @@ const ACCESS_DENIED: u32 = 497;
 /// `AUTHENTICATION_FAILED`: no user of that name with that password.
 const AUTHENTICATION_FAILED: u32 = 516;
 
+/// How long a repair waits for the registrations in Keeper that run under the name of a replica without their tables
+/// to stop: a server that stopped without shutting down leaves its registrations running until its Keeper session
+/// times out, 30 s by default.
+const REGISTRATION_WAIT: Duration = Duration::from_secs(60);
+
+/// The pause between two reads of the registrations while a repair waits for them.
+const REGISTRATION_POLL: Duration = Duration::from_secs(2);
+
 /// The user and password of one identity.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Credentials {
@@ -1627,6 +1635,50 @@ impl ClickHouseStore {
         )))
     }
 
+    /// The registrations in Keeper under the names of `targets`, once none that a target's missing table has runs
+    /// any more. A replica rebuilt under its name after its server stopped without shutting down finds its old
+    /// registrations running until the old Keeper session times out, 30 s by default, and Keeper refuses to drop a
+    /// running one: the repair waits for that, up to [`REGISTRATION_WAIT`]. One that still runs then belongs to a
+    /// server that runs under the same replica name.
+    async fn settled_registrations(
+        &self,
+        cluster: &Ident,
+        targets: &[&ReplicaHoldings],
+    ) -> Result<Vec<Registration>, StoreError> {
+        let names: Vec<&str> = targets.iter().map(|target| target.name.as_str()).collect();
+        let clock = &self.inner.env.clock;
+        let deadline = clock.now().saturating_add(REGISTRATION_WAIT);
+        loop {
+            let registrations = self.registrations(cluster, &names).await?;
+            let running: Vec<String> = registrations
+                .iter()
+                .filter(|registration| {
+                    registration.active
+                        && targets.iter().any(|target| {
+                            target.name == registration.replica
+                                && !target.tables.contains(&registration.table)
+                        })
+                })
+                .map(|registration| {
+                    format!("{} under {}", registration.table, registration.replica)
+                })
+                .collect();
+            if running.is_empty() {
+                return Ok(registrations);
+            }
+            if clock.now() >= deadline {
+                return Err(StoreError::Unavailable(format!(
+                    "Keeper holds running registrations of tables that a replica lacks ({}) {} s after the repair \
+                     found it without them, so another server runs under its replica name: give each replica its \
+                     own replica macro, then migrate again",
+                    running.join(", "),
+                    REGISTRATION_WAIT.as_secs()
+                )));
+            }
+            clock.sleep(REGISTRATION_POLL).await;
+        }
+    }
+
     /// Runs the statements that create Crucible's objects on `targets` ([`repair_statements`]), as
     /// `crucible_admin`, and notes in `repair` what they dropped and where they created the objects.
     async fn create_objects(
@@ -1636,8 +1688,7 @@ impl ClickHouseStore {
         steps: &[MigrationStep],
         repair: &mut Repair,
     ) -> Result<(), StoreError> {
-        let names: Vec<&str> = targets.iter().map(|target| target.name.as_str()).collect();
-        let registrations = self.registrations(cluster, &names).await?;
+        let registrations = self.settled_registrations(cluster, targets).await?;
         for statement in repair_statements(targets, &registrations, steps, cluster)? {
             self.command(
                 ServiceIdentity::Admin,

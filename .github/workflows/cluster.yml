@@ -445,7 +445,7 @@ jobs:
           if out=$("$RUNNER_TEMP/bin/crucible" migrate 2>&1); then
             fail "crucible migrate passed while clickhouse-2 was stopped: $out"
           fi
-          tail -3 <<<"$out"
+          grep -m1 "^Error" <<<"$out"
           grep -q "replica clickhouse-3:9000 in cluster crucible lacks Crucible's tables" <<<"$out" \
             || fail "the failure does not name clickhouse-3"
           grep -q "clickhouse-2:9000 did not answer" <<<"$out" || fail "the failure does not name clickhouse-2"
@@ -456,7 +456,7 @@ jobs:
             "$RUNNER_TEMP/bin/crucible" migrate 2>&1); then
             fail "crucible migrate passed with another master key: $out"
           fi
-          tail -3 <<<"$out"
+          grep -m1 "^Error" <<<"$out"
           grep -q "refuse this server's master key" <<<"$out" || fail "the failure does not name the master key"
           [ "$(ch 3 "SELECT count() FROM system.tables WHERE database = 'crucible'")" = 0 ] \
             || fail "clickhouse-3 holds tables after the migrations that failed"
@@ -470,10 +470,11 @@ jobs:
           e2e http://localhost:38123 http://localhost:18123,http://localhost:28123 "$PWD/cluster-out/added"
           stack down -v
       # A replica rebuilt from an empty disk under its own name: Keeper still holds the registrations of its old
-      # tables, which `crucible migrate` drops before it creates them. Through the rebuilt replica itself it drops
-      # them by their Keeper path and creates the objects on that replica alone, after it signed in to the other
-      # one to check the master key; through the other replica it drops them by table and runs the ON CLUSTER
-      # statements. Without Postgres the steps run after the repair, and their data statements write nothing.
+      # tables, which `crucible migrate` drops before it creates them, once those of a server that crashed have timed
+      # out. Through the rebuilt replica itself it drops them by their Keeper path and creates the objects on that
+      # replica alone, after it signed in to the other one to check the master key; through the other replica it
+      # drops them by table and runs the ON CLUSTER statements. Without Postgres the steps run after the repair, and
+      # their data statements write nothing.
       - name: A replica rebuilt under its name
         env:
           CRUCIBLE_CLICKHOUSE_URL: http://localhost:18123
@@ -486,7 +487,12 @@ jobs:
           . "$RUNNER_TEMP/cluster/three.sh"
           "$RUNNER_TEMP/bin/crucible" migrate
           seed
+          # rebuild [crash]: clickhouse-2 again from an empty volume. After a crash its server did not shut down,
+          # and Keeper keeps its registrations running until its session times out.
           rebuild() {
+            if [ "${1:-}" = crash ]; then
+              stack kill clickhouse-2
+            fi
             stack rm -sfv clickhouse-2
             docker volume rm cluster_clickhouse-2-data
             stack up -d --wait clickhouse-2
@@ -497,15 +503,15 @@ jobs:
             grep -q "created Crucible's tables.*clickhouse-2:9000" <<<"$1" \
               || fail "crucible migrate did not log the repair of clickhouse-2: $1"
           }
-          # Through the rebuilt replica.
+          # Through the rebuilt replica, after a crash.
           ledger_before=$(ledger)
           figures_before=$(figures 1)
-          rebuild
+          rebuild crash
           t0=$(now)
           out=$(CRUCIBLE_CLICKHOUSE_URL=http://localhost:28123 "$RUNNER_TEMP/bin/crucible" migrate 2>&1) \
             || fail "crucible migrate through the rebuilt replica failed: $out"
           repaired "$out"
-          [ "$(finished 2 "$t0" "SYSTEM DROP REPLICA 'clickhouse-2' FROM ZKPATH %")" = 19 ] \
+          [ "$(finished 2 "$t0" "SYSTEM DROP REPLICA %clickhouse-2% FROM ZKPATH %")" = 19 ] \
             || fail "clickhouse-2 did not drop its 19 registrations by their Keeper path"
           holds_everything 2
           no_admin_inserts "$t0" 1 2
@@ -524,7 +530,7 @@ jobs:
           t0=$(now)
           out=$("$RUNNER_TEMP/bin/crucible" migrate 2>&1) || fail "crucible migrate through clickhouse-1 failed: $out"
           repaired "$out"
-          [ "$(finished 1 "$t0" "SYSTEM DROP REPLICA 'clickhouse-2' FROM TABLE %")" = 19 ] \
+          [ "$(finished 1 "$t0" "SYSTEM DROP REPLICA %clickhouse-2% FROM TABLE %")" = 19 ] \
             || fail "clickhouse-1 did not drop the 19 registrations of clickhouse-2 by table"
           holds_everything 2
           no_admin_inserts "$t0" 1 2

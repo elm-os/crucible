@@ -81,6 +81,11 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 - A dashboard widget, save or duplicate refused because a filter condition holds more than 512 values says so and
   how to fix it, a refused save names the widget, and the widget sheet stops at 512 values in one condition.
 - The widget sheet on a dashboard no longer scrolls sideways.
+- `crucible migrate` and `serve --migrate` create Crucible's tables, users and row policies on a ClickHouse replica
+  added to the cluster later, or rebuilt empty, also under its old name; the rows reach it by replication.
+- A start without `--migrate` names such a replica and says to run `crucible migrate`.
+- The repair waits for every replica, except a repair through the replica itself, and for the deployment's master
+  key.
 
 ## [0.1.4] - 2026-12-03
 
