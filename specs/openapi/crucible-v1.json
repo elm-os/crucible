@@ -12620,12 +12620,12 @@
           "attempts": {
             "type": "integer",
             "format": "int32",
-            "description": "How many times a step of the request failed, when one did.",
+            "description": "How many times a step of the request failed, when one did; never more than 8.",
             "minimum": 0
           },
           "error": {
             "type": "string",
-            "description": "Why the request failed, or what a request waits for and how to fix it, so a request in any state other than\n`failed` can carry one: read `state` to tell a failure apart. On a pending request of any kind: the running\nservers of 0.1.4 or earlier that have not recorded it, which read no deletion request while a project\ndeletion request exists, and that it goes on once they are upgraded or stopped. For a deletion by user: a\nproject salt that the server cannot read. For a project deletion: the servers of 0.1.4 or earlier that its\npurge waits for during a rolling upgrade, each running or with the time of its last report; a read of the\ntelemetry store or a removal from the object store that failed, which the server tries again; while it is\napplied, the table and partition where rows of the project keep landing after its delete; once it has ended,\na purge of rows that landed after it that was given up, or tables that the purge sweep could not check."
+            "description": "Why the request failed, or what a request waits for and how to fix it, so a request in any state other than\n`failed` can carry one: read `state` to tell a failure apart. On a pending request of any kind: the running\nservers of 0.1.4 or earlier that have not recorded it, which read no deletion request while a project\ndeletion request exists, and that it goes on once they are upgraded or stopped. For a deletion by user: a\nproject salt that the server cannot read. For a project deletion: the servers of 0.1.4 or earlier that its\npurge waits for during a rolling upgrade, each running or with the time of its last report; a read of the\ntelemetry store or a removal from the object store that failed, which the server tries again; while it is\napplied, the table and partition where rows of the project keep landing after its delete; once it has ended,\na purge of rows that landed after it that was given up, or tables that the purge sweep could not check. For\nany kind once its telemetry is verified: a removal of export files from the disk of the server that holds the\n`lifecycle` lease that failed, naming that server by its WAL epoch, which it tries again; after 8 such\nfailures the request is `failed` and the error says what to do."
           },
           "id": {
             "type": "string",
@@ -12647,7 +12647,7 @@
           "late_purges": {
             "type": "integer",
             "format": "int32",
-            "description": "For a project deletion that has ended: how many times a purge deleted rows of the project that reached the\ntelemetry store after the purge, one per partition each time.",
+            "description": "For a project deletion: how many times a purge of the purge sweep deleted rows of the project that reached the\ntelemetry store after the purge, one per partition each time, in any state of the request.",
             "minimum": 0
           },
           "places": {
