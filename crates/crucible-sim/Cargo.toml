@@ -67,6 +67,7 @@ crucible-compat = { workspace = true }
 crucible-env-prod = { workspace = true }
 base64 = { workspace = true }
 proptest = { workspace = true }
+crucible-export = { path = "../crucible-export" }
 tempfile = "=3.27.0"
 # Reads the presigned URLs of the media signing properties.
 url = "=2.5.9"

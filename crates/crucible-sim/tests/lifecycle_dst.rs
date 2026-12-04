@@ -123,6 +123,44 @@ fn five_nodes_share_the_lease_and_every_node_logs_each_request() {
     assert_exercised(&total);
 }
 
+/// Seed 400001 under every fault, with the clocks of the even nodes an hour ahead of the database clock and those of
+/// the odd nodes an hour behind. No live node's clock is within half the clock margin, so neither a project deletion nor
+/// retention may drop a partition, and the late rows of the project that keeps everything, which land as either acts on
+/// a partition, stay.
+#[test]
+fn late_rows_of_a_project_that_keeps_everything_stay_while_clocks_are_an_hour_off() {
+    let hour = 3_600_000_000;
+    let options = Options {
+        skews: Some([hour, -hour]),
+        ..Options::FAULTY
+    };
+    let outcome = run_lifecycle_sim(400_001, options);
+    assert_holds(&outcome);
+    assert!(outcome.stats.live_late_frames > 0, "{:?}", outcome.stats);
+}
+
+/// Seed 200089 without faults: a deletion by session follows a deletion by user that removed the spans of the
+/// session's traces in a month in which the session has a `session_rollup` row. The session's deletion must remove
+/// that row too, though no span of the month is left to resolve it from.
+#[test]
+fn a_deletion_by_session_removes_its_rollup_rows_where_a_deletion_by_user_removed_the_spans() {
+    let outcome = run_lifecycle_sim(200_089, Options::CALM);
+    assert_holds(&outcome);
+}
+
+/// The seeds under every fault in which every node was down when the project was to be deleted, for longer than the
+/// workload once waited: the project is still deleted, as the API deletes it once a server is up again, and purged.
+#[test]
+fn a_project_is_deleted_in_every_run_also_when_every_node_is_down_at_first() {
+    for seed in [
+        100_557, 100_674, 101_430, 101_435, 102_038, 102_275, 102_315,
+    ] {
+        let outcome = run_lifecycle_sim(seed, Options::FAULTY);
+        assert_holds(&outcome);
+        assert_eq!(outcome.stats.by_project, 1, "seed {seed}: {:?}", outcome.stats);
+    }
+}
+
 /// The seeds of `seeds` in which the oracle reports a violation that starts with `needle`.
 fn catching(seeds: Range<u64>, options: Options, needle: &str) -> Vec<u64> {
     seeds

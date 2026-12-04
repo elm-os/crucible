@@ -545,10 +545,14 @@ where
             failing_whole: Arc::default(),
             refused_deletes: Arc::default(),
         };
+        // As the server sets them up: export files go to the object store when the deployment has one, which also
+        // stores media, and stay on the disk of the server that wrote them when it has none.
         let stores = LeaderStores {
             telemetry: Arc::new(hooked.clone()),
             subjects: Arc::new(NoSalt),
-            exports: Some(ExportObjects::new(objects.clone(), "media")),
+            exports: config
+                .media
+                .then(|| ExportObjects::new(objects.clone(), "media")),
         };
         let source: LeaderSource = Arc::new(move || Some(stores.clone()));
         let mut registry = Registry::new();
@@ -1324,43 +1328,6 @@ fn a_deleted_project_whose_probes_fail_holds_back_no_daily_pass() {
             0,
             "the late row of the project deleted 31 days ago is still visible after {hours} h"
         );
-    });
-}
-
-/// Contract 13.4: while the object store refuses calls, a project deletion whose telemetry is verified waits at
-/// `verified`, with how many attempts failed and an error that says the object store refused and what to check, and
-/// tries again. Once the store answers, the project's objects and control-plane rows go and the request completes.
-#[test]
-fn an_object_store_that_refuses_holds_a_project_deletion_at_verified_and_says_why() {
-    directed(|node| async move {
-        let project = ProjectId::from_bytes(PROJECT);
-        node.ingest(1, 0..2).await;
-        node.sleep(Duration::from_secs(2)).await;
-        node.plant_project_rows(project).await;
-        node.objects.set_faults(ObjectFaults {
-            throttle_ppm: 1_000_000,
-            ..ObjectFaults::default()
-        });
-        let request = purge_of(&node, project, 0x26);
-        node.mark_deleted(project, Some(request.clone())).await;
-        node.sleep(Duration::from_secs(4 * 1_800 + 180)).await;
-        let held = node.request(request.id).await;
-        assert_eq!(held.state, DeletionState::Verified, "{held:?}");
-        assert!(held.attempts > 0, "{held:?}");
-        assert!(
-            held.error
-                .as_deref()
-                .is_some_and(|error| error.contains("object store") && error.contains("check")),
-            "{held:?}"
-        );
-        assert_eq!(node.project_rows_gone(project).await, (false, false));
-        node.objects.set_faults(ObjectFaults::default());
-        node.sleep(Duration::from_secs(90)).await;
-        let done = node.request(request.id).await;
-        assert_eq!(done.state, DeletionState::Completed, "{done:?}");
-        assert_eq!(done.error, None, "{done:?}");
-        assert_eq!(node.project_rows_gone(project).await, (true, true));
-        node.assert_purged(project);
     });
 }
 
@@ -2170,6 +2137,631 @@ fn a_deletion_by_trace_completes_over_the_real_wal_and_shipper() {
             done.places.contains("\"media\":\"done\""),
             "{}",
             done.places
+        );
+    });
+}
+
+/// Retention's deletes and drops of a `span_core` partition, by kind and project: the actions that no request owns.
+fn retention_actions(node: &Node, partition: PartitionId) -> Vec<(ActionKind, Option<ProjectId>)> {
+    node.pg
+        .lifecycle_actions()
+        .into_iter()
+        .filter(|action| {
+            action.table == TableId::SpanCore
+                && action.partition == partition
+                && action.request_id.is_none()
+                && matches!(action.kind, ActionKind::Delete | ActionKind::Drop)
+        })
+        .map(|action| (action.kind, action.project_id))
+        .collect()
+}
+
+/// A hook that lands one `span_core` row of `project` at `start` when the first drop or delete of the `span_core`
+/// partition `at` reaches the store, as a node ships late a span that ingest took within `ingest.max_event_age`, and
+/// the count of times it fired.
+fn late_row_at(node: &Node, at: PartitionId, project: ProjectId, start: i64) -> Arc<AtomicU32> {
+    let (ch, landed) = (node.ch.clone(), Arc::new(AtomicU32::new(0)));
+    let fired = Arc::clone(&landed);
+    node.hooked.set_hook(Arc::new(move |table_id, partition| {
+        let (ch, landed) = (ch.clone(), Arc::clone(&landed));
+        Box::pin(async move {
+            if table_id == TableId::SpanCore
+                && partition == at
+                && landed.fetch_add(1, Ordering::SeqCst) == 0
+            {
+                land_span(&ch, project, 23, Timestamp::from_micros(start), 23).await;
+            }
+        })
+    }));
+    fired
+}
+
+/// Contract 13.2: retention drops a partition only where no project that keeps rows there can still write one. A
+/// project with a three-day retention holds the only rows of the partition of seven days ago, so every project with
+/// rows there has expired, but a project that keeps everything, made forty days ago, can still write a row there
+/// (`ingest.max_event_age`), and one lands as retention's action on the partition reaches the store. Retention deletes
+/// the expired project's rows instead of dropping the partition, and the late row stays. (Round 4's check S1: a drop
+/// planned from the partition's projects took the late row with it.)
+#[test]
+fn retention_keeps_a_late_row_of_a_project_that_keeps_everything() {
+    directed(|node| async move {
+        let day7 = SIM_EPOCH_MICROS - 7 * DAY;
+        let short = Project {
+            retention_days: Some(3),
+            ..made(2, "Short", SIM_EPOCH_MICROS - 40 * DAY)
+        };
+        let kept = made(3, "Kept", SIM_EPOCH_MICROS - 40 * DAY);
+        let fired = late_row_at(&node, day(7), kept.id, day7 + 7_200_000_000);
+        node.pg.projects().insert(&short).await.unwrap();
+        node.pg.projects().insert(&kept).await.unwrap();
+        land_span(
+            &node.ch,
+            short.id,
+            21,
+            Timestamp::from_micros(day7 + 3_600_000_000),
+            21,
+        )
+        .await;
+        node.sleep(Duration::from_secs(2 * 3_600)).await;
+        let actions = retention_actions(&node, day(7));
+        assert_eq!(fired.load(Ordering::SeqCst), 1, "{actions:?}");
+        assert_eq!(
+            node.visible(kept.id),
+            1,
+            "the kept project's row went with retention's action: {actions:?}"
+        );
+        assert_eq!(node.visible(short.id), 0, "the expired row is still visible");
+        assert_eq!(actions, [(ActionKind::Delete, Some(short.id))]);
+    });
+}
+
+/// Contract 13.2 and 13.4: once a project deletion has hidden a deleted project's rows, retention sees only an expired
+/// project's rows in the partition they shared, so every project with rows there has expired; a project that keeps
+/// everything can still write there, and its late row lands as retention's action on the partition reaches the store.
+/// Retention deletes the expired project's rows, and the late row stays. (Round 4's check S2, the purge first: retention
+/// dropped the partition after the purge's verified delete and took the late row with it.)
+#[test]
+fn retention_after_a_purge_keeps_a_late_row_of_a_project_that_keeps_everything() {
+    directed(|node| async move {
+        let deleted = ProjectId::from_bytes(PROJECT);
+        let day7 = SIM_EPOCH_MICROS - 7 * DAY;
+        let short = made(2, "Short", SIM_EPOCH_MICROS - 40 * DAY);
+        let kept = made(3, "Kept", SIM_EPOCH_MICROS - 40 * DAY);
+        node.pg.projects().insert(&short).await.unwrap();
+        node.pg.projects().insert(&kept).await.unwrap();
+        land_span(
+            &node.ch,
+            deleted,
+            20,
+            Timestamp::from_micros(day7 + 1_800_000_000),
+            20,
+        )
+        .await;
+        land_span(
+            &node.ch,
+            short.id,
+            21,
+            Timestamp::from_micros(day7 + 3_600_000_000),
+            21,
+        )
+        .await;
+        // The purge deletes the deleted project's rows from the partition, which the short project shares.
+        node.delete_and_purge(deleted, 0x41).await;
+        assert_eq!(node.visible(short.id), 1);
+        // Then the short project's retention is set: every project with rows in the partition has expired there.
+        let stored = node.pg.projects().get(short.id).await.unwrap().unwrap();
+        let shortened = Project {
+            retention_days: Some(3),
+            version: stored.version + 1,
+            ..stored.clone()
+        };
+        assert!(
+            node.pg
+                .projects()
+                .update_if_version(&shortened, stored.version)
+                .await
+                .unwrap()
+        );
+        let fired = late_row_at(&node, day(7), kept.id, day7 + 7_200_000_000);
+        node.sleep(Duration::from_secs(2 * 3_600)).await;
+        let actions = retention_actions(&node, day(7));
+        assert_eq!(fired.load(Ordering::SeqCst), 1, "{actions:?}");
+        assert_eq!(
+            node.visible(kept.id),
+            1,
+            "the kept project's row went with retention's action: {actions:?}"
+        );
+        assert_eq!(node.visible(short.id), 0, "the expired row is still visible");
+        assert_eq!(actions, [(ActionKind::Delete, Some(short.id))]);
+    });
+}
+
+/// Contract 13.2: retention still drops a partition that no project keeping rows there can write to any more. With
+/// `ingest.max_event_age` at 5 days, the only live project has a three-day retention and holds the only rows of the
+/// partition of ten days ago, and no project made later can write a row that starts there: the partition is dropped.
+#[test]
+fn retention_drops_a_partition_that_no_project_keeping_rows_there_can_write_to() {
+    directed_with(five_days, |node| async move {
+        // The id of the project every directed test makes carries no time, so while it lives no partition can be
+        // dropped: it goes first.
+        node.delete_and_purge(ProjectId::from_bytes(PROJECT), 0x42)
+            .await;
+        let short = Project {
+            retention_days: Some(3),
+            ..made(2, "Short", SIM_EPOCH_MICROS - 60 * DAY)
+        };
+        node.pg.projects().insert(&short).await.unwrap();
+        let start = SIM_EPOCH_MICROS - 10 * DAY + 3_600_000_000;
+        land_span(&node.ch, short.id, 22, Timestamp::from_micros(start), 22).await;
+        node.sleep(Duration::from_secs(2 * 3_600)).await;
+        assert_eq!(
+            retention_actions(&node, day(10)),
+            [(ActionKind::Drop, None)]
+        );
+        assert_eq!(node.visible(short.id), 0, "the expired row is still visible");
+    });
+}
+
+/// The lifecycle settings of a deployment without an object store: export files stay on the disk of the server that
+/// wrote them, and there is no media.
+fn no_object_store(config: &mut LifecycleConfig) {
+    config.media = false;
+}
+
+/// An export of the project, made now, whose file a server wrote to its own disk: the row records the file, relative to
+/// the exports root, and the file is on `disk` when one is given. Returns the file.
+async fn export_on_disk(node: &Node, n: u8, disk: Option<&dyn crucible_env::Disk>) -> String {
+    let project = ProjectId::from_bytes(PROJECT);
+    let id = ExportJobId::from_bytes([n; 16]);
+    let now = node.host.env.clock.wall_now();
+    node.pg
+        .export_jobs()
+        .insert(&NewExport {
+            id,
+            project_id: project,
+            format: ExportFormat::CrucibleJsonl,
+            selector: "{}".to_owned(),
+            options: "{}".to_owned(),
+            dedup_key: format!("export-{n}"),
+            created_by: "user:test".to_owned(),
+            created_at: now,
+            as_of: now,
+        })
+        .await
+        .unwrap();
+    let claim = node
+        .pg
+        .claims()
+        .claim(Queue::ExportJobs, 1, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let file = format!("{project}/{id}.{}.jsonl", claim[0].attempt);
+    if let Some(disk) = disk {
+        let dir = crucible_env::DiskPath::new(crucible_env::Root::Exports, &project.to_string())
+            .unwrap();
+        disk.create_dir_all(&dir).await.unwrap();
+        let path = crucible_env::DiskPath::new(crucible_env::Root::Exports, &file).unwrap();
+        let written = disk
+            .open(&path, crucible_env::OpenMode::CreateNew)
+            .await
+            .unwrap();
+        written
+            .append(0, vec![bytes::Bytes::from_static(b"{}\n")])
+            .await
+            .unwrap();
+        written.sync_data().await.unwrap();
+        disk.sync_dir(&dir).await.unwrap();
+    }
+    let commit = ExportCommit {
+        file: file.clone(),
+        checksum: "ab".repeat(32),
+        spans: 1,
+        bytes: 3,
+        skipped: 0,
+        expires_at: now.saturating_add_micros(7 * DAY),
+    };
+    assert!(
+        node.pg
+            .export_jobs()
+            .commit(&claim[0], &commit)
+            .await
+            .unwrap()
+    );
+    file
+}
+
+/// Whether `disk` holds `file`, relative to the exports root.
+async fn on_disk(disk: &dyn crucible_env::Disk, file: &str) -> bool {
+    let path = crucible_env::DiskPath::new(crucible_env::Root::Exports, file).unwrap();
+    disk.open(&path, crucible_env::OpenMode::Read).await.is_ok()
+}
+
+/// Contract 13.4: without an object store, an export's file is on the disk of the server that wrote it, which need not
+/// hold the `lifecycle` lease. The server that holds the lease removes what its own disk holds, and a project directory
+/// its disk does not have is nothing to remove, so the deletion completes. The server that wrote the file removes it
+/// at its own sweep of export files once the export's row is gone, within one sweep interval. (Round 4's check C1: the
+/// request sat at `verified` with "the control plane is unavailable: the exports directory failed: not found" and its
+/// attempts past the limit.)
+#[test]
+fn a_project_deletion_completes_while_its_export_file_is_on_another_server() {
+    directed_beside(no_object_store, Some(0), |node, second| async move {
+        let project = ProjectId::from_bytes(PROJECT);
+        let second = second.unwrap();
+        node.ingest(1, 0..2).await;
+        node.sleep(Duration::from_secs(2)).await;
+        let file = export_on_disk(&node, 7, Some(second.env.disk.as_ref())).await;
+        let mut registry = Registry::new();
+        registry.register(crucible_export::sweep_job());
+        let control: Arc<dyn ControlStore> = Arc::new(node.pg.clone());
+        let _sweep = registry.start(&second.env, Some(control), "node#2");
+        node.sleep(Duration::from_secs(1)).await;
+        assert!(on_disk(second.env.disk.as_ref(), &file).await, "{file}");
+        let request = purge_of(&node, project, 0x43);
+        node.mark_deleted(project, Some(request.clone())).await;
+        let done = node
+            .wait_for(
+                request.id,
+                DeletionState::Completed,
+                Duration::from_secs(3 * 1_800),
+            )
+            .await;
+        assert_eq!(done.state, DeletionState::Completed, "{done:?}");
+        assert_eq!((done.attempts, done.error.as_deref()), (0, None), "{done:?}");
+        assert!(
+            done.places.contains("\"export_files\":\"done\""),
+            "{}",
+            done.places
+        );
+        node.assert_purged(project);
+        node.sleep(crucible_export::SWEEP_EVERY + Duration::from_secs(30))
+            .await;
+        assert!(
+            !on_disk(second.env.disk.as_ref(), &file).await,
+            "the export file is still on the server that wrote it"
+        );
+    });
+}
+
+/// Contract 13.4, on one server without an object store: a project that never had an export is deleted, and its
+/// request completes.
+#[test]
+fn a_project_that_never_had_an_export_is_deleted_completely() {
+    directed_with(no_object_store, |node| async move {
+        let project = ProjectId::from_bytes(PROJECT);
+        node.ingest(1, 0..2).await;
+        node.sleep(Duration::from_secs(2)).await;
+        let done = node.delete_and_purge(project, 0x45).await;
+        assert_eq!((done.attempts, done.error.as_deref()), (0, None), "{done:?}");
+    });
+}
+
+/// Contract 13.4, on one server without an object store: a project whose export's row names a file that the server's
+/// disk does not hold, its directory removed, is deleted, and its request completes: what is not there is nothing to
+/// remove.
+#[test]
+fn a_project_whose_export_directory_is_gone_is_deleted_completely() {
+    directed_with(no_object_store, |node| async move {
+        let project = ProjectId::from_bytes(PROJECT);
+        node.ingest(1, 0..2).await;
+        node.sleep(Duration::from_secs(2)).await;
+        export_on_disk(&node, 8, None).await;
+        node.sleep(Duration::from_secs(1)).await;
+        let request = purge_of(&node, project, 0x46);
+        node.mark_deleted(project, Some(request.clone())).await;
+        let done = node
+            .wait_for(
+                request.id,
+                DeletionState::Completed,
+                Duration::from_secs(3 * 1_800),
+            )
+            .await;
+        assert_eq!(done.state, DeletionState::Completed, "{done:?}");
+        assert_eq!((done.attempts, done.error.as_deref()), (0, None), "{done:?}");
+        node.assert_purged(project);
+    });
+}
+
+/// Contract 13.3, on one server without an object store: a deletion by trace in a project whose export's row names a
+/// file that the server's disk does not hold completes, and the export made before it is expired.
+#[test]
+fn a_deletion_whose_export_directory_is_gone_completes() {
+    directed_with(no_object_store, |node| async move {
+        node.ingest(1, 0..2).await;
+        node.sleep(Duration::from_secs(2)).await;
+        export_on_disk(&node, 9, None).await;
+        node.sleep(Duration::from_secs(1)).await;
+        let new = NewDeletion {
+            selector: DeletionSelector::Traces(vec![TraceId::from_bytes([1; 16])]),
+            requested_by: "user:test".to_owned(),
+            idempotency: None,
+        };
+        let scope = scope(ProjectId::from_bytes(PROJECT)).unwrap();
+        let id = node
+            .service
+            .request_deletion(scope, new)
+            .await
+            .unwrap()
+            .request
+            .id;
+        let done = node
+            .wait_for(id, DeletionState::Completed, Duration::from_secs(3 * 1_800))
+            .await;
+        assert_eq!(done.state, DeletionState::Completed, "{done:?}");
+        assert_eq!((done.attempts, done.error.as_deref()), (0, None), "{done:?}");
+        let job = node
+            .pg
+            .export_jobs()
+            .get_many(&[ExportJobId::from_bytes([9; 16])])
+            .await
+            .unwrap();
+        assert!(
+            job[0]
+                .expires_at
+                .is_some_and(|at| at <= node.host.env.clock.wall_now()),
+            "{job:?}"
+        );
+    });
+}
+
+/// Contract 13.3 and 13.4: a removal that keeps failing ends the request after `max_attempts` as failed, and its
+/// attempts never climb past that. The object store refuses every call, so a project deletion whose telemetry is
+/// verified cannot remove the project's objects: after 8 attempts it fails, with an error that names the server, the
+/// key prefix and what to check. Once the store answers, the purge sweep finishes it at its next pass. (Round 4's check
+/// C1: attempts climbed past the limit while the request stayed `verified`.)
+#[test]
+fn an_object_store_that_keeps_refusing_fails_a_project_deletion_until_the_sweep_finishes_it() {
+    directed(|node| async move {
+        let project = ProjectId::from_bytes(PROJECT);
+        node.ingest(1, 0..2).await;
+        node.sleep(Duration::from_secs(2)).await;
+        node.plant_project_rows(project).await;
+        node.objects.set_faults(ObjectFaults {
+            throttle_ppm: 1_000_000,
+            ..ObjectFaults::default()
+        });
+        let request = purge_of(&node, project, 0x26);
+        node.mark_deleted(project, Some(request.clone())).await;
+        let failed = node
+            .wait_for(
+                request.id,
+                DeletionState::Failed,
+                Duration::from_secs(3 * 1_800 + 600),
+            )
+            .await;
+        assert_eq!(failed.state, DeletionState::Failed, "{failed:?}");
+        let max = LifecycleConfig::default().max_attempts;
+        assert_eq!(failed.attempts, max, "{failed:?}");
+        let error = failed.error.clone().unwrap_or_default();
+        assert!(
+            error.contains("object store")
+                && error.contains("check")
+                && error.contains("WAL epoch")
+                && error.contains(&format!("media/{project}")),
+            "{failed:?}"
+        );
+        assert_eq!(node.project_rows_gone(project).await, (false, false));
+        node.sleep(Duration::from_secs(600)).await;
+        let still = node.request(request.id).await;
+        assert_eq!(
+            (still.state, still.attempts),
+            (DeletionState::Failed, max),
+            "{still:?}"
+        );
+        node.objects.set_faults(ObjectFaults::default());
+        let done = node
+            .wait_for(
+                request.id,
+                DeletionState::Completed,
+                SWEEP_EVERY + Duration::from_secs(600),
+            )
+            .await;
+        assert_eq!(done.state, DeletionState::Completed, "{done:?}");
+        assert_eq!(done.error, None, "{done:?}");
+        assert!(done.attempts <= max, "{done:?}");
+        assert_eq!(node.project_rows_gone(project).await, (true, true));
+        node.assert_purged(project);
+    });
+}
+
+/// Contract 13.4: a project deletion that waits at `verified` across a pass of the purge sweep, its objects not removed
+/// yet, counts the sweep's purge of a late row as a late purge, and once it completes its places count its own purges
+/// only, each verified. (Round 4's check C4: such a request completed without `late_purges`, and its places counted the
+/// sweep's purge as a delete that was never verified.)
+#[test]
+fn a_project_deletion_waiting_at_verified_across_a_sweep_counts_its_late_purge() {
+    directed_with(
+        |config| config.max_attempts = 1_000,
+        |node| async move {
+            let project = ProjectId::from_bytes(PROJECT);
+            node.ingest(1, 0..2).await;
+            node.sleep(Duration::from_secs(2)).await;
+            node.plant_project_rows(project).await;
+            node.objects.set_faults(ObjectFaults {
+                throttle_ppm: 1_000_000,
+                ..ObjectFaults::default()
+            });
+            let request = purge_of(&node, project, 0x44);
+            node.mark_deleted(project, Some(request.clone())).await;
+            let verified = node
+                .wait_for(
+                    request.id,
+                    DeletionState::Verified,
+                    Duration::from_secs(3 * 1_800),
+                )
+                .await;
+            assert_eq!(verified.state, DeletionState::Verified, "{verified:?}");
+            land_span(&node.ch, project, 38, node.host.env.clock.wall_now(), 38).await;
+            // The sweep's next pass purges the late row while the request waits.
+            let mut waited = Duration::ZERO;
+            while node.visible(project) > 0 && waited < SWEEP_EVERY + Duration::from_secs(120) {
+                node.sleep(Duration::from_secs(30)).await;
+                waited += Duration::from_secs(30);
+            }
+            assert_eq!(node.visible(project), 0, "the late row is still visible");
+            let waiting = node.request(request.id).await;
+            assert_eq!(waiting.state, DeletionState::Verified, "{waiting:?}");
+            node.objects.set_faults(ObjectFaults::default());
+            let done = node
+                .wait_for(
+                    request.id,
+                    DeletionState::Completed,
+                    Duration::from_secs(300),
+                )
+                .await;
+            assert_eq!(done.state, DeletionState::Completed, "{done:?}");
+            node.sleep(Duration::from_secs(2 * 1_800 + 180)).await;
+            let after = node.request(request.id).await;
+            let progress = Progress::parse(&after.places);
+            assert_eq!(progress.late, 1, "the late purge is not counted: {}", after.places);
+            for (table, place) in &progress.tables {
+                assert_eq!(
+                    (place.done, place.verified),
+                    (place.actions, place.actions),
+                    "{table}: {}",
+                    after.places
+                );
+            }
+            let open = node.pg.lifecycle().open_actions().await.unwrap();
+            assert!(open.is_empty(), "{open:?}");
+            node.assert_purged(project);
+        },
+    );
+}
+
+/// Lands one span of `project` that starts at `start`, of the trace `tag`, the user `user` and the session `session`, and
+/// the `session_rollup` and `user_rollup` rows that the shipper writes for it, from a WAL at log position `lsn`.
+async fn land_with_rollups(
+    ch: &ChModel,
+    project: ProjectId,
+    tag: u8,
+    (user, session): (&str, &str),
+    start: Timestamp,
+    lsn: u64,
+) {
+    let epoch = WalEpoch::from_uuid(Uuid::from_v7_parts(1_700_000_000_000, 8));
+    let trace = TraceId::from_bytes([tag; 16]);
+    for table_id in [TableId::SpanCore, TableId::SessionRollup, TableId::UserRollup] {
+        let def = table(table_id);
+        let marker = def.kind == crucible_schema::TableKind::Aggregating;
+        let has = |name: &str| def.column(name).is_some();
+        let mut rows = Rows::new(table_id, 1 + usize::from(marker)).each("project_id", |row| {
+            Value::Uuid(if row == 0 { project.uuid() } else { Uuid::NIL })
+        });
+        let values = [
+            ("start_time", Value::Time(start)),
+            ("day", Value::Date(start.date())),
+            ("trace_id", Value::Bytes(trace.to_bytes().to_vec())),
+            ("trace_hash", Value::UInt(u64::from(trace.trace_hash()))),
+            ("span_id", Value::Bytes(vec![tag, 0, 0, 0, 0, 0, 0, 2])),
+            ("user_id", Value::String(user.to_owned())),
+            ("session_id", Value::String(session.to_owned())),
+            ("received_at", Value::Time(start)),
+        ];
+        for (name, value) in values {
+            if has(name) {
+                rows = rows.all(name, value);
+            }
+        }
+        rows = if marker {
+            rows.each("marker_epoch", |row| {
+                Value::Uuid(if row == 0 { Uuid::NIL } else { epoch.uuid() })
+            })
+            .each("marker_batch_seq", |row| {
+                Value::UInt(if row == 0 { 0 } else { lsn })
+            })
+        } else {
+            rows.all("wal_epoch", Value::Uuid(epoch.uuid()))
+                .all("batch_seq", Value::UInt(lsn))
+                .all("lsn", Value::UInt(lsn))
+        };
+        let partition = route(table_id, Granularity::Day, start).unwrap();
+        let token =
+            BatchToken::new(epoch, Lsn::new(lsn), Lsn::new(lsn), table_id, partition).unwrap();
+        let settings = InsertSettings::new(token, StoreFlavour::SingleNode);
+        ch.insert_block(rows.sorted().encode().unwrap(), settings)
+            .await
+            .unwrap();
+    }
+}
+
+/// Asks for a deletion of the project by `selector` and waits until it completes.
+async fn delete_by(node: &Node, selector: DeletionSelector) -> DeletionRequest {
+    let new = NewDeletion {
+        selector,
+        requested_by: "user:test".to_owned(),
+        idempotency: None,
+    };
+    let scope = scope(ProjectId::from_bytes(PROJECT)).unwrap();
+    let id = node
+        .service
+        .request_deletion(scope, new)
+        .await
+        .unwrap()
+        .request
+        .id;
+    let done = node
+        .wait_for(id, DeletionState::Completed, Duration::from_secs(3 * 1_800))
+        .await;
+    assert_eq!(done.state, DeletionState::Completed, "{done:?}");
+    done
+}
+
+/// Contract 13.3 and 13.4: a deletion by session removes the session's `session_rollup` rows on every day that has
+/// them. A deletion by user has removed the span of the session's trace of last month, so no span is left that would
+/// lead the deletion by session to that month's rollup row; it finds the row in `session_rollup` itself and removes
+/// it with the rest. (Round 4's check C2, seed 200089.)
+#[test]
+fn a_deletion_by_session_removes_its_rollup_rows_where_the_spans_are_gone() {
+    directed(|node| async move {
+        let project = ProjectId::from_bytes(PROJECT);
+        let month_ago = Timestamp::from_micros(SIM_EPOCH_MICROS - 35 * DAY);
+        let today = Timestamp::from_micros(SIM_EPOCH_MICROS);
+        land_with_rollups(&node.ch, project, 41, ("ada", "s-1"), month_ago, 41).await;
+        land_with_rollups(&node.ch, project, 42, ("bob", "s-1"), today, 42).await;
+        node.sleep(Duration::from_secs(1)).await;
+        delete_by(
+            &node,
+            DeletionSelector::User {
+                user_id: "ada".to_owned(),
+                issuer: None,
+            },
+        )
+        .await;
+        assert_eq!(node.visible_in(TableId::SessionRollup, project), 2);
+        delete_by(&node, DeletionSelector::Session("s-1".to_owned())).await;
+        assert_eq!(
+            node.visible_in(TableId::SessionRollup, project),
+            0,
+            "a rollup row of the deleted session is left"
+        );
+    });
+}
+
+/// Contract 13.3 and 13.4: a deletion by user removes the user's `user_rollup` rows on every day that has them, also
+/// where a deletion by session has removed the user's spans.
+#[test]
+fn a_deletion_by_user_removes_its_rollup_rows_where_the_spans_are_gone() {
+    directed(|node| async move {
+        let project = ProjectId::from_bytes(PROJECT);
+        let month_ago = Timestamp::from_micros(SIM_EPOCH_MICROS - 35 * DAY);
+        let today = Timestamp::from_micros(SIM_EPOCH_MICROS);
+        land_with_rollups(&node.ch, project, 43, ("ada", "s-1"), month_ago, 43).await;
+        land_with_rollups(&node.ch, project, 44, ("ada", "s-2"), today, 44).await;
+        node.sleep(Duration::from_secs(1)).await;
+        delete_by(&node, DeletionSelector::Session("s-1".to_owned())).await;
+        assert_eq!(node.visible_in(TableId::UserRollup, project), 2);
+        delete_by(
+            &node,
+            DeletionSelector::User {
+                user_id: "ada".to_owned(),
+                issuer: None,
+            },
+        )
+        .await;
+        assert_eq!(
+            node.visible_in(TableId::UserRollup, project),
+            0,
+            "a rollup row of the deleted user is left"
         );
     });
 }

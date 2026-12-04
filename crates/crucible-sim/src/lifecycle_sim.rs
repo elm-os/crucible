@@ -43,10 +43,10 @@
 //! that the other projects lost no row of a partition that the deletion dropped or deleted from.
 //!
 //! The project that keeps everything also writes late: at the moment the deletion's drop or delete of a
-//! `span_core` partition reaches the store, a frame of it whose spans start in that partition lands there, as a
-//! node ships a span late that ingest took when it started at most `max_event_age` before its arrival, after the
-//! project was made. The deletion must keep those rows too, so it may drop a partition only where no project can
-//! still write.
+//! `span_core` partition reaches the store, and again at the moment retention's does, a frame of it whose spans start
+//! in that partition lands there, as a node ships a span late that ingest took when it started at most
+//! `max_event_age` before its arrival, after the project was made. The deletion and retention must keep those rows
+//! too, so each may drop a partition only where no project that keeps rows there can still write.
 //!
 //! Rows of the deleted project also land after its request has completed, once the faulty phase is over: a frame a
 //! node took just after the deletion while its key snapshot lagged, one a node without a heartbeat took before the
@@ -175,6 +175,9 @@ pub struct Options {
     pub store_faults: bool,
     /// The seeded defect, if any.
     pub mutant: Option<Mutant>,
+    /// The clock skews of the even and the odd nodes, in microseconds, in place of the ones each node draws (up to
+    /// 2 s either way). The draws are still made, so the rest of a seed's run is as without them.
+    pub skews: Option<[i64; 2]>,
 }
 
 impl Options {
@@ -187,6 +190,7 @@ impl Options {
         steals: true,
         store_faults: true,
         mutant: None,
+        skews: None,
     };
     /// No fault but shipper stalls: the run in which a defect of the executors shows with nothing else in
     /// the way.
@@ -262,7 +266,7 @@ pub struct Stats {
     /// Control-plane rows of the projects checked at the end: gone for the deleted project, there for another.
     pub control_rows_checked: u64,
     /// Late frames of the project that keeps everything that landed in a partition just as the deletion's drop
-    /// or delete of it reached the store.
+    /// or delete of it, or retention's, reached the store.
     pub live_late_frames: u64,
     /// Frames of the deleted project's history, sent before the run.
     pub history_frames: u64,
@@ -517,6 +521,9 @@ struct Ledger {
     after_completion: Vec<(Spans, u64)>,
     /// Every delete of the deleted project's rows and every partition drop that reached the store, with when.
     removals: Vec<(TableId, PartitionId, u64)>,
+    /// The late frames of the project that keeps everything that landed as retention acted on their partition: kept
+    /// apart from `spans`, which the workload picks from, and shipped whole.
+    retention_late: Vec<Spans>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -527,13 +534,15 @@ enum Fate {
 }
 
 /// The late frames of the project that keeps everything: one per `span_core` partition that the project deletion
-/// acts on.
+/// acts on, and one per `span_core` partition that retention acts on.
 #[derive(Default)]
 struct Late {
-    /// The partitions that have had their late frame.
-    landed: BTreeSet<PartitionId>,
+    /// The partitions that have had their late frame, each with whether retention's action brought it.
+    landed: BTreeSet<(PartitionId, bool)>,
     /// The log position of the last late frame, in the log of [`late_epoch`].
     lsn: u64,
+    /// The last id that a late frame of retention took: they count from 2^40 up, apart from the workload's.
+    ids: u64,
 }
 
 /// The log the late frames come from: a node that ships only them.
@@ -637,13 +646,24 @@ impl Audited {
         })
     }
 
+    /// Whether a delete of the partition is retention's: retention deletes for no request.
+    fn deletes_for_retention(&self, table_id: TableId, partition: PartitionId) -> bool {
+        self.pg.lifecycle_actions().into_iter().any(|action| {
+            action.kind == ActionKind::Delete
+                && action.table == table_id
+                && action.partition == partition
+                && action.state == ActionState::Issued
+                && action.request_id.is_none()
+        })
+    }
+
     /// A late frame of the project that keeps everything lands in a `span_core` partition, just before the project
-    /// deletion's drop or delete of it reaches the store: its spans start in the partition, as a span that ingest
-    /// took at most `ingest.max_event_age` after it started, once the project was made, and that a node ships late.
-    /// A partition that ends before that gets no such frame, since no node takes one. Every table gets the frame's
-    /// rows, as a shipper writes them. Once per partition; a frame the store does not take whole is not counted,
-    /// and no request can select it.
-    async fn land_late(&self, partition: PartitionId) {
+    /// deletion's drop or delete of it, or retention's, reaches the store: its spans start in the partition, as a span
+    /// that ingest took at most `ingest.max_event_age` after it started, once the project was made, and that a node
+    /// ships late. A partition that ends before that gets no such frame, since no node takes one. Every table gets the
+    /// frame's rows, as a shipper writes them. Once per partition for the project deletion and once for retention
+    /// (`by_retention`); a frame the store does not take whole is not counted, and no request can select it.
+    async fn land_late(&self, partition: PartitionId, by_retention: bool) {
         let Some(window) = partition_window(TableId::SpanCore, Granularity::Day, partition) else {
             return;
         };
@@ -656,26 +676,36 @@ impl Audited {
         if start >= window.to() {
             return;
         }
-        let lsn = {
+        // Retention's late frames take their ids from a range of their own and stay out of what the workload picks
+        // from, so that a seed's workload is as it was before they were added.
+        let (lsn, trace, span) = {
             let mut late = lock(&self.late);
-            if !late.landed.insert(partition) {
+            if !late.landed.insert((partition, by_retention)) {
                 return;
             }
             late.lsn += 1;
-            late.lsn
+            let (trace, span) = if by_retention {
+                let base = late.ids.max(1 << 40);
+                late.ids = base + 2;
+                (base + 1, base + 2)
+            } else {
+                let trace = self.ids.fetch_add(1, Ordering::SeqCst) + 1;
+                (trace, self.ids.fetch_add(1, Ordering::SeqCst) + 1)
+            };
+            (late.lsn, trace, span)
         };
-        let trace = self.ids.fetch_add(1, Ordering::SeqCst) + 1;
-        let span = self.ids.fetch_add(1, Ordering::SeqCst) + 1;
+        // No request selects retention's late frames: they name a user and a session of their own.
+        let who = if by_retention { "late-retention" } else { "late" };
         let spans = Spans {
             project: self.projects[1],
             trace: TraceId::from_bytes(u128::from(trace).to_be_bytes()),
-            user: "late".to_owned(),
+            user: who.to_owned(),
             identity: Identity {
                 spans: true,
                 mcp_user: true,
                 issuer: None,
             },
-            session: "late".to_owned(),
+            session: who.to_owned(),
             start,
             received_at: self.clock.wall_now(),
             span_ids: vec![span.to_be_bytes()],
@@ -685,7 +715,11 @@ impl Audited {
         }
         let mut ledger = lock(&self.ledger);
         ledger.stats.live_late_frames += 1;
-        ledger.spans.push((spans, Fate::Shipped));
+        if by_retention {
+            ledger.retention_late.push(spans);
+        } else {
+            ledger.spans.push((spans, Fate::Shipped));
+        }
     }
 }
 
@@ -711,8 +745,12 @@ impl TelemetryStore for Audited {
         self.fenced(ActionKind::Delete, plan.table(), plan.partition());
         let deleted = matches!(plan.target(), DeleteTarget::Project(scope) if scope.project_id() == self.projects[2]);
         let purge = deleted && *plan.pred() == Pred::all();
-        if purge && plan.table() == TableId::SpanCore {
-            self.land_late(plan.partition()).await;
+        if plan.table() == TableId::SpanCore {
+            if purge {
+                self.land_late(plan.partition(), false).await;
+            } else if self.deletes_for_retention(plan.table(), plan.partition()) {
+                self.land_late(plan.partition(), true).await;
+            }
         }
         let (table_id, partition) = (plan.table(), plan.partition());
         let answer = self.ch.delete(plan).await;
@@ -730,8 +768,8 @@ impl TelemetryStore for Audited {
     ) -> Result<(), StoreError> {
         self.fenced(ActionKind::Drop, table_id, partition);
         let for_a_request = self.drops_for_a_request(table_id, partition);
-        if table_id == TableId::SpanCore && for_a_request {
-            self.land_late(partition).await;
+        if table_id == TableId::SpanCore {
+            self.land_late(partition, !for_a_request).await;
         }
         let answer = self.ch.drop_partition(table_id, partition).await;
         if answer.is_ok() {
@@ -1128,8 +1166,9 @@ impl World {
 /// One node across its boots.
 async fn node(sim: &Sim, world: World, n: usize, faulty_until: u64, end: u64) {
     let rng = sim.rng(&format!("lifecycle-sim/node-{n}"));
-    // Up to 2 s either way.
-    let skew = i64::try_from(below(rng.as_ref(), 4_000_001)).unwrap_or(0) - 2_000_000;
+    // Up to 2 s either way, unless the run fixes the skews.
+    let drawn = i64::try_from(below(rng.as_ref(), 4_000_001)).unwrap_or(0) - 2_000_000;
+    let skew = world.options.skews.map_or(drawn, |skews| skews[n % 2]);
     let disk = sim.disk(&format!("lifecycle-node-{n}"));
     let clock = Arc::clone(&world.database.clock);
     let mut boot = 0;
@@ -2006,8 +2045,13 @@ fn audit(world: &World, ledger: &mut Ledger, now: Timestamp) {
     }
     // Nothing else went: a span that no request selects and that retention keeps is still there. Stage B drops
     // only what a request selects at its point in time; a completed project deletion also removed what its
-    // project received after it.
-    for (spans, fate) in &ledger.spans {
+    // project received after it. The late frames that retention's actions brought are checked with the rest.
+    let retention_late: Vec<(Spans, Fate)> = ledger
+        .retention_late
+        .iter()
+        .map(|spans| (spans.clone(), Fate::Shipped))
+        .collect();
+    for (spans, fate) in ledger.spans.iter().chain(&retention_late) {
         let selected = requests.iter().any(|request| spans.selected_by(request));
         let wanted = selected || requests.iter().any(|request| spans.purged_by(request));
         let expired = ledger.retention_set
