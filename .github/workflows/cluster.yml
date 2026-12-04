@@ -6,6 +6,9 @@ name: cluster
 #     ON CLUSTER, ingests a trace that every replica holds, reads it back, and deletes it from every replica;
 #   - a migration with a replica down, and a new cluster beside another deployment's Postgres, whose ledger
 #     records steps that created service users no replica holds;
+#   - a third replica added to a migrated cluster, and a replica rebuilt from an empty disk under its own name:
+#     `crucible migrate` creates Crucible's tables, users and row policies on it, through another replica and
+#     through itself, without running a data statement, and the end-to-end run passes through it;
 #   - the conformance suite (crates/crucible-conformance): its rows on the cluster, among them one token landing
 #     once across replicas, the existence probe before a quorum, a replica that goes down in the middle of an
 #     insert, and retention and deletion on every replica, with one replica down and back;
@@ -106,6 +109,183 @@ jobs:
             postgres:
               ports: ["5432:5432"]
           YAML
+          # The second override, which the steps that add or rebuild a replica pass too: a third replica, and on
+          # every replica a cluster definition (replicas.xml) that `replicas.sh N` writes with N replicas.
+          cat > "$RUNNER_TEMP/cluster/three.yaml" <<YAML
+          services:
+            clickhouse-1:
+              volumes:
+                - $RUNNER_TEMP/cluster/replicas.xml:/etc/clickhouse-server/config.d/replicas.xml:ro
+            clickhouse-2:
+              volumes:
+                - $RUNNER_TEMP/cluster/replicas.xml:/etc/clickhouse-server/config.d/replicas.xml:ro
+            clickhouse-3:
+              image: clickhouse/clickhouse-server:$TAG
+              restart: unless-stopped
+              hostname: clickhouse-3
+              depends_on:
+                keeper:
+                  condition: service_healthy
+              configs:
+                - source: clickhouse
+                  target: /etc/clickhouse-server/config.d/cluster.xml
+              environment:
+                CLICKHOUSE_USER: crucible_admin
+                CLICKHOUSE_PASSWORD: \${CLICKHOUSE_PASSWORD}
+                CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+                CLICKHOUSE_CLUSTER_SECRET: \${CLICKHOUSE_CLUSTER_SECRET}
+                CLICKHOUSE_REPLICA: clickhouse-3
+              ulimits:
+                nofile: 262144
+              healthcheck:
+                test: ["CMD", "wget", "--quiet", "--output-document=/dev/null", "http://127.0.0.1:8123/ping"]
+                interval: 2s
+                timeout: 5s
+                retries: 30
+              ports: ["38123:8123"]
+              volumes:
+                - clickhouse-3-data:/var/lib/clickhouse
+                - $RUNNER_TEMP/cluster/switch.xml:/etc/clickhouse-server/config.d/switch.xml:ro
+                - $RUNNER_TEMP/cluster/replicas.xml:/etc/clickhouse-server/config.d/replicas.xml:ro
+          volumes:
+            clickhouse-3-data:
+          YAML
+          cat > "$RUNNER_TEMP/cluster/replicas.sh" <<'SH'
+          #!/usr/bin/env bash
+          # replicas.sh N: the cluster crucible as clickhouse-1 to clickhouse-N, in place of the Compose file's.
+          set -euo pipefail
+          {
+            echo '<clickhouse><remote_servers><crucible replace="replace">'
+            echo '<secret from_env="CLICKHOUSE_CLUSTER_SECRET"/><shard><internal_replication>true</internal_replication>'
+            for n in $(seq "$1"); do echo "<replica><host>clickhouse-$n</host><port>9000</port></replica>"; done
+            echo '</shard></crucible></remote_servers></clickhouse>'
+          } > "$RUNNER_TEMP/cluster/replicas.next"
+          # Written in place, so that the replicas' bind mounts see it.
+          cat "$RUNNER_TEMP/cluster/replicas.next" > "$RUNNER_TEMP/cluster/replicas.xml"
+          chmod 644 "$RUNNER_TEMP/cluster/replicas.xml"
+          SH
+          chmod +x "$RUNNER_TEMP/cluster/replicas.sh"
+          # What the steps that add or rebuild a replica share. `ch N SQL` runs SQL on clickhouse-N.
+          cat > "$RUNNER_TEMP/cluster/three.sh" <<'SH'
+          stack() {
+            docker compose -p cluster -f deploy/compose/compose.cluster.yaml -f "$RUNNER_TEMP/cluster/override.yaml" \
+              -f "$RUNNER_TEMP/cluster/three.yaml" "$@"
+          }
+          ch() {
+            local n=$1
+            shift
+            stack exec -T "clickhouse-$n" clickhouse-client --user crucible_admin --password "$CLICKHOUSE_PASSWORD" \
+              --query "$*"
+          }
+          fail() {
+            echo "$*"
+            exit 1
+          }
+          # The ClickHouse rows of the migrations ledger.
+          ledger() {
+            stack exec -T postgres psql -U crucible -d crucible -Atc \
+              "SELECT id, checksum, applied_at FROM schema_migrations WHERE kind LIKE 'clickhouse%' ORDER BY id"
+          }
+          # A minute rollup row: the hourly table gains its count if the hourly step copies the minute rollup again.
+          seed() {
+            ch 1 "INSERT INTO crucible.mcp_tool_rollup (project_id, minute, count) VALUES \
+              (toUUID('0193a1b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b'), now(), 3)"
+          }
+          # On clickhouse-N: the hourly table's sum of counts, and the rows that record its copy (the nil project in
+          # partition 197001), merged and as stored.
+          figures() {
+            local nil="project_id = toUUID('00000000-0000-0000-0000-000000000000') AND _partition_id = '197001'"
+            ch "$1" "SELECT (SELECT sum(count) FROM crucible.mcp_tool_rollup_hourly FINAL), (SELECT \
+              groupArray((marker_epoch, marker_at)) FROM (SELECT marker_epoch, marker_at FROM \
+              crucible.mcp_tool_rollup_hourly FINAL WHERE $nil ORDER BY marker_epoch)), (SELECT count() FROM \
+              crucible.mcp_tool_rollup_hourly WHERE $nil)"
+          }
+          # same_figures FIGURES N...: each replica, once it has fetched every part, holds these figures.
+          same_figures() {
+            local expected=$1 n
+            shift
+            for n in "$@"; do
+              ch "$n" "SYSTEM SYNC REPLICA crucible.mcp_tool_rollup_hourly"
+              [ "$(figures "$n")" = "$expected" ] || fail "clickhouse-$n's hourly figures changed: $(figures "$n")"
+            done
+          }
+          # The statements of this form that clickhouse-N finished since a time: dropped registrations, for example.
+          finished() {
+            ch "$1" "SYSTEM FLUSH LOGS"
+            ch "$1" "SELECT count() FROM system.query_log WHERE event_time_microseconds >= '$2' AND \
+              type = 'QueryFinish' AND query LIKE '$3'"
+          }
+          # The server clock now, the start of a check of what statements ran.
+          now() {
+            ch 1 "SELECT now64(6)"
+          }
+          # Clickhouse-N holds what clickhouse-1 holds: tables, users, profiles, quotas, the role, the policies and
+          # the views, every table as clickhouse-1 defines it, and its rows once it has fetched them.
+          holds_everything() {
+            local n=$1 table
+            expect() {
+              [ "$2" = "$3" ] || fail "clickhouse-$n holds $2 $1, not $3"
+            }
+            expect "replicated tables" "$(ch "$n" "SELECT count() FROM system.tables WHERE database = 'crucible' AND \
+              startsWith(engine, 'Replicated')")" 19
+            expect views "$(ch "$n" "SELECT count() FROM system.tables WHERE database = 'crucible_sql' AND \
+              engine = 'View'")" 15
+            expect "service users" "$(ch "$n" "SELECT count() FROM system.users WHERE name IN ('crucible_ingest', \
+              'crucible_read_ui', 'crucible_read_agent', 'crucible_maint')")" 4
+            expect "probe users" "$(ch "$n" "SELECT count() FROM system.users WHERE name IN \
+              ('crucible_sql_ffffffffffff7fffbfff00000000000a', 'crucible_sql_ffffffffffff7fffbfff00000000000b')")" 2
+            expect "roles crucible_sql_reader" "$(ch "$n" "SELECT count() FROM system.roles WHERE name = \
+              'crucible_sql_reader'")" 1
+            expect "settings profiles" "$(ch "$n" "SELECT count() FROM system.settings_profiles WHERE \
+              startsWith(name, 'crucible_')")" 5
+            expect quotas "$(ch "$n" "SELECT count() FROM system.quotas WHERE startsWith(name, 'crucible_')")" 2
+            expect "service row policies" "$(ch "$n" "SELECT count() FROM system.row_policies WHERE database = \
+              'crucible' AND short_name = concat('crucible_service_', table)")" 19
+            local same
+            for same in "SELECT short_name, table, is_restrictive FROM system.row_policies WHERE database = 'crucible' \
+              AND startsWith(short_name, 'crucible_sql_') ORDER BY short_name, table" "SELECT database, name, \
+              create_table_query FROM system.tables WHERE database IN ('crucible', 'crucible_sql') ORDER BY \
+              database, name"; do
+              if [ "$(ch "$n" "$same")" != "$(ch 1 "$same")" ]; then
+                diff <(ch 1 "$same") <(ch "$n" "$same") | head -20
+                fail "clickhouse-$n differs from clickhouse-1 in: $same"
+              fi
+            done
+            for table in $(ch 1 "SELECT name FROM system.tables WHERE database = 'crucible' ORDER BY name"); do
+              ch "$n" "SYSTEM SYNC REPLICA crucible.$table"
+              expect "rows in $table" "$(ch "$n" "SELECT count() FROM crucible.$table")" \
+                "$(ch 1 "SELECT count() FROM crucible.$table")"
+            done
+          }
+          # No insert as the admin user wrote a row on any of the replicas since $1: no data statement ran, or the
+          # ones that ran found their work done.
+          no_admin_inserts() {
+            local since=$1 n
+            shift
+            for n in "$@"; do
+              ch "$n" "SYSTEM FLUSH LOGS"
+              local wrote
+              wrote=$(ch "$n" "SELECT count() FROM system.query_log WHERE event_time_microseconds >= '$since' AND \
+                user = 'crucible_admin' AND query_kind = 'Insert' AND type = 'QueryFinish' AND written_rows > 0")
+              [ "$wrote" = 0 ] || fail "clickhouse-$n ran $wrote inserts as crucible_admin that wrote rows since $since"
+            done
+          }
+          # e2e URL REPLICAS OUT: the end-to-end run of the server through the replica at URL, which reads the
+          # replicas at REPLICAS directly. Its admin init needs a Postgres without an organization.
+          e2e() {
+            (
+              unset CRUCIBLE_CLICKHOUSE_URL CRUCIBLE_CLICKHOUSE_CLUSTER CRUCIBLE_CLICKHOUSE_PASSWORD \
+                CRUCIBLE_POSTGRES_URL CRUCIBLE_MASTER_KEY
+              export CRUCIBLE_E2E_CLICKHOUSE_URL="$1" CRUCIBLE_E2E_CLICKHOUSE_REPLICAS="$2" CRUCIBLE_E2E_OUT="$3" \
+                CRUCIBLE_E2E_CLICKHOUSE_CLUSTER=crucible CRUCIBLE_E2E_CLICKHOUSE_USER=crucible_admin \
+                CRUCIBLE_E2E_CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASSWORD" \
+                CRUCIBLE_E2E_POSTGRES_URL=postgres://crucible:cluster-postgres@localhost:5432/crucible \
+                CRUCIBLE_E2E_BIN="$RUNNER_TEMP/bin/crucible"
+              cargo test --locked --package crucible --test e2e -- --nocapture \
+                a_cluster_ingests_reads_and_deletes_on_every_replica
+            )
+          }
+          SH
           cat > "$RUNNER_TEMP/cluster/fresh.sh" <<'SH'
           #!/usr/bin/env bash
           set -euo pipefail
@@ -120,8 +300,14 @@ jobs:
           </clickhouse>
           XML
           chmod 644 "$RUNNER_TEMP/cluster/switch.xml"
+          files=(-f deploy/compose/compose.cluster.yaml -f "$RUNNER_TEMP/cluster/override.yaml")
+          # With THREE set, the second override too, its cluster definition listing clickhouse-1 and clickhouse-2.
+          if [ -n "${THREE:-}" ]; then
+            "$RUNNER_TEMP/cluster/replicas.sh" 2
+            files+=(-f "$RUNNER_TEMP/cluster/three.yaml")
+          fi
           stack() {
-            docker compose -p cluster -f deploy/compose/compose.cluster.yaml -f "$RUNNER_TEMP/cluster/override.yaml" "$@"
+            docker compose -p cluster "${files[@]}" "$@"
           }
           stack down -v >/dev/null 2>&1 || true
           stack up -d --wait keeper clickhouse-1 clickhouse-2 postgres
@@ -140,6 +326,11 @@ jobs:
           export CRUCIBLE_E2E_BIN="$RUNNER_TEMP/bin/crucible"
           export CRUCIBLE_E2E_OUT="$PWD/cluster-out"
           cargo test --locked --package crucible --test e2e -- --nocapture
+          # On a cluster whose replicas hold everything, the server's start says nothing of a replica that lacks it.
+          if grep -E "lacks? Crucible's tables" cluster-out/cluster/serve-1.log; then
+            echo "the start on a healthy cluster says a replica lacks Crucible's tables"
+            exit 1
+          fi
       # Every replica runs a migration step's ON CLUSTER statements: with one stopped, `crucible migrate` fails,
       # names it, and records nothing; once it is back the same command applies every step.
       - name: A migration with a replica down
@@ -217,6 +408,139 @@ jobs:
             exit 1
           fi
           echo "$out" | grep -q "refuse this server's master key"
+      # A replica added to a migrated cluster holds none of Crucible's tables, users and row policies, and the
+      # ledger applies each step once. `crucible migrate` creates them on it with the steps' ON CLUSTER statements,
+      # once every replica answers and under the master key the deployment was migrated with, and runs no data
+      # statement: the rows reach the new replica by replication. Every migration here uses the end-to-end run's
+      # master key, so that run then passes through the new replica.
+      - name: A replica added later
+        env:
+          CRUCIBLE_CLICKHOUSE_URL: http://localhost:18123
+          CRUCIBLE_CLICKHOUSE_CLUSTER: crucible
+          CRUCIBLE_CLICKHOUSE_PASSWORD: cluster-admin
+          CRUCIBLE_POSTGRES_URL: postgres://crucible:cluster-postgres@localhost:5432/crucible
+          CRUCIBLE_MASTER_KEY: 5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e
+        run: |
+          THREE=1 "$RUNNER_TEMP/cluster/fresh.sh"
+          . "$RUNNER_TEMP/cluster/three.sh"
+          "$RUNNER_TEMP/bin/crucible" migrate
+          seed
+          ledger_before=$(ledger)
+          figures_before=$(figures 1)
+          t0=$(now)
+          # An empty third replica, in every replica's definition of the cluster.
+          "$RUNNER_TEMP/cluster/replicas.sh" 3
+          stack up -d --wait clickhouse-3
+          for n in 1 2 3; do
+            for _ in $(seq 60); do
+              [ "$(ch "$n" "SELECT count() FROM system.clusters WHERE cluster = 'crucible'")" = 3 ] && break
+              sleep 1
+            done
+            [ "$(ch "$n" "SELECT count() FROM system.clusters WHERE cluster = 'crucible'")" = 3 ] \
+              || fail "clickhouse-$n does not list three replicas in cluster crucible"
+          done
+          # With a replica stopped, the ON CLUSTER statements that create them cannot run: the command fails and
+          # names both replicas.
+          stack stop clickhouse-2
+          if out=$("$RUNNER_TEMP/bin/crucible" migrate 2>&1); then
+            fail "crucible migrate passed while clickhouse-2 was stopped: $out"
+          fi
+          tail -3 <<<"$out"
+          grep -q "replica clickhouse-3:9000 in cluster crucible lacks Crucible's tables" <<<"$out" \
+            || fail "the failure does not name clickhouse-3"
+          grep -q "clickhouse-2:9000 did not answer" <<<"$out" || fail "the failure does not name clickhouse-2"
+          stack start clickhouse-2
+          stack up -d --wait clickhouse-2
+          # Under another master key, nothing is created.
+          if out=$(CRUCIBLE_MASTER_KEY=0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad \
+            "$RUNNER_TEMP/bin/crucible" migrate 2>&1); then
+            fail "crucible migrate passed with another master key: $out"
+          fi
+          tail -3 <<<"$out"
+          grep -q "refuse this server's master key" <<<"$out" || fail "the failure does not name the master key"
+          [ "$(ch 3 "SELECT count() FROM system.tables WHERE database = 'crucible'")" = 0 ] \
+            || fail "clickhouse-3 holds tables after the migrations that failed"
+          out=$("$RUNNER_TEMP/bin/crucible" migrate 2>&1) || fail "crucible migrate failed: $out"
+          grep -q "created Crucible's tables.*clickhouse-3:9000" <<<"$out" \
+            || fail "crucible migrate did not log the repair of clickhouse-3: $out"
+          holds_everything 3
+          no_admin_inserts "$t0" 1 2 3
+          [ "$(ledger)" = "$ledger_before" ] || fail "the ledger changed"
+          same_figures "$figures_before" 1 2 3
+          e2e http://localhost:38123 http://localhost:18123,http://localhost:28123 "$PWD/cluster-out/added"
+          stack down -v
+      # A replica rebuilt from an empty disk under its own name: Keeper still holds the registrations of its old
+      # tables, which `crucible migrate` drops before it creates them. Through the rebuilt replica itself it drops
+      # them by their Keeper path and creates the objects on that replica alone, after it signed in to the other
+      # one to check the master key; through the other replica it drops them by table and runs the ON CLUSTER
+      # statements. Without Postgres the steps run after the repair, and their data statements write nothing.
+      - name: A replica rebuilt under its name
+        env:
+          CRUCIBLE_CLICKHOUSE_URL: http://localhost:18123
+          CRUCIBLE_CLICKHOUSE_CLUSTER: crucible
+          CRUCIBLE_CLICKHOUSE_PASSWORD: cluster-admin
+          CRUCIBLE_POSTGRES_URL: postgres://crucible:cluster-postgres@localhost:5432/crucible
+          CRUCIBLE_MASTER_KEY: 5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e
+        run: |
+          THREE=1 "$RUNNER_TEMP/cluster/fresh.sh"
+          . "$RUNNER_TEMP/cluster/three.sh"
+          "$RUNNER_TEMP/bin/crucible" migrate
+          seed
+          rebuild() {
+            stack rm -sfv clickhouse-2
+            docker volume rm cluster_clickhouse-2-data
+            stack up -d --wait clickhouse-2
+          }
+          repaired() {
+            grep -q "dropped the registration that a replica rebuilt under the same name left.*clickhouse-2:9000" \
+              <<<"$1" || fail "crucible migrate did not log the registrations it dropped: $1"
+            grep -q "created Crucible's tables.*clickhouse-2:9000" <<<"$1" \
+              || fail "crucible migrate did not log the repair of clickhouse-2: $1"
+          }
+          # Through the rebuilt replica.
+          ledger_before=$(ledger)
+          figures_before=$(figures 1)
+          rebuild
+          t0=$(now)
+          out=$(CRUCIBLE_CLICKHOUSE_URL=http://localhost:28123 "$RUNNER_TEMP/bin/crucible" migrate 2>&1) \
+            || fail "crucible migrate through the rebuilt replica failed: $out"
+          repaired "$out"
+          [ "$(finished 2 "$t0" "SYSTEM DROP REPLICA 'clickhouse-2' FROM ZKPATH %")" = 19 ] \
+            || fail "clickhouse-2 did not drop its 19 registrations by their Keeper path"
+          holds_everything 2
+          no_admin_inserts "$t0" 1 2
+          [ "$(ledger)" = "$ledger_before" ] || fail "the ledger changed"
+          same_figures "$figures_before" 1 2
+          # The check of the master key signed in to clickhouse-1, and the rebuilt replica's log hides the password.
+          [ "$(ch 2 "SELECT count() FROM system.query_log WHERE query LIKE '%remote(%crucible_maint%'")" -gt 0 ] \
+            || fail "clickhouse-2 logged no sign-in to another replica"
+          [ "$(ch 2 "SELECT count() FROM system.query_log WHERE query LIKE '%remote(%crucible_maint%' AND \
+            query NOT LIKE '%[HIDDEN]%'")" = 0 ] || fail "clickhouse-2 logged the password of crucible_maint"
+          e2e http://localhost:28123 http://localhost:18123 "$PWD/cluster-out/rebuilt"
+          # Through clickhouse-1, which holds the tables.
+          ledger_before=$(ledger)
+          figures_before=$(figures 1)
+          rebuild
+          t0=$(now)
+          out=$("$RUNNER_TEMP/bin/crucible" migrate 2>&1) || fail "crucible migrate through clickhouse-1 failed: $out"
+          repaired "$out"
+          [ "$(finished 1 "$t0" "SYSTEM DROP REPLICA 'clickhouse-2' FROM TABLE %")" = 19 ] \
+            || fail "clickhouse-1 did not drop the 19 registrations of clickhouse-2 by table"
+          holds_everything 2
+          no_admin_inserts "$t0" 1 2
+          [ "$(ledger)" = "$ledger_before" ] || fail "the ledger changed"
+          same_figures "$figures_before" 1 2
+          # Without Postgres, through the rebuilt replica.
+          figures_before=$(figures 1)
+          rebuild
+          t0=$(now)
+          out=$(unset CRUCIBLE_POSTGRES_URL; CRUCIBLE_CLICKHOUSE_URL=http://localhost:28123 \
+            "$RUNNER_TEMP/bin/crucible" migrate 2>&1) || fail "crucible migrate without Postgres failed: $out"
+          repaired "$out"
+          holds_everything 2
+          no_admin_inserts "$t0" 1 2
+          same_figures "$figures_before" 1 2
+          stack down -v
       # A suite's exit status, not tee's, decides each step that writes a report.
       - name: Conformance rows
         run: |
@@ -265,7 +589,7 @@ jobs:
         if: failure()
         run: |
           docker compose -p cluster -f deploy/compose/compose.cluster.yaml -f "$RUNNER_TEMP/cluster/override.yaml" \
-            logs --no-color --tail 200 keeper clickhouse-1 clickhouse-2
+            -f "$RUNNER_TEMP/cluster/three.yaml" logs --no-color --tail 200 keeper clickhouse-1 clickhouse-2 clickhouse-3
       - name: Report
         if: always()
         run: |
