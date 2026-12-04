@@ -8,7 +8,8 @@
 use crucible_schema::{
     AccessParams, Granularity, Ident, MigrationStep, PasswordHash, ProfileCaps, TABLES, Variant,
     access_service, create_table, schema_base, schema_mcp_tool_rollup_hourly,
-    schema_span_usage_aggregate, service_policy_check,
+    schema_span_status_message_index, schema_span_usage_aggregate, schema_trace_heads_service_name,
+    service_policy_check,
 };
 
 fn variants() -> [(&'static str, Variant); 3] {
@@ -87,6 +88,10 @@ fn migration_steps() {
         let step = schema_span_usage_aggregate(&variant);
         insta::assert_snapshot!(format!("step__{variant_name}__{}", step.id), script(&step));
         let step = schema_mcp_tool_rollup_hourly(&variant, &params().admin_user);
+        insta::assert_snapshot!(format!("step__{variant_name}__{}", step.id), script(&step));
+        let step = schema_trace_heads_service_name(&variant);
+        insta::assert_snapshot!(format!("step__{variant_name}__{}", step.id), script(&step));
+        let step = schema_span_status_message_index(&variant);
         insta::assert_snapshot!(format!("step__{variant_name}__{}", step.id), script(&step));
     }
     insta::assert_snapshot!(

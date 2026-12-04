@@ -83,6 +83,7 @@ CREATE TABLE crucible.span_core
     INDEX idx_observation_type observation_type TYPE set(100) GRANULARITY 4,
     INDEX idx_level level TYPE set(100) GRANULARITY 4,
     INDEX idx_name name TYPE text(tokenizer = ngrams(3), preprocessor = lower(name)) GRANULARITY 100000000,
+    INDEX idx_status_message status_message TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(status_message)) GRANULARITY 100000000,
     INDEX idx_batch_seq batch_seq TYPE minmax GRANULARITY 1,
     INDEX idx_received_at received_at TYPE minmax GRANULARITY 1
 )
@@ -422,6 +423,7 @@ CREATE TABLE crucible.trace_heads
     `environment` LowCardinality(String) CODEC(ZSTD(1)),
     `release` String CODEC(ZSTD(1)),
     `version` String CODEC(ZSTD(1)),
+    `service_name` LowCardinality(String) CODEC(ZSTD(1)),
     `input_preview` String CODEC(ZSTD(1)),
     `output_preview` String CODEC(ZSTD(1)),
     `wal_epoch` UUID CODEC(ZSTD(1)),
@@ -434,6 +436,7 @@ CREATE TABLE crucible.trace_heads
     INDEX idx_name name TYPE text(tokenizer = ngrams(3), preprocessor = lower(name)) GRANULARITY 100000000,
     INDEX idx_tags tags TYPE text(tokenizer = array) GRANULARITY 100000000,
     INDEX idx_environment environment TYPE set(100) GRANULARITY 1,
+    INDEX idx_service_name service_name TYPE set(100) GRANULARITY 1,
     INDEX idx_batch_seq batch_seq TYPE minmax GRANULARITY 1,
     INDEX idx_received_at received_at TYPE minmax GRANULARITY 1
 )

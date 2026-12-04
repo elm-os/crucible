@@ -128,7 +128,7 @@ function Cards({
 // A copy is checked whole, so a widget saved on 0.1.3 with a longer filter condition stops it.
 const OVERFULL = {
   title: "This dashboard can't be duplicated.",
-  detail: `One of its widgets has a filter condition with more than ${MAX_FILTER_VALUES} values. Open the dashboard, remove values from that condition, then duplicate it again.`,
+  detail: `One of its widgets has a filter condition with more than ${MAX_FILTER_VALUES} values. Remove values from that condition, then duplicate the dashboard again.`,
 };
 
 export function DuplicateButton({

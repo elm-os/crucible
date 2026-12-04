@@ -46,7 +46,8 @@ use crucible_plan::profile_caps;
 use crucible_records::{BatchToken, Lsn, PartitionId, ProjectId, TableId, Timestamp, WalEpoch};
 use crucible_schema::{
     AccessParams, Granularity, Ident, PasswordHash, ServiceIdentity, Variant, access_service,
-    route, schema_base, schema_mcp_tool_rollup_hourly, schema_span_usage_aggregate,
+    route, schema_base, schema_mcp_tool_rollup_hourly, schema_span_status_message_index,
+    schema_span_usage_aggregate, schema_trace_heads_service_name,
 };
 use crucible_sim::ch_model::ChModel;
 use crucible_store_clickhouse::render::Statement;
@@ -207,8 +208,11 @@ impl Ctx {
         let column = schema_span_usage_aggregate(&self.variant);
         let hourly =
             schema_mcp_tool_rollup_hourly(&self.variant, &Ident::new(&self.config.admin.user)?);
+        let service = schema_trace_heads_service_name(&self.variant);
+        let status = schema_span_status_message_index(&self.variant);
         for step in [
-            &schema, &schema, &access, &access, &column, &column, &hourly, &hourly,
+            &schema, &schema, &access, &access, &column, &column, &hourly, &hourly, &service,
+            &service, &status, &status,
         ] {
             self.store
                 .apply_migration(step)

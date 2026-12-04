@@ -845,7 +845,7 @@ mod tests {
 
     /// This version's steps as `--migrate` renders them under `key` in the default configuration: the admin user
     /// `crucible_admin`, `sql.statements_per_hour = 1800` and the SQL workspace profile's defaults.
-    fn release_steps(key: &str) -> [MigrationStep; 5] {
+    fn release_steps(key: &str) -> [MigrationStep; 7] {
         ClickHouse {
             url: "http://localhost:8123".to_owned(),
             admin: Credentials {
@@ -888,15 +888,56 @@ mod tests {
     ];
 
     /// The steps a start applies on a ledger that 0.1.1 recorded.
-    const UPGRADE: [&str; 4] = [
+    const UPGRADE: [&str; 6] = [
         "0001_schema_base",
         "0002_access_service",
         "0003_access_workspace",
         "0005_mcp_tool_rollup_hourly",
+        "0006_trace_heads_service_name",
+        "0007_span_status_message_index",
     ];
 
-    async fn record_0_1_1(env: &Env, model: &PgModel) {
-        for (id, kind, checksum) in LEDGER_0_1_1 {
+    /// The ledger that crucible 0.1.4 records in the configuration of [`release_steps`]: its five steps with the
+    /// checksums that its own code computes (`steps` and `checksum` of the binary, run on sources whose steps are
+    /// those of the tag `v0.1.4`).
+    const LEDGER_0_1_4: [(&str, MigrationKind, &str); 5] = [
+        (
+            "0001_schema_base",
+            MigrationKind::ClickhouseSchema,
+            "3bf97aa04f0f8af9d9b50395d82c031c7b01392a08a927bbc6bf12af2262215a",
+        ),
+        (
+            "0002_access_service",
+            MigrationKind::ClickhouseAccess,
+            "f4588d5b895b3e7e02f6074d1e43d8ebc88ec10c7599a8d527951d34c217c8b5",
+        ),
+        (
+            "0003_access_workspace",
+            MigrationKind::ClickhouseAccess,
+            "9986909410601693fee917bc9e1506614d6c7969952db2eae4ef545f3c6f4c60",
+        ),
+        (
+            "0004_span_usage_aggregate",
+            MigrationKind::ClickhouseSchema,
+            "353adc83aeb9edd0e807ecf25e11c76a9bfcd2e11a4400966202b9de0405ee56",
+        ),
+        (
+            "0005_mcp_tool_rollup_hourly",
+            MigrationKind::ClickhouseSchema,
+            "3c20279982ebcb10001145589520b51a4c45b45549352f316a93bcb53b4f43db",
+        ),
+    ];
+
+    /// The steps a start applies on a ledger that 0.1.4 recorded.
+    const UPGRADE_0_1_4: [&str; 3] = [
+        "0001_schema_base",
+        "0006_trace_heads_service_name",
+        "0007_span_status_message_index",
+    ];
+
+    /// Records the rows of a ledger that an earlier version wrote.
+    async fn record_ledger(env: &Env, model: &PgModel, ledger: &[(&str, MigrationKind, &str)]) {
+        for &(id, kind, checksum) in ledger {
             let entry = LedgerEntry {
                 id: id.to_owned(),
                 kind,
@@ -914,13 +955,13 @@ mod tests {
 
     /// A server upgraded from 0.1.1 finds steps 0001 to 0003 recorded with other content, because they render from
     /// the table list and it gained `mcp_tool_rollup_hourly`. Its first start applies them again, with a warning,
-    /// and step 0005. The second start and every later one find each step recorded with the content it applied,
-    /// so they apply nothing and warn of nothing (contract 6.6).
+    /// and steps 0005 to 0007. The second start and every later one find each step recorded with the content it
+    /// applied, so they apply nothing and warn of nothing (contract 6.6).
     #[test]
     fn a_ledger_from_0_1_1_applies_each_changed_step_once() {
         let (log, _guard) = capture();
         sim(PgFaults::default(), async move |env, model| {
-            record_0_1_1(&env, &model).await;
+            record_ledger(&env, &model, &LEDGER_0_1_1).await;
             let steps = release_steps(KEY);
             for ((id, _, recorded), step) in LEDGER_0_1_1.into_iter().zip(&steps) {
                 assert_eq!(step.id, id);
@@ -962,6 +1003,45 @@ mod tests {
         });
     }
 
+    /// A server upgraded from 0.1.4 finds step 0001 recorded with other content, because it renders from the table
+    /// list, which gained `trace_heads.service_name` and two indexes. Its first start applies step 0001 again, which
+    /// changes nothing, then steps 0006 and 0007, and no other step: access step A2, which a start applies before
+    /// every later step, names no column that step 0006 adds, so it stays as 0.1.4 recorded it. The second start
+    /// and every later one apply nothing (contract 6.6).
+    #[test]
+    fn a_ledger_from_0_1_4_applies_the_base_and_the_two_new_steps_only() {
+        let (log, _guard) = capture();
+        sim(PgFaults::default(), async move |env, model| {
+            record_ledger(&env, &model, &LEDGER_0_1_4).await;
+            let steps = release_steps(KEY);
+            for ((id, _, recorded), step) in LEDGER_0_1_4.into_iter().zip(&steps) {
+                assert_eq!(step.id, id);
+                // Steps 0002 to 0005 are as 0.1.4 shipped them.
+                assert_eq!(checksum(step) == recorded, id != "0001_schema_base", "{id}");
+            }
+            let apply = Fake::default();
+            apply_steps(&env, &model, "node-a", &steps, &apply)
+                .await
+                .unwrap();
+            assert_eq!(apply.steps(), UPGRADE_0_1_4);
+            let first = log.take();
+            assert_eq!(first.matches("with other content").count(), 1, "{first}");
+            assert_eq!(
+                first.matches("migration step applied and recorded").count(),
+                3,
+                "{first}"
+            );
+            for holder in ["node-b", "node-a"] {
+                apply_steps(&env, &model, holder, &steps, &apply)
+                    .await
+                    .unwrap();
+                assert_eq!(apply.steps(), UPGRADE_0_1_4);
+                let later = log.take();
+                assert!(!applied_something(&later), "{later}");
+            }
+        });
+    }
+
     /// The service identities refuse every master key but the one the deployment was migrated with.
     fn other_key() -> Fake {
         Fake {
@@ -979,7 +1059,7 @@ mod tests {
             let log = log.clone();
             sim(PgFaults::default(), async move |env, model| {
                 if upgraded {
-                    record_0_1_1(&env, &model).await;
+                    record_ledger(&env, &model, &LEDGER_0_1_1).await;
                 }
                 let right = Fake::default();
                 apply_steps(&env, &model, "node-a", &release_steps(KEY), &right)
@@ -999,19 +1079,19 @@ mod tests {
 
     /// The first start after an upgrade from 0.1.1 uses another master key. The service identities refuse it, so
     /// the steps that 0.1.1 recorded with other content are not applied again under it (access step A2 would give
-    /// the probe identities that key's passwords); only step 0005, which is new and holds no password, applies.
-    /// The next start, with the right key, applies the changed steps once (contract 6.6, #114).
+    /// the probe identities that key's passwords); only steps 0005 to 0007, which are new and hold no password,
+    /// apply. The next start, with the right key, applies the changed steps once (contract 6.6, #114).
     #[test]
     fn an_upgrade_started_with_another_master_key_applies_no_changed_step() {
         let (log, _guard) = capture();
         sim(PgFaults::default(), async move |env, model| {
-            record_0_1_1(&env, &model).await;
+            record_ledger(&env, &model, &LEDGER_0_1_1).await;
             let wrong = other_key();
             let deferred = apply_steps(&env, &model, "node-a", &release_steps(OTHER_KEY), &wrong)
                 .await
                 .unwrap()
                 .expect("the changed steps wait for the right key");
-            assert_eq!(wrong.steps(), ["0005_mcp_tool_rollup_hourly"]);
+            assert_eq!(wrong.steps(), UPGRADE[3..]);
             // `crucible migrate` fails with this, so it says which steps wait, why, and what to run.
             assert_eq!(deferred.steps, UPGRADE[..3]);
             let said = deferred.to_string();
@@ -1061,18 +1141,20 @@ mod tests {
 
     /// A server started without `--migrate` opens ingest only once the ledger records every step of its version,
     /// so its shipper never writes before step 0005 has copied the minute rollup. Until then the reason names the
-    /// missing step and the two ways to apply it (contract 1.7).
+    /// missing steps and the two ways to apply them (contract 1.7).
     #[test]
     fn a_server_without_migrate_waits_until_every_step_is_recorded() {
         sim(PgFaults::default(), async |env, model| {
-            record_0_1_1(&env, &model).await;
+            record_ledger(&env, &model, &LEDGER_0_1_1).await;
             let error = format!(
                 "{:#}",
                 ensure_migrated(&model, &Fake::default()).await.unwrap_err()
             );
             assert!(
-                error.contains("step 0005_mcp_tool_rollup_hourly")
-                    && error.contains("run `crucible migrate`")
+                error.contains(
+                    "steps 0005_mcp_tool_rollup_hourly, 0006_trace_heads_service_name, \
+                     0007_span_status_message_index"
+                ) && error.contains("run `crucible migrate`")
                     && error.contains("--migrate"),
                 "{error}"
             );
@@ -1123,7 +1205,7 @@ mod tests {
             assert_eq!(error.to_string(), "no service users");
         });
         sim(PgFaults::default(), async move |env, model| {
-            record_0_1_1(&env, &model).await;
+            record_ledger(&env, &model, &LEDGER_0_1_1).await;
             let clickhouse = empty();
             let error = apply_steps(&env, &model, "node-a", &release_steps(KEY), &clickhouse)
                 .await

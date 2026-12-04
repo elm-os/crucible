@@ -802,27 +802,55 @@ describe("a dashboard refused for a filter condition over 512 values", () => {
     expect(screen.getByText("Check what you entered, then try again.")).toBeTruthy();
   });
 
-  test("a refused duplicate says which change lets it through", async () => {
-    navigation.search = `project=${PROJECT_A}&id=${ID}`;
+  const starter: Dashboard = {
+    ...DASHBOARD,
+    id: "overview",
+    builtin_key: "overview",
+    name: "Agent overview",
+    created_at: null,
+    updated_at: null,
+  };
+
+  // The list and a starter's editor page offer Duplicate only on starters, which the server never refuses
+  // this way; they are refused here to show the words are the same wherever the button is.
+  test.each([
+    { where: "the dashboard list", page: <DashboardList />, id: "overview" },
+    { where: "a dashboard's page", page: <DashboardView />, id: ID },
+    { where: "a starter's editor page", page: <DashboardEditor />, id: "overview" },
+  ])("a refused duplicate on $where says which change lets it through", async ({ page, id }) => {
+    navigation.search = `project=${PROJECT_A}&id=${id}`;
     serve({
+      [`GET ${BASE}/dashboards`]: json({
+        data: [
+          {
+            id: starter.id,
+            builtin_key: starter.builtin_key,
+            name: starter.name,
+            description: starter.description,
+            widget_count: starter.widgets.length,
+            version: starter.version,
+            updated_at: null,
+          },
+        ],
+      }),
       [`GET ${BASE}/dashboards/${ID}`]: json(DASHBOARD),
+      [`GET ${BASE}/dashboards/overview`]: json(starter),
       [`GET ${BASE}/metrics/schema`]: json(SCHEMA),
       [`POST ${BASE}/metrics/query`]: json(EMPTY_METRICS),
-      [`POST ${BASE}/dashboards/${ID}/duplicate`]: refused(
+      [`POST ${BASE}/dashboards/${id}/duplicate`]: refused(
         "/widgets/0/query/filter",
         "too_many_values",
       ),
     });
-    renderPage(<DashboardView />);
-    await screen.findByRole("button", { name: "Duplicate Checkout health" });
-    const pressed = await agent.act({
-      steps: [{ ref: "Duplicate Checkout health", action: "press" }],
-    });
+    renderPage(page);
+    const name = id === ID ? DASHBOARD.name : starter.name;
+    await screen.findByRole("button", { name: `Duplicate ${name}` });
+    const pressed = await agent.act({ steps: [{ ref: `Duplicate ${name}`, action: "press" }] });
     expect(pressed.ok, pressed.error?.message).toBe(true);
     expect(await screen.findByText("This dashboard can't be duplicated.")).toBeTruthy();
     expect(
       screen.getByText(
-        "One of its widgets has a filter condition with more than 512 values. Open the dashboard, remove values from that condition, then duplicate it again.",
+        "One of its widgets has a filter condition with more than 512 values. Remove values from that condition, then duplicate the dashboard again.",
       ),
     ).toBeTruthy();
     expect(document.body.textContent).not.toContain(SERVER_TEXT);

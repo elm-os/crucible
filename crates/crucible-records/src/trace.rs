@@ -101,6 +101,8 @@ pub struct TraceHead {
     pub release: Box<str>,
     /// After the request-local forward-fill.
     pub version: Box<str>,
+    /// The head span's `service.name`, from its resource.
+    pub service_name: Box<str>,
     /// The head span's input preview.
     pub input_preview: Box<str>,
     /// The head span's output preview.

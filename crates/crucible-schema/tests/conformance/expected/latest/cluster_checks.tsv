@@ -1,0 +1,6 @@
+r1	span_core_as_created	same
+r1	trace_heads_as_created	same
+r1	earlier_status_message_found	1
+r2	span_core_as_created	same
+r2	trace_heads_as_created	same
+r2	earlier_status_message_found	1

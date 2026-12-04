@@ -140,6 +140,7 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   to keep spans at least that long.
 - A dashboard widget, save or duplicate refused because a filter condition holds more than 512 values says so and
   how to fix it, a refused save names the widget, and the widget sheet stops at 512 values in one condition.
+- The widget sheet on a dashboard no longer scrolls sideways.
 
 ## [0.1.4] - 2026-12-03
 
