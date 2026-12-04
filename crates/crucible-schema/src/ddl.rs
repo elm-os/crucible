@@ -5,7 +5,9 @@
 
 use core::fmt::{self, Write as _};
 
-use crate::table::{IndexKind, PartitionExpr, SkipIndex, TableDef, TableKind, Tokenizer};
+use crate::table::{
+    ColumnDef, IndexKind, PartitionExpr, SkipIndex, TableDef, TableKind, Tokenizer,
+};
 
 /// The database that holds the base tables.
 pub const DATABASE: &str = "crucible";
@@ -173,6 +175,23 @@ fn key_list(columns: &[&str]) -> String {
     }
 }
 
+/// A column as `CREATE TABLE` and a schema step's `ADD COLUMN` write it: `` `<name>` <type> CODEC(<codec>) ``.
+pub(crate) fn column_definition(column: &ColumnDef) -> String {
+    format!("`{}` {} CODEC({})", column.name, column.ty, column.codec)
+}
+
+/// An index as `CREATE TABLE` and a schema step's `ADD INDEX` write it:
+/// `idx_<column> <column> TYPE <type> GRANULARITY <granularity>`.
+pub(crate) fn index_definition(index: &SkipIndex) -> String {
+    format!(
+        "idx_{} {} TYPE {} GRANULARITY {}",
+        index.column,
+        index.column,
+        index_type(index),
+        index.granularity
+    )
+}
+
 /// `CREATE TABLE IF NOT EXISTS crucible.<table>` for one variant and granularity.
 pub fn create_table(def: &TableDef, variant: &Variant, granularity: Granularity) -> String {
     let mut sql = format!(
@@ -183,17 +202,13 @@ pub fn create_table(def: &TableDef, variant: &Variant, granularity: Granularity)
     let mut lines: Vec<String> = def
         .columns
         .iter()
-        .map(|c| format!("    `{}` {} CODEC({})", c.name, c.ty, c.codec))
+        .map(|c| format!("    {}", column_definition(c)))
         .collect();
-    lines.extend(def.indexes.iter().map(|i| {
-        format!(
-            "    INDEX idx_{} {} TYPE {} GRANULARITY {}",
-            i.column,
-            i.column,
-            index_type(i),
-            i.granularity
-        )
-    }));
+    lines.extend(
+        def.indexes
+            .iter()
+            .map(|i| format!("    INDEX {}", index_definition(i))),
+    );
     sql.push_str(&lines.join(",\n"));
     // Writing to a String cannot fail.
     let _ = write!(sql, "\n)\nENGINE = {}", engine(def.kind, variant));

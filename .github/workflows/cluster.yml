@@ -167,7 +167,7 @@ jobs:
           stack start clickhouse-2
           stack up -d --wait clickhouse-2
           "$RUNNER_TEMP/bin/crucible" migrate
-          [ "$(recorded)" = 5 ] || { echo "the ledger records $(recorded) of 5 ClickHouse steps"; exit 1; }
+          [ "$(recorded)" = 7 ] || { echo "the ledger records $(recorded) of 7 ClickHouse steps"; exit 1; }
       # A new cluster beside the Postgres of a deployment on another ClickHouse: the ledger records the steps that
       # created service users which no replica holds. `crucible migrate` fails and a server's start stays not ready,
       # both saying so with the fix and not blaming the master key; the fix, an empty ledger, lets the cluster
@@ -210,7 +210,7 @@ jobs:
           done
           ledger "DELETE FROM schema_migrations WHERE kind LIKE 'clickhouse%'"
           "$RUNNER_TEMP/bin/crucible" migrate
-          [ "$(ledger "SELECT count(*) FROM schema_migrations WHERE kind LIKE 'clickhouse%'")" = 5 ]
+          [ "$(ledger "SELECT count(*) FROM schema_migrations WHERE kind LIKE 'clickhouse%'")" = 7 ]
           if out=$(CRUCIBLE_MASTER_KEY=0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0bad \
             CRUCIBLE_SQL_STATEMENTS_PER_HOUR=1200 "$RUNNER_TEMP/bin/crucible" migrate 2>&1); then
             echo "crucible migrate passed with a wrong master key: $out"

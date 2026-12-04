@@ -13,6 +13,7 @@ mod metrics;
 mod payload;
 mod properties;
 mod search;
+mod service;
 mod sessions;
 mod span_list;
 mod store;

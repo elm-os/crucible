@@ -208,6 +208,7 @@ pub fn trace_head(span: &SpanRecord, head_kind: HeadKind) -> TraceHead {
         environment: c.environment.clone(),
         release: c.release.clone(),
         version: c.version.clone(),
+        service_name: c.service_name.clone(),
         input_preview: c.input_preview.clone(),
         output_preview: c.output_preview.clone(),
         ingestion: c.ingestion,
@@ -233,6 +234,7 @@ pub fn trace_head_row(head: &TraceHead) -> Vec<Value> {
         Value::str(&head.environment),
         Value::str(&head.release),
         Value::str(&head.version),
+        Value::str(&head.service_name),
         Value::str(&head.input_preview),
         Value::str(&head.output_preview),
     ];

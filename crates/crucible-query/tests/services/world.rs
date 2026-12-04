@@ -189,6 +189,19 @@ fn set_core_columns(row: &mut [Value], columns: &[(&str, Value)]) {
     }
 }
 
+/// Gives a `trace_heads` row the service among its head span's stored columns, which the shipper copies from the
+/// span (contract 3.9).
+fn set_head_service(row: &mut [Value], columns: &[(&str, Value)]) {
+    if let Some((_, service)) = columns.iter().find(|(name, _)| *name == "service_name") {
+        let at = crucible_schema::table(TableId::TraceHeads)
+            .columns
+            .iter()
+            .position(|column| column.name == "service_name")
+            .unwrap_or_else(|| panic!("trace_heads has no column service_name"));
+        row[at] = service.clone();
+    }
+}
+
 /// The `trace_heads` row of a head span.
 pub fn trace_head_row(
     entry: &SpanEntry,
@@ -500,7 +513,8 @@ impl World {
     }
 
     /// Gives a span `columns` of its `span_core` row that the recent index does not keep, such as its status
-    /// message: the shipper writes them when it lands the span, and until then the span has none.
+    /// message: the shipper writes them when it lands the span, and until then the span has none. The service
+    /// among them is also its trace's head row's, when the span is the head.
     pub fn set_stored_columns(&mut self, entry: &SpanEntry, columns: Vec<(&'static str, Value)>) {
         let key = (entry.summary.trace_id, entry.summary.span_id);
         self.stored_columns.insert(key, columns);
@@ -562,12 +576,16 @@ impl World {
             for entry in spans {
                 let mut row = span_core_row(entry, *lsn, *received_at);
                 let key = (entry.summary.trace_id, entry.summary.span_id);
-                if let Some(columns) = self.stored_columns.get(&key) {
+                let stored = self.stored_columns.get(&key);
+                if let Some(columns) = stored {
                     set_core_columns(&mut row, columns);
                 }
                 self.store.insert(TableId::SpanCore, row);
                 if let Some(kind) = entry.head {
-                    let row = trace_head_row(entry, kind, *lsn, *received_at);
+                    let mut row = trace_head_row(entry, kind, *lsn, *received_at);
+                    if let Some(columns) = stored {
+                        set_head_service(&mut row, columns);
+                    }
                     self.store.insert(TableId::TraceHeads, row);
                 }
             }

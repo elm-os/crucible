@@ -243,6 +243,7 @@ fn trace_heads_puts_every_field_in_its_column() {
         "environment",
         "release",
         "version",
+        "service_name",
         "input_preview",
         "output_preview",
     ] {

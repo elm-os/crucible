@@ -502,29 +502,37 @@ function Editor({ project, loaded }: { project: string; loaded: Dashboard }) {
         }}
       >
         <DrawerBackdrop className="bg-midnight-ink/20" />
-        <DrawerContent className="flex h-full w-full max-w-xl flex-col gap-4 overflow-y-auto border-s border-ash-border bg-parchment-white p-5">
-          <div className="flex flex-col gap-1">
-            <DrawerTitle>{editing === "new" ? "Add a widget" : "Configure the widget"}</DrawerTitle>
-            <DrawerDescription>
-              The preview reads the time range at the top of the page.
-            </DrawerDescription>
-          </div>
-          {editing !== null ? (
-            <WidgetForm
-              key={editing}
-              project={project}
-              schemaQuery={schema}
-              range={range}
-              initial={
-                editingWidget ?? {
-                  query: { source: "spans", measures: [{ measure: "count", aggregation: "sum" }] },
-                  display: { kind: "timeseries", title: "", chart: "line" },
+        <DrawerContent className="flex h-full w-full max-w-xl flex-col border-s border-ash-border bg-parchment-white p-0">
+          {/* This scrolls, not the sheet: the sheet's cover for a drag hangs past its edge. */}
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5">
+            <div className="flex flex-col gap-1">
+              <DrawerTitle>
+                {editing === "new" ? "Add a widget" : "Configure the widget"}
+              </DrawerTitle>
+              <DrawerDescription>
+                The preview reads the time range at the top of the page.
+              </DrawerDescription>
+            </div>
+            {editing !== null ? (
+              <WidgetForm
+                key={editing}
+                project={project}
+                schemaQuery={schema}
+                range={range}
+                initial={
+                  editingWidget ?? {
+                    query: {
+                      source: "spans",
+                      measures: [{ measure: "count", aggregation: "sum" }],
+                    },
+                    display: { kind: "timeseries", title: "", chart: "line" },
+                  }
                 }
-              }
-              onApply={apply}
-              onCancel={() => setEditing(null)}
-            />
-          ) : null}
+                onApply={apply}
+                onCancel={() => setEditing(null)}
+              />
+            ) : null}
+          </div>
         </DrawerContent>
       </Drawer>
     </div>
