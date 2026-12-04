@@ -92,6 +92,10 @@ a UUID raises `ValueError`. Calling `init` again replaces the previous settings.
 Otherwise `init` creates a provider and sets it as the global one. Call `init` after your own provider is
 configured. The `init` options and a per-process `service.instance.id` are added to the resource of the spans sent to
 Crucible only. Because the SDK joins the global provider, spans that other instrumentation opens reach Crucible too.
+On an MCP server, the middleware writes the identity keys, the raw token subject included, and the handle id onto the
+SERVER span that the `mcp` library opens with the global provider, so every other exporter on that provider receives
+them, and exception events that the application records on that span reach those exporters unscrubbed. To keep them
+away, use `identity="none"`, or drop `crucible.mcp.*` and `user.id` in the other pipeline.
 
 - `flush(timeout=5.0)` waits until every span that ended and every score queued before the call has been sent. It
   returns `False` when the timeout passes first.
@@ -357,6 +361,8 @@ key is replaced whole. The loader refuses any pattern outside the shared subset 
 anchors, class escapes or nested unbounded repetition). One shared rule, the email local part, is unbounded: in
 Python's backtracking matcher it costs about 0.15 s on a 16 KiB run of letters and digits with no `@`, which the
 capture cap bounds.
+
+The input and output of `observe` spans are not scrubbed: they are stored as sent, so keep secrets out of them.
 
 ## Instrument an MCP client
 

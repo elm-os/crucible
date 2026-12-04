@@ -419,6 +419,8 @@ messages and session handles are scrubbed with the same rules. The rules match v
 such as `password` is sent unless its value matches a rule. A `requestState` is never sent in any form other than its
 keyed hash.
 
+The input and output of `observe` spans are not scrubbed: they are stored as sent, so keep secrets out of them.
+
 ## Instrument an MCP client
 
 ```ts

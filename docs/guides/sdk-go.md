@@ -443,7 +443,7 @@ request size from `Content-Length`.
 | `Capture` | Content capture rules; see below |
 | `HandleParams` | Tool name to one of its arguments whose string value becomes the handle id, scrubbed and cut at 256 bytes. A handle id from `Identify` takes precedence |
 | `Identify` | Called for every request and notification; returns what your server knows about the caller |
-| `NoIdentity` | Sends no user identity keys: `Identify` is not called and tokens are not read |
+| `NoIdentity` | Sends no user identity keys: `Identify` is not called and tokens are not read. A handle id from `HandleParams` is still sent |
 | `Scrub` | Runs after the built-in rules on every captured argument and result, error message and handle id from `HandleParams`, off the request path; returns the value to send, or false to send nothing |
 
 ### Errors
@@ -500,6 +500,9 @@ toward the export queue's 8 MiB: a server that captures faster than one processo
 drops spans and counts them, as it does when the collector cannot keep up. `Scrub` must be safe for concurrent use.
 
 Authorization headers, cookies, `requestState`, raw session ids, client IP addresses and baggage are never sent.
+
+What `SetInput` and `SetOutput` record on an `Observe` span is not scrubbed: it is stored as sent, so keep secrets
+out of it.
 
 ## Instrument an MCP client
 

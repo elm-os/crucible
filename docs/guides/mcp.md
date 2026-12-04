@@ -17,27 +17,55 @@ These steps take an MCP server from no Crucible to its calls on the **MCP** page
 
 ### 1. Run Crucible
 
-The [quickstart](../self-hosting/quickstart.md) runs Crucible with Docker Compose and a bundled ClickHouse and
-Postgres. To use a ClickHouse you already run, 26.3 or newer with an admin user that may manage access, run
-`compose.cloud.yaml` against it and a Postgres instead
-([your own ClickHouse and Postgres](../self-hosting/README.md#your-own-clickhouse-and-postgres)). Either way, create
-the owner as in [quickstart step 3](../self-hosting/quickstart.md#3-create-the-organization-and-its-owner) and open
-the UI on port 8080.
+Crucible needs ClickHouse 26.3 or newer, with an admin user that may manage access, and Postgres. To run it against
+the ones you have, put this `.env` beside `compose.cloud.yaml`
+([your own ClickHouse and Postgres](../self-hosting/README.md#your-own-clickhouse-and-postgres) has the details):
+
+```sh
+CRUCIBLE_CLICKHOUSE_URL=http://<clickhouse host>:8123
+CRUCIBLE_CLICKHOUSE_USER=crucible_admin
+CRUCIBLE_CLICKHOUSE_PASSWORD=<that user's password>
+CRUCIBLE_POSTGRES_URL=postgres://crucible:<password>@<postgres host>:5432/crucible
+CRUCIBLE_MASTER_KEY=<openssl rand -hex 32>
+CRUCIBLE_IMAGE=ghcr.io/elm-os/crucible:0.1.4
+```
+
+Then fetch the Compose file, start it, and print the one-time setup link that the server logs while it has no owner:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/elm-os/crucible/v0.1.4/deploy/compose/compose.cloud.yaml
+docker compose -f compose.cloud.yaml up -d --wait
+docker compose -f compose.cloud.yaml logs crucible | grep 'setup/?token='
+```
+
+Open `http://<crucible host>:8080/setup/?token=<token>` and give the organization's name, your name, your email and a
+password. The page signs you in as the owner
+([quickstart step 3](../self-hosting/quickstart.md#3-create-the-organization-and-its-owner)). Without a ClickHouse of
+your own, the [quickstart](../self-hosting/quickstart.md) runs Crucible with a bundled one.
 
 ### 2. Make a key with Ingest
 
-In **Settings**, **API keys**, choose **Create key**, leave only **Ingest** checked, and copy the secret key,
-`csk_...`, which is shown once ([quickstart step 4](../self-hosting/quickstart.md#4-make-an-api-key)). A key belongs
-to one project: use one project per environment ([notes](#notes-for-mcp-servers)).
+In **Settings**, **API keys**, choose **New project** and give it a name: one project per environment
+([notes](#notes-for-mcp-servers)). Then choose **Create key**, uncheck **Read** and **Write** so that only **Ingest**
+stays checked, and copy the secret key, `csk_...`, which is shown once
+([quickstart step 4](../self-hosting/quickstart.md#4-make-an-api-key)).
 
 ### 3. Add an SDK wrapper or the proxy
 
 An SDK wrapper records the most: besides what the proxy sees, error subclasses, the caller's identity on stdio
 too, and the calls the server makes to other systems. The proxy needs no code change. Both send to the Crucible
-server's OTLP listener, `http://<crucible host>:4318`, with the key.
+server's OTLP listener with the key, which the lines below read from two variables in the environment of the
+server's process:
 
-For an SDK, install the one of the server's language and add these lines. TypeScript and Python read
-`CRUCIBLE_ENDPOINT` and `CRUCIBLE_SECRET_KEY` from the environment.
+```sh
+CRUCIBLE_ENDPOINT=http://<crucible host>:4318
+CRUCIBLE_SECRET_KEY=csk_...
+```
+
+A stdio server gets only the environment that its MCP client gives it: put the two variables in the `env` of the
+server's entry in the client's configuration, as [MCP proxy](mcp-proxy.md#stdio-servers) shows.
+
+For an SDK, install the one of the server's language and add these lines.
 
 TypeScript, with the 2.x line of the official MCP SDK ([guide](sdk-typescript.md#instrument-an-mcp-server)):
 
@@ -84,7 +112,6 @@ For the proxy, install the `crucible` binary on the server's host
 ([the binary](../self-hosting/README.md#the-binary)) and put it in front of the server:
 
 ```sh
-export CRUCIBLE_ENDPOINT=http://<crucible host>:4318 CRUCIBLE_SECRET_KEY=csk_...
 crucible proxy stdio -- node server.js                                        # a stdio server
 crucible proxy http --listen 127.0.0.1:8090 --upstream http://127.0.0.1:3000  # HTTP: clients use :8090/mcp
 ```
@@ -97,14 +124,16 @@ From an MCP client that uses the server, call one of its tools.
 
 ### 5. Open MCP, Servers
 
-**MCP** in the navigation opens **Servers**. Keep **Server side**, choose **1h** in the time range, and the server is
-listed. Its **Calls** count every message it handled, `initialize`, `notifications/initialized` and `tools/list`
-included, so one tool call from a new client counts several there and one on **Tools**.
+Open `http://<crucible host>:8080/mcp/servers/`, or choose **MCP** in the navigation. The MCP pages are at
+`/mcp/servers/`, `/mcp/tools/` and so on: `/mcp/` itself is Crucible's own MCP server, which answers a browser with a
+JSON 404. Keep **Server side**, choose **1h** in the time range, and the server is listed. Its **Calls** count every
+message the server handled, the handshake (`initialize`, or `server/discover` in the 2026-07-28 revision) and
+`tools/list` included, so one tool call from a new client counts several there and one on **Tools**.
 
 | Page | What it shows |
 |---|---|
 | **Servers** | Each server: its version, calls, error rate, caller faults, p50, p90 and p99 latency, how many clients called it, and its last call. A server's name opens **Tools** for that server |
-| **Tools** | **Called**: each tool with the same measures and its response bytes. **Unused**: the tools a server listed that had no call, with their schema hash |
+| **Tools** | **Called**: each tool with the same measures and its response bytes. **Unused**: the tools a server listed that had no call, with their schema hash; only the TypeScript SDK sends tool listings |
 | A tool | Opens from its name on **Tools**: its calls and errors over time with deploy markers, latency percentiles, error classes and top clients, and a link to its recent operations |
 | **Errors** | How many calls failed, by error class, with the failing methods and targets. **By message** groups the failures by message and JSON-RPC code |
 | **Clients** | Calls and latency by client name, and **By version** by name and version, as the clients report them |
@@ -112,11 +141,12 @@ included, so one tool call from a new client counts several there and one on **T
 | **Sessions** | Each session: what it is grouped by, its client, calls and errors |
 | **Operations** | Every operation, newest first; **Failed calls only** keeps the failures. A row opens the operation: its fields, captured arguments and result, the other side's record of it, and **Open in the trace** |
 | **Deploys** | Each server's deploys: version, first and last seen, and a link that compares a deploy with the one before it |
-| **Compare** | Two deploys of one server: the tools added, removed or with a changed schema, and each tool's calls, error rate, p50 and p99 in both |
+| **Compare** | Two deploys of one server: the tools added, removed or with a changed schema, from tool listings, which only the TypeScript SDK sends; and each tool's calls, error rate, p50 and p99 in both |
 
-An MCP operation is also a span. **Home** and **Traces** list each operation that came without the client's trace
-context as a trace of its own, with no cost or tokens. MCP sessions are on **MCP**, **Sessions**, not on the
-top-level **Sessions** page.
+Each MCP message is also a span. One that came without the client's trace context is a one-span trace on **Home** and
+**Traces**, with **Cost** and **Tokens** at 0. **Home** counts caller faults as errors and the MCP pages do not, so
+the same calls can read a higher error rate there. MCP sessions are on **MCP**, **Sessions**, not on the top-level
+**Sessions** page.
 
 ## SDK wrappers
 
@@ -191,64 +221,107 @@ only as the table says. **Removed by** names the project's
 | Issuer and subject of a token | By default for a token the hosting server verified, in Python and Go | The issuer raw; the subject only as a keyed hash (HMAC-SHA256 with a per-project salt, 16 bytes), the raw subject discarded | **Keep data for** | TypeScript and Rust send them only from the identify hook or call; the proxy only with `--identity claims` or `verified` |
 | User id and tenant | Opt-in: the identify hook or call | Raw, and the user id on the span too | **Keep data for** | The proxy sends no user id, and a tenant claim only with `--identity` |
 | Handle id | Opt-in: `handleParams` or the identify hook; scrubbed, at most 256 bytes | As sent | **Keep data for** | Go's `NoIdentity` and Rust's `no_identity` still send a handle id from `HandleParams` or `handle_params`. Python and Go cut a handle id from the identify hook without scrubbing it |
-| Tool listings | Each `tools/list` answer: tool names and full schemas | Each tool's name and a hash of its schema | Hidden by **Keep data for**, counted from its last listing | Only TypeScript sends them |
+| Tool listings | Each `tools/list` answer: tool names and full schemas | Each tool's name and a hash of its schema | None: listings are kept whatever the settings, and reads leave out those last seen before **Keep data for** | Only TypeScript sends them |
 | Resource URI of a `resources/*` request | From TypeScript: the raw URI, unscrubbed | As sent, as the operation's target | **Keep data for** | Python, Go, Rust and the proxy do not send it |
 | Arguments and results | Opt-in per tool, by a capture rule: sampled, scrubbed, cut at 16 KiB per field by default | Beside the operation, as the tool span's input and output, and the first 1,024 bytes of each as the span's preview | **Keep MCP arguments and results for**, **Keep inputs and outputs for**, and **Keep data for** (the preview) | A rule records both by default in TypeScript, Python and the proxy, and only what it sets in Go and Rust. TypeScript records the whole result but its `requestState`; the others its content, structured content and `isError`. Python also replaces the values under `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `requestState` keys; Go and Rust run their custom scrub hook |
 | State of a multi-round request | Only as a keyed hash (HMAC-SHA256 with the sender's secret key, 16 bytes) | The hash | **Keep data for** | |
 | `Authorization` and cookie values, raw IP addresses, raw session ids, `requestState` values, baggage, `Mcp-Param-*` values | Never | | | |
 
-Captured arguments and results are also the tool span's input and output, which **Keep inputs and outputs for**
-covers, so both that setting and **Keep MCP arguments and results for** apply to them. The first 1,024 bytes of each
-are also kept as the span's preview, which goes only with **Keep data for**.
+Captured content is kept in three places, each under its own setting: beside the operation, under **Keep MCP arguments
+and results for**; as the tool span's input and output, under **Keep inputs and outputs for**; and its first 1,024 bytes
+as the span's input and output previews, under **Keep data for**. To bound captured content, set the first two; the
+previews go only with the data. Tool listings and deploys are kept whatever the settings, and reads leave out those last
+seen before **Keep data for**.
 
 Crucible does not scrub on the server; only the SDKs and the proxy scrub. Spans from other OpenTelemetry
-instrumentation, and the spans a server makes with an SDK's span helper (`observe`), are stored as sent. The shared
-rules of `conformance/scrub-rules.json` match values, not key names: PEM blocks, JWTs, bearer tokens, Crucible secret
-keys, card numbers that pass the Luhn check, email addresses, IP addresses and phone numbers.
+instrumentation, and the input and output of spans that a server makes with an SDK's `observe`, are stored as sent. The
+shared rules of `conformance/scrub-rules.json` match values, not key names: PEM blocks, JWTs, bearer tokens, Crucible
+secret keys, card numbers that pass the Luhn check, email addresses, IP addresses and phone numbers. Keys of other
+services, such as `sk_live_...` keys, match none of them. In TypeScript a cut never keeps part of a token that it
+splits, so a long unbroken token across the cap, such as a minified or base64 literal, is dropped whole, and the field
+can end far below the cap.
 
-The Python SDK writes Crucible's keys onto the span that the `mcp` library opens with the global tracer provider, so any
-other exporter on that provider receives them: the raw token subject and issuer, the user id and tenant, and the
-captured content, scrubbed. It also receives the span's error message and exception events unscrubbed, because the SDK
-scrubs those as it exports to Crucible. Every other span of that provider goes to Crucible too.
+The Python SDK writes the identity keys, the raw token subject included, and the handle id onto the span that the `mcp`
+library opens with the global tracer provider, so every other exporter on that provider receives them; exception events
+that the application records on that span reach those exporters unscrubbed. `identity="none"` keeps the identity keys
+and the handle off the span. Every other span of that provider goes to Crucible too.
 
 ## Servers with a search tool and an execute tool
 
-Some servers give an agent two tools, `search` and `execute`, and both take code that the agent writes: `search`
-finds what the server's API offers, and `execute` runs code that calls it. The **MCP** pages read such a server per
-tool: **Tools** has each tool's calls, error rate, caller faults and p50, p90 and p99 latency, and a tool's page adds
-its calls and errors over time, error classes and top clients. **Sessions** and **Clients** count all of a server's
-calls together, not per tool.
+Some servers give an agent two tools, `search` and `execute`, and both take code that the agent writes: `search` finds
+what the server's API offers, and `execute` runs code that calls it. The **MCP** pages read such a server per tool:
+**Tools** has each tool's calls, error rate, caller faults and p50, p90 and p99 latency, and a tool's page adds its
+calls and errors over time, error classes and top clients. **Sessions** and **Clients** count all of a server's calls
+together, not per tool.
 
-What `execute` does inside a call takes an SDK wrapper; the proxy sees each call from outside only.
+What `execute` does inside a call takes an SDK wrapper; the proxy sees each call from outside only. With the TypeScript
+SDK, wrap each API call that the agent's code makes in `observe`, and classify the failures with `annotateError`:
 
-- **Each API call as a child span.** In the `execute` handler, wrap each call that the code makes to the API in the
-  SDK's span helper. The handler runs under the operation's span, so each call shows under the `tools/call execute` span
-  on the trace page, and as a row of its own in the **Spans** list. That holds where the helper runs in the handler's
-  own context: in the same async flow in TypeScript and Python, with the handler's `ctx` in Go, and in Rust in the
-  handler's task, or in a task given the handler's `Context`. A span made outside it, such as in a thread or process
-  that the server starts for the code, starts a trace of its own. These spans are sent as given, without scrubbing:
-  record the method, path and status of a call, not its body or credentials.
-- **Failures by kind.** When `execute` fails, answer with a tool error (`isError: true`) and give it a subclass:
-  `rate_limit`, `auth`, `upstream` or `business` (`annotateError` in TypeScript, `annotate_error` in Python and Rust,
-  `cruciblemcp.AnnotateError` in Go). A TypeScript handler that throws, a tool of a Python `MCPServer` that raises
-  anything but `MCPError`, and a Go `mcp.AddTool` handler that returns an error answer with a tool error too. A Rust
-  handler returns `Ok(CallToolResult::error(...))`, because an `Err` is a JSON-RPC error, of class `internal`. A
-  subclass given for a result without `isError` is not recorded. The subclass is kept as `error_subclass`, in the SQL
-  workspace's `crucible_sql.mcp_operations` and in the error breakdowns of the API and of `list_mcp_errors`; the MCP
-  pages show the error class.
-- **The code, by an opt-in rule.** A capture rule names a tool and records all of its arguments, so a rule for
-  `execute` records the code the agent sent, cut at 16 KiB per field by default and scrubbed before it leaves the
-  server. The scrub rules match values such as tokens, keys and email addresses, not names, so a secret written into
-  the code is kept unless its value matches a rule. In TypeScript, Python and the proxy a rule records the result too
-  unless `result` is false; in Go and Rust it records only what it sets. The captured code is kept as the table
-  [above](#what-leaves-your-server-and-what-crucible-keeps) says.
+```ts
+import { observe } from "@elm-os/crucible";
+import { annotateError } from "@elm-os/crucible/mcp";
 
-| Sender | A child span around one API call |
-|---|---|
-| TypeScript | `const orders = await observe("GET /orders", { type: "span" }, () => api.get("/orders"));` |
-| Python | `with crucible_sdk.observe("GET /orders"): orders = api.get("/orders")` |
-| Go | `callCtx, step := crucible.Observe(ctx, "GET /orders", crucible.Span)`, then the call with `callCtx`, then `step.End()` |
-| Rust | `let step = observe(&Context::current(), "GET /orders", ObservationType::Span);`, then the call, then `step.end();` |
+class ApiError extends Error {
+  operation: string;
+  status: number;
+  constructor(operation: string, status: number, message: string) {
+    super(message);
+    this.operation = operation;
+    this.status = status;
+  }
+}
+
+// Each API call that the agent's code makes: a child span of the `tools/call execute` span.
+function apiCall(operation: string, method: string, path: string, args: Record<string, unknown>) {
+  return observe(operation, { type: "span", input: args }, async (obs) => {
+    obs.span.setAttribute("http.request.method", method);
+    obs.span.setAttribute("url.template", path);
+    const response = await callTheApi(method, path, args); // your API client
+    obs.span.setAttribute("http.response.status_code", response.status);
+    if (response.status >= 400) {
+      throw new ApiError(operation, response.status, `${method} ${path} answered ${response.status}`);
+    }
+    return response.body;
+  });
+}
+
+// In the execute handler, around the run of the agent's code:
+try {
+  const result = await runTheCode(code, apiCall);
+  return { content: [{ type: "text", text: JSON.stringify(result) }] };
+} catch (error) {
+  if (error instanceof ApiError) {
+    if (error.status === 429) annotateError("rate_limit");
+    else if (error.status === 401 || error.status === 403) annotateError("auth");
+    else if (error.status >= 500) annotateError("upstream");
+    else annotateError("business");
+    return { content: [{ type: "text", text: `${error.operation} failed: ${error.message}` }], isError: true };
+  }
+  return { content: [{ type: "text", text: `your code threw: ${(error as Error).message}` }], isError: true };
+}
+```
+
+- **Child spans.** Each `observe` span is a child of the `tools/call execute` span: the trace page shows it under that
+  span, and the **Spans** list has a row for it, with the attributes set on `obs.span`. That holds where `observe` runs
+  in the handler's own async flow; a span made outside it, such as in a thread or a process that the server starts for
+  the code, starts a trace of its own. The other SDKs' helpers are `crucible_sdk.observe` in Python, `crucible.Observe`
+  with the handler's `ctx` in Go, and `observe` with the handler's `Context` in Rust.
+- **Stored as sent.** The input and output of `observe` spans are not scrubbed: keep secrets out of `input`. The
+  TypeScript, Go and Rust SDKs keep a tracer provider of their own, so spans that the application makes with its own
+  OpenTelemetry tracer need an exporter of their own to reach Crucible.
+- **Failures by kind.** The handler gives each failed API call a subclass: `rate_limit` for 429, `auth` for 401 and 403,
+  `upstream` for a 5xx answer, and `business` for any other. An error in the agent's own code gets none and stays a tool
+  error of class `tool_execution`. A subclass refines a tool error only, a result with `isError: true` as the handler
+  returns; a JSON-RPC error takes none. The other SDKs have `annotate_error` in Python and Rust and
+  `cruciblemcp.AnnotateError` in Go. The subclass is kept as `error_subclass`, which the API's error breakdown
+  (`view=breakdown`), `list_mcp_errors` with `breakdown: true` and `crucible_sql.mcp_operations` show; the MCP pages
+  show the error class.
+- **The code, by an opt-in rule.** A capture rule names a tool and records all of its arguments, so a rule for `execute`
+  records the code that the agent sent, scrubbed and cut at 16 KiB per field by default. The scrub rules match values,
+  not names, and keys of other services match none of them, so a secret written into the code is kept unless a rule
+  matches it; in TypeScript a long unbroken literal across the cap is dropped whole. In TypeScript, Python and the proxy
+  a rule records the result too unless `result` is false; in Go and Rust it records only what it sets. The captured code
+  is kept as the table [above](#what-leaves-your-server-and-what-crucible-keeps) says.
 
 | Sender | A rule that records the code of `execute` and not its result |
 |---|---|
@@ -257,6 +330,55 @@ What `execute` does inside a call takes an SDK wrapper; the proxy sees each call
 | Go | `cruciblemcp.Options{Capture: []cruciblemcp.CaptureRule{{Tool: "execute", Args: true}}}` |
 | Rust | `crucible_sdk::mcp::Options { capture: vec![CaptureRule { tool: "execute".into(), args: true, ..CaptureRule::default() }], ..Default::default() }` |
 | Proxy | `--capture 'execute,result=false'` |
+
+The MCP pages do not break `execute` down by API operation, and the **Spans** list cannot be sorted by duration. The
+[SQL workspace](sql-workspace.md) answers both from the child spans. In these queries, put the server's service name in
+`service_name`; `parent_span_id != '0000000000000000'` leaves out root spans. The slowest API spans:
+
+```sql
+SELECT name, trace_id, span_id, duration_us, status_code
+FROM crucible_sql.spans
+WHERE start_time >= {from:DateTime64(6)} AND start_time < {to:DateTime64(6)}
+  AND service_name = 'orders-mcp' AND observation_type = 'span'
+ORDER BY duration_us DESC
+LIMIT 5
+```
+
+Calls, errors and latency per API operation:
+
+```sql
+SELECT name AS operation, count() AS calls, countIf(status_code = 'error') AS errors,
+       quantile(0.5)(duration_us) AS p50_us, quantile(0.9)(duration_us) AS p90_us
+FROM crucible_sql.spans
+WHERE start_time >= {from:DateTime64(6)} AND start_time < {to:DateTime64(6)}
+  AND service_name = 'orders-mcp' AND observation_type = 'span' AND parent_span_id != '0000000000000000'
+GROUP BY operation
+ORDER BY calls DESC
+```
+
+The HTTP status of each API operation, from the attributes of its spans:
+
+```sql
+SELECT s.name AS operation, JSONExtractInt(p.attributes, 'http.response.status_code') AS http_status, count() AS calls
+FROM crucible_sql.spans AS s
+INNER JOIN crucible_sql.span_payloads AS p ON p.trace_id = s.trace_id AND p.span_id = s.span_id
+WHERE s.start_time >= {from:DateTime64(6)} AND s.start_time < {to:DateTime64(6)}
+  AND p.start_time >= {from:DateTime64(6)} AND p.start_time < {to:DateTime64(6)}
+  AND s.service_name = 'orders-mcp' AND s.observation_type = 'span' AND s.parent_span_id != '0000000000000000'
+GROUP BY operation, http_status
+ORDER BY operation, http_status
+```
+
+Failed tool calls by subclass:
+
+```sql
+SELECT target_name, error_subclass, count() AS calls
+FROM crucible_sql.mcp_operations
+WHERE start_time >= {from:DateTime64(6)} AND start_time < {to:DateTime64(6)}
+  AND side = 'server' AND method = 'tools/call' AND status != 'ok' AND capture_source = 'sdk'
+GROUP BY target_name, error_subclass
+ORDER BY calls DESC
+```
 
 ## Notes for MCP servers
 

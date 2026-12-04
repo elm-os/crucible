@@ -128,6 +128,9 @@ there with the project's salt (contract 9.3). Each of these flags is also read f
 | `--deploy-id <id>` | `CRUCIBLE_DEPLOY_ID` | The deploy id of the server, recorded on every operation |
 | `--capture <rule>` | `CRUCIBLE_PROXY_CAPTURE`, rules separated by `;` | Records the arguments and results of matching tool calls; see [content capture](#content-capture-opt-in). Repeat the flag for more rules |
 
+Either of the Crucible server's OTLP/HTTP addresses works as the endpoint: port 4318, or port 8080, which also
+serves the UI.
+
 An endpoint without a key is refused at startup, with a message that names both ways to give the key and how to
 run without telemetry.
 
@@ -161,6 +164,11 @@ the server above gave one row per message in the SQL workspace's `crucible_sql.m
 | `tools/call` | `echo` | `ok` | `none` | | 118 | 99 |
 | `tools/call` | `no_such_tool` | `protocol_error` | `validation` | -32602 | 94 | 88 |
 
+This server answers a call to an unknown tool with a JSON-RPC error, which counts as a caller fault. A server that
+answers such refusals with tool errors (`isError` results), as servers on the Python `mcp` 2.x SDK do, is recorded with
+tool errors there, which count as errors and not as caller faults. So the same server can read different error rates
+through an SDK wrapper and through the proxy.
+
 Through `crucible proxy http` the rows carry `capture_source = proxy_http`, the era (`legacy` for a session), the
 hash of the session id, the client's `/24` or `/48` address prefix and its user agent.
 
@@ -169,8 +177,11 @@ addresses (only the /24 or /48 prefix), raw `requestState` values (only their ke
 and unscrubbed content. Without a `--capture` rule no argument or result content is sent; the text of a failed tool
 result's first text block becomes the operation's error message, scrubbed and cut at 2 KiB.
 
-The contents of compressed bodies are not read: such a request is reported from its `Mcp-Method` and `Mcp-Name`
-headers and the HTTP status only, and its content is not captured.
+The contents of compressed bodies are not read. A compressed request is reported from its `Mcp-Method` and `Mcp-Name`
+headers and the HTTP status only, and its content is not captured. A compressed response cannot be read at all: every
+call is then recorded as a `transport_error` at HTTP 200, and the server's name falls back to the upstream host. Turn
+off response compression between the proxy and the server, and compress at the TLS terminator in front of the proxy
+instead.
 
 ### Content capture (opt-in)
 
