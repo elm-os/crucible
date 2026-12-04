@@ -184,7 +184,8 @@ impl Budget {
     }
 }
 
-/// Every condition of the list filter at its caps (`MAX_FILTER_VALUES` values per member) that `target` takes.
+/// Every condition of the list filter at its caps (`MAX_FILTER_VALUES` values per member) that `target` takes,
+/// `has_errors` among them.
 fn filter_at_caps(text: &[TextField], tags: usize, metadata: bool, types: bool) -> Filter {
     let mut all: Vec<Filter> = text
         .iter()
@@ -204,11 +205,12 @@ fn filter_at_caps(text: &[TextField], tags: usize, metadata: bool, types: bool) 
         }));
     }
     all.push(Filter::Name("checkout".to_owned()));
+    all.push(Filter::HasErrors(true));
     Filter::And(all)
 }
 
-/// A trace list filter: `text[i]` values in the i-th text member, `tags` tags, every level, and either observation
-/// types or `metadata` entries (the trace list tests one span table).
+/// A trace list filter: `text[i]` values in the i-th text member, `tags` tags, every level, `has_errors`, and
+/// either observation types or `metadata` entries (the trace list tests one span table).
 fn trace_filter(text: &[usize; 6], tags: usize, types: bool, metadata: usize) -> Filter {
     let mut all: Vec<Filter> = TEXT_FIELDS
         .iter()
@@ -228,6 +230,7 @@ fn trace_filter(text: &[usize; 6], tags: usize, types: bool, metadata: usize) ->
         value: format!("value-{n}"),
     }));
     all.push(Filter::Name("checkout".to_owned()));
+    all.push(Filter::HasErrors(true));
     Filter::And(all)
 }
 

@@ -861,6 +861,16 @@ fn m2_lists() {
     // resolved over `fact_tags` in the window, then semi-joined (contract 3.8).
     let tags = Filter::Tags(vec!["reviewed".to_owned()]);
     insta::assert_snapshot!("trace_list_effective_tags", rendered(&filtered(&tags)));
+    // `has_errors` keeps the traces whose `trace_stats` rows of the window count an error, a set semi-joined into
+    // the heads beside a metadata condition's.
+    let failing = Filter::And(vec![
+        Filter::HasErrors(true),
+        Filter::Metadata {
+            key: "tenant".to_owned(),
+            value: "acme".to_owned(),
+        },
+    ]);
+    insta::assert_snapshot!("trace_list_has_errors", rendered(&filtered(&failing)));
     // The most tags the trace list takes stay well inside a server's 1,000 values and settings per request,
     // with room for the pending deletions that a read hides; one more is refused.
     let most: Vec<String> = (0..crucible_plan::TRACE_LIST_MAX_TAGS)

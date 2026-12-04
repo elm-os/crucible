@@ -9,7 +9,7 @@ fact_rows of a session             18       22
 fact_rows of a span                19       23
 fact_rows of a trace tree          18       22
 fact_rows of traces                18       22
-filtered_trace_list               452      464
+filtered_trace_list               456      468
 span_children                      22       28
 spans_of_parents                   20       26
 trace_list                         19       25
