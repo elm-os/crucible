@@ -26,5 +26,5 @@ pub use raw::{RawRead, RawReply};
 pub use sqlws::{ClickHouseSqlStore, SqlPasswords, SqlStoreConfig, classify_sql, parse_grid};
 pub use store::{
     ClickHouseStore, ClusterFacts, Credentials, DELETE_SETTINGS, INACTIVE_REPLICAS, QUERY_SETTINGS,
-    ReplicaHoldings, StoreConfig, TABLE_SETTINGS, TEXT_SEARCH_FUNCTIONS,
+    Repair, ReplicaHoldings, StoreConfig, TABLE_SETTINGS, TEXT_SEARCH_FUNCTIONS, Wait, incomplete,
 };

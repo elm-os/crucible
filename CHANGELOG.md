@@ -92,6 +92,13 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   how to fix it, a refused save names the widget, and the widget sheet stops at 512 values in one condition.
 - The widget sheet on a dashboard no longer scrolls sideways.
 - Chart y-axis labels such as 1,000 are no longer cut off at their first digit.
+- `crucible migrate` and `serve --migrate` create Crucible's tables, users and row policies on a ClickHouse replica
+  added to the cluster later, or rebuilt empty, also under its old name; the rows reach it by replication.
+- A start without `--migrate` names such a replica and says to run `crucible migrate`.
+- The repair waits for every replica, except a repair through the replica itself, and for the deployment's master
+  key.
+- `crucible migrate` and a start through a replica that holds none of Crucible's service users, while another replica
+  does not answer, say to start that replica, rather than that the migrations ledger belongs to another ClickHouse.
 
 ## [0.1.4] - 2026-12-03
 
