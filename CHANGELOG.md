@@ -81,6 +81,7 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 - A dashboard widget, save or duplicate refused because a filter condition holds more than 512 values says so and
   how to fix it, a refused save names the widget, and the widget sheet stops at 512 values in one condition.
 - The widget sheet on a dashboard no longer scrolls sideways.
+- Chart y-axis labels such as 1,000 are no longer cut off at their first digit.
 
 ## [0.1.4] - 2026-12-03
 
