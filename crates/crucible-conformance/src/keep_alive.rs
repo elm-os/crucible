@@ -2,21 +2,26 @@
 //! counted at `Net::connect`, and what a read does when its connection cannot be opened.
 //!
 //! The server keeps an idle connection for its `keep_alive_timeout` (10 s in the configuration file of 26.3, 30 s
-//! in that of 26.8). A pool that drops idle connections sooner makes every read after a pause open a new one.
+//! in that of 26.8). A pool that drops idle connections sooner makes every read after a pause open a new one. A
+//! connection that never carried a request the server keeps for its `http_receive_timeout` (30 s by default).
 
+use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_trait::async_trait;
 use crucible_env::metrics::registry;
 use crucible_env::{
-    Env, Instant, Listener, Net, NetError, StoreHealth, Stream, TelemetryStore, TlsRoots,
+    Clock, Env, Instant, Listener, Net, NetError, StoreHealth, Stream, TelemetryStore, TlsRoots,
 };
 use crucible_schema::ServiceIdentity;
 use crucible_store_clickhouse::{ClickHouseStore, StoreConfig};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::{Ctx, expect, statement};
 
@@ -27,15 +32,105 @@ const GAP: Duration = Duration::from_secs(3);
 const READS: u64 = 3;
 /// The pool keeps an idle connection for the server's timeout less this.
 const MARGIN: Duration = Duration::from_secs(1);
+/// How often the wait for the server to close the store's connections looks at them.
+const STEP: Duration = Duration::from_millis(250);
+
+/// One connection a [`CountingNet`] opened.
+#[derive(Debug)]
+struct Conn {
+    opened: Instant,
+    /// Bytes written to it: none on a connection that never carried a request.
+    written: AtomicU64,
+    /// Cleared when the server ends the stream, the stream fails, or the pool drops the connection.
+    open: AtomicBool,
+}
+
+/// The stream of one connection, which records in its [`Conn`] what it wrote and when it ended.
+#[derive(Debug)]
+struct Tracked {
+    io: Stream,
+    conn: Arc<Conn>,
+}
+
+impl Tracked {
+    fn wrote(&self, poll: &Poll<io::Result<usize>>) {
+        if let Poll::Ready(Ok(n)) = poll {
+            self.conn.written.fetch_add(*n as u64, Ordering::Relaxed);
+        }
+    }
+}
+
+impl AsyncRead for Tracked {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let (filled, room) = (buf.filled().len(), buf.remaining());
+        let poll = Pin::new(&mut self.io).poll_read(cx, buf);
+        // A read with room for a byte that returns none is the end of the stream: the server closed it.
+        let ended = match &poll {
+            Poll::Ready(Ok(())) => room > 0 && buf.filled().len() == filled,
+            Poll::Ready(Err(_)) => true,
+            Poll::Pending => false,
+        };
+        if ended {
+            self.conn.open.store(false, Ordering::Relaxed);
+        }
+        poll
+    }
+}
+
+impl AsyncWrite for Tracked {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let poll = Pin::new(&mut self.io).poll_write(cx, data);
+        self.wrote(&poll);
+        poll
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let poll = Pin::new(&mut self.io).poll_write_vectored(cx, bufs);
+        self.wrote(&poll);
+        poll
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        self.conn.open.store(false, Ordering::Relaxed);
+    }
+}
 
 /// A `Net` that counts the connections opened and the names resolved through it, and can fail the next
 /// resolutions, so that a statement fails before any byte of it is sent.
 #[derive(Debug)]
 struct CountingNet {
     inner: Arc<dyn Net>,
+    clock: Arc<dyn Clock>,
     connects: AtomicU64,
     resolves: AtomicU64,
     failing_resolves: AtomicU64,
+    conns: Mutex<Vec<Arc<Conn>>>,
 }
 
 impl CountingNet {
@@ -45,6 +140,13 @@ impl CountingNet {
 
     fn resolves(&self) -> u64 {
         self.resolves.load(Ordering::Relaxed)
+    }
+
+    fn conns(&self) -> Vec<Arc<Conn>> {
+        self.conns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -59,7 +161,16 @@ impl Net for CountingNet {
         // `::1` beside `127.0.0.1`), and the connector then tries the next one.
         let stream = self.inner.connect(addr, deadline).await?;
         self.connects.fetch_add(1, Ordering::Relaxed);
-        Ok(stream)
+        let conn = Arc::new(Conn {
+            opened: self.clock.now(),
+            written: AtomicU64::new(0),
+            open: AtomicBool::new(true),
+        });
+        self.conns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::clone(&conn));
+        Ok(Stream::new(Tracked { io: stream, conn }))
     }
 
     async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, NetError> {
@@ -92,9 +203,11 @@ fn counted_store(ctx: &Ctx, config: StoreConfig) -> (ClickHouseStore, Arc<Counti
     let env = &ctx.env;
     let net = Arc::new(CountingNet {
         inner: Arc::clone(&env.net),
+        clock: Arc::clone(&env.clock),
         connects: AtomicU64::new(0),
         resolves: AtomicU64::new(0),
         failing_resolves: AtomicU64::new(0),
+        conns: Mutex::new(Vec::new()),
     });
     let counted = Env::new(
         Arc::clone(&env.clock),
@@ -164,10 +277,55 @@ pub(crate) async fn reuse(ctx: &Ctx) -> Result<String> {
     ))
 }
 
+/// Waits, looking every [`STEP`], until the server has closed every connection the store opened, and returns
+/// how long that took and how many connections there were. Fails after `bound`, naming each one still open.
+async fn closed_by_server(
+    ctx: &Ctx,
+    net: &CountingNet,
+    bound: Duration,
+) -> Result<(Duration, usize)> {
+    let start = ctx.env.clock.now();
+    loop {
+        let conns = net.conns();
+        let now = ctx.env.clock.now();
+        let waited = now.saturating_duration_since(start);
+        let open: Vec<String> = conns
+            .iter()
+            .filter(|conn| conn.open.load(Ordering::Relaxed))
+            .map(|conn| {
+                format!(
+                    "one opened {:.1?} earlier that wrote {} bytes",
+                    now.saturating_duration_since(conn.opened),
+                    conn.written.load(Ordering::Relaxed)
+                )
+            })
+            .collect();
+        if open.is_empty() {
+            return Ok((waited, conns.len()));
+        }
+        if waited >= bound {
+            bail!(
+                "{waited:.1?} after a read the server still kept these connections of the store open: {}",
+                open.join(", ")
+            );
+        }
+        ctx.env.clock.sleep(STEP).await;
+    }
+}
+
 /// With the pool's idle timeout above the server's, as a `clickhouse.idle_timeout` set too high would make it,
-/// a read after the server has closed the pooled connection still succeeds: it goes out on a new connection.
+/// a read after the server has closed every pooled connection still succeeds: it goes out on one new connection.
+///
+/// The read waits until the server has closed each connection the store opened. The server closes a connection
+/// `keep_alive_timeout` after its last answer, and one that never carried a request `http_receive_timeout` after
+/// it opened. The pool can hold one of those: a statement that finds the pool empty starts opening a connection,
+/// takes the previous statement's connection when that returns to the pool first, and the pool keeps the new one.
 pub(crate) async fn above_server(ctx: &Ctx) -> Result<String> {
     let keep_alive = server_keep_alive(ctx).await?;
+    let receive = Duration::from_secs(
+        ctx.admin_count("SELECT value FROM system.settings WHERE name = 'http_receive_timeout'")
+            .await?,
+    );
     let idle = keep_alive + Duration::from_secs(60);
     let (store, net) = counted_store(
         ctx,
@@ -184,17 +342,19 @@ pub(crate) async fn above_server(ctx: &Ctx) -> Result<String> {
         )
     })?;
     read(&store).await?;
-    let pause = keep_alive + Duration::from_secs(2);
-    ctx.env.clock.sleep(pause).await;
+    let (waited, pooled) = closed_by_server(ctx, &net, keep_alive.max(receive) * 2).await?;
+    let connections = match pooled {
+        1 => "the store's connection".to_owned(),
+        n => format!("the store's {n} connections"),
+    };
     let (start, counted) = (net.connects(), metric(ctx));
     read(&store)
         .await
-        .context("the read after the server closed the pooled connection")?;
+        .with_context(|| format!("the read after the server closed {connections}"))?;
     let opened = net.connects() - start;
     expect(opened == 1, || {
         format!(
-            "the read after a {pause:?} pause opened {opened} connections; the server should have closed the \
-             pooled one after {keep_alive:?}"
+            "after the server closed {connections}, the next read opened {opened} connections, not one"
         )
     })?;
     let metered = metric(ctx) - counted;
@@ -204,8 +364,9 @@ pub(crate) async fn above_server(ctx: &Ctx) -> Result<String> {
         )
     })?;
     Ok(format!(
-        "with the pool keeping idle connections for {idle:?} and the server for {keep_alive:?}, the read after a \
-         {pause:?} pause succeeded on a new connection, which the metric counted"
+        "with the pool keeping idle connections for {idle:?} and the server for {keep_alive:?}, the server closed \
+         {connections} {waited:.1?} after a read, and the next read succeeded on one new connection, which the \
+         metric counted"
     ))
 }
 
