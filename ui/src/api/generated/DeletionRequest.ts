@@ -48,7 +48,8 @@ verified: boolean,
  */
 requested_at: string, 
 /**
- * Who asked: `user:<id>` or `key:<id>`.
+ * Who asked: `user:<id>`, `key:<id>`, or `system:upgrade` for the project deletion that the server makes
+ * for a project deleted on an earlier version.
  */
 requested_by: string, 
 /**
@@ -64,7 +65,30 @@ traces_resolved: number,
  */
 places: Array<DeletionPlace>, 
 /**
- * Why the request failed, or what a request that has not ended waits for and how to fix it (for a
- * deletion by user: a project salt that the server cannot read).
+ * Why the request failed, or what a request waits for and how to fix it, so a request in any state other than
+ * `failed` can carry one: read `state` to tell a failure apart. On a pending request of any kind: the running
+ * servers of 0.1.4 or earlier that have not recorded it, which read no deletion request while a project
+ * deletion request exists, and that it goes on once they are upgraded or stopped. For a deletion by user: a
+ * project salt that the server cannot read. For a project deletion: the servers of 0.1.4 or earlier that its
+ * purge waits for during a rolling upgrade, each running or with the time of its last report; a read of the
+ * telemetry store or a removal from the object store that failed, which the server tries again; while it is
+ * applied, the table and partition where rows of the project keep landing after its delete; once it has ended,
+ * a purge of rows that landed after it that was given up, or tables that the purge sweep could not check. For
+ * any kind once its telemetry is verified: a removal of export files from the disk of the server that holds the
+ * `lifecycle` lease that failed, naming that server by its WAL epoch, which it tries again; after 8 such
+ * failures the request is `failed` and the error says what to do.
  */
-error?: string, };
+error?: string, 
+/**
+ * How many times a step of the request failed, when one did; never more than 8.
+ */
+attempts?: number, 
+/**
+ * For a project deletion: how many times a purge of the purge sweep deleted rows of the project that reached the
+ * telemetry store after the purge, one per partition each time, in any state of the request.
+ */
+late_purges?: number, 
+/**
+ * When such a purge last deleted rows (RFC 3339).
+ */
+late_purged_at?: string, };

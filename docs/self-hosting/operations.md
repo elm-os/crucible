@@ -1,8 +1,8 @@
 # Operations
 
-Upgrades, backups, health checks, metrics and logs of a running deployment. The commands assume the Compose setup
-of the [quickstart](quickstart.md), run from the folder that holds the Compose file in a POSIX shell (Linux, macOS,
-or WSL on Windows).
+Upgrades, server clocks, backups, health checks, metrics and logs of a running deployment. The commands assume the
+Compose setup of the [quickstart](quickstart.md), run from the folder that holds the Compose file in a POSIX shell
+(Linux, macOS, or WSL on Windows).
 
 ## Upgrades
 
@@ -72,6 +72,13 @@ is shipped. Stopping the old server lets it finish its open requests first: Comp
   With Postgres, a server that starts while another one copies waits for it: it stays not ready, logs that another
   node holds the migrations lease, and tries again until the copy has finished. Without Postgres there is no lease,
   so start one server at a time.
+- With several servers, upgrade every one of them in place, keeping its data directory, so that it reports under the
+  same WAL epoch. Servers of 0.1.4 and earlier cannot read the deletion request that deleting a project makes, so
+  while one of them runs, or reported within the last day, a project deletion waits to start its purge, and its list
+  of deletion requests names the servers it waits for. A server upgraded in place stops holding the purge within a
+  minute; one retired without an upgrade holds it for a day after its last report. Once a project deletion has
+  started, do not start a server of 0.1.4 or earlier again
+  ([rolling upgrades](retention-and-deletion.md#rolling-upgrades-from-014-or-earlier)).
 - A copy that did not finish (its server stopped, or the hour ran out) leaves the step unfinished, and ClickHouse
   may still be running it after its server stopped. The next migration refuses the step, so the server stays not
   ready, with a message that says to stop every server, then, as the ClickHouse admin user, end the copy with
@@ -79,6 +86,20 @@ is shipped. Stopping the old server lets it finish its open requests first: Comp
   `TRUNCATE TABLE crucible.mcp_tool_rollup_hourly`, and migrate again. When ClickHouse no longer runs the copy,
   ClickHouse 26.11 and newer answer the `KILL QUERY` with `No query to kill` (code 785): nothing is left to end, so
   go on to the `TRUNCATE TABLE`. When the hour ran out, give ClickHouse more cores before migrating again.
+
+## Server clocks
+
+Keep every server's clock within an hour of the Postgres server's clock, for example with NTP on each host. Liveness
+and leases use the Postgres clock, but each server stamps the data it receives with its own clock and checks the age
+of each span against it, and retention and project deletion allow an hour between a server's clock and the Postgres
+server's.
+
+Each server reports its clock with its heartbeat, every 5 seconds. While a running server's clock is more than 30
+minutes from the Postgres server's clock, or a server of 0.1.4 or earlier, which reports none, is running, a project
+deletion and the retention job delete rows instead of dropping whole partitions, which is slower but correct
+whatever the clocks say. While a project deletion runs, the server that holds the `lifecycle` lease then logs a
+warning with each such server's WAL epoch and how far its clock is off, in seconds. Set the clock right and the next
+deletion drops partitions again.
 
 ## Backups
 
@@ -205,6 +226,14 @@ unset or empty, the server logs info and above. The Compose files pass it from t
   memory it may use, at most 1 GiB), 512 MiB of request bytes in flight during ingest and 1 GiB of rows in the
   shipper. At startup it adds them up and logs a warning when they exceed 90% of the memory it may use, with the
   amount to give it. With the defaults, give the container at least 2 GiB.
+- **Export files.** Without an object store, an export's file stays in `data.dir`, under `exports/`, on the server
+  that wrote it. Each server removes the files on its own disk whose export expired, a deletion request expired, or
+  is gone with its project: every 10 minutes, and when it starts. A deletion request completes once the server that
+  holds the `lifecycle` lease has removed the files on its own disk; a server that is stopped removes its files when
+  it starts again, and none of them is reachable through Crucible meanwhile. When a server cannot remove such a file,
+  its log says which and why; a deletion request whose removal keeps failing ends as `failed` after 8 attempts and
+  names the server by its WAL epoch, the file and what to do
+  ([retention and deletion](retention-and-deletion.md#deletion-requests)).
 - **Disk.** The write-ahead log lives in `data.dir`. It grows while ClickHouse is unreachable and shrinks as the
   shipper catches up. When the log is above its high-water mark or the disk is nearly full, ingest answers 503 with
   `Retry-After` instead of accepting what it might not keep.

@@ -1404,7 +1404,7 @@
           "projects"
         ],
         "summary": "Delete a project",
-        "description": "The project disappears from every list and its keys stop working. Its dashboards with their widgets and its\nmedia go with it: the media rows at once and, when object storage is configured, every object under the\nproject's key prefix.",
+        "description": "The project disappears from every list and its keys stop working. Its dashboards with their widgets and its\nmedia go with it: the media rows at once and, when object storage is configured, every object under the\nproject's key prefix. The rest of its data goes in the background, through a deletion request of kind\n`project` made with the deletion: its telemetry, then its members, alert rules, channels, saved queries,\nSQL runs, exports and keys. Org owners and admins follow it with `GET projects/{project_id}/deletion-requests`.",
         "operationId": "delete_project",
         "parameters": [
           {
@@ -3834,7 +3834,7 @@
           "lifecycle"
         ],
         "summary": "List deletion requests",
-        "description": "The project's deletion requests, newest first.",
+        "description": "The project's deletion requests, newest first. An org owner or admin also lists those of a deleted project,\namong them the request of kind `project` that removes its data.",
         "operationId": "list_deletion_requests",
         "parameters": [
           {
@@ -3890,7 +3890,7 @@
             }
           },
           "404": {
-            "description": "`not_found`: the caller cannot see the project.",
+            "description": "`not_found`: the caller cannot see the project, or it is deleted and the caller is not an org owner or admin.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4051,7 +4051,7 @@
           "lifecycle"
         ],
         "summary": "Get a deletion request",
-        "description": "One request with its state and the status of each place it reaches.",
+        "description": "One request with its state and the status of each place it reaches. An org owner or admin also reads those\nof a deleted project.",
         "operationId": "get_deletion_request",
         "parameters": [
           {
@@ -12559,7 +12559,8 @@
         "enum": [
           "trace",
           "user",
-          "session"
+          "session",
+          "project"
         ]
       },
       "DeletionPlace": {
@@ -12576,7 +12577,7 @@
           "deletes": {
             "type": "integer",
             "format": "int32",
-            "description": "Deletes planned for the place, one per partition and page of traces.",
+            "description": "Deletes planned for the place, one per partition and page of traces; for a project deletion, one per\npartition, a partition dropped whole among them.",
             "minimum": 0
           },
           "deletes_done": {
@@ -12593,7 +12594,7 @@
           },
           "place": {
             "type": "string",
-            "description": "The place: a telemetry table, or `comments`, `media`, `export_files`."
+            "description": "The place: a telemetry table, or `comments`, `media`, `export_files`, and for a project deletion\n`control_plane` (its members, alert rules, channels, saved queries and the rest of its rows)."
           },
           "status": {
             "type": "string",
@@ -12616,9 +12617,15 @@
           "places"
         ],
         "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many times a step of the request failed, when one did; never more than 8.",
+            "minimum": 0
+          },
           "error": {
             "type": "string",
-            "description": "Why the request failed, or what a request that has not ended waits for and how to fix it (for a\ndeletion by user: a project salt that the server cannot read)."
+            "description": "Why the request failed, or what a request waits for and how to fix it, so a request in any state other than\n`failed` can carry one: read `state` to tell a failure apart. On a pending request of any kind: the running\nservers of 0.1.4 or earlier that have not recorded it, which read no deletion request while a project\ndeletion request exists, and that it goes on once they are upgraded or stopped. For a deletion by user: a\nproject salt that the server cannot read. For a project deletion: the servers of 0.1.4 or earlier that its\npurge waits for during a rolling upgrade, each running or with the time of its last report; a read of the\ntelemetry store or a removal from the object store that failed, which the server tries again; while it is\napplied, the table and partition where rows of the project keep landing after its delete; once it has ended,\na purge of rows that landed after it that was given up, or tables that the purge sweep could not check. For\nany kind once its telemetry is verified: a removal of export files from the disk of the server that holds the\n`lifecycle` lease that failed, naming that server by its WAL epoch, which it tries again; after 8 such\nfailures the request is `failed` and the error says what to do."
           },
           "id": {
             "type": "string",
@@ -12631,6 +12638,17 @@
           "kind": {
             "$ref": "#/components/schemas/DeletionKind",
             "description": "What it selects."
+          },
+          "late_purged_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When such a purge last deleted rows (RFC 3339)."
+          },
+          "late_purges": {
+            "type": "integer",
+            "format": "int32",
+            "description": "For a project deletion: how many times a purge of the purge sweep deleted rows of the project that reached the\ntelemetry store after the purge, one per partition each time, in any state of the request.",
+            "minimum": 0
           },
           "places": {
             "type": "array",
@@ -12646,7 +12664,7 @@
           },
           "requested_by": {
             "type": "string",
-            "description": "Who asked: `user:<id>` or `key:<id>`."
+            "description": "Who asked: `user:<id>`, `key:<id>`, or `system:upgrade` for the project deletion that the server makes\nfor a project deleted on an earlier version."
           },
           "session_id": {
             "type": "string",

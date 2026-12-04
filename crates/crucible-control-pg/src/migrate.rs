@@ -57,6 +57,10 @@ const FILES: &[(&str, &str)] = &[
         "V12__export_last_error",
         include_str!("../migrations/V12__export_last_error.sql"),
     ),
+    (
+        "V13__node_clock",
+        include_str!("../migrations/V13__node_clock.sql"),
+    ),
 ];
 
 fn failed(what: &str, error: impl std::fmt::Display) -> TxError {

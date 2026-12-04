@@ -3,12 +3,15 @@
 # release to the given image, as docs/self-hosting/operations.md describes it.
 #
 # 1. Starts compose.yaml with the release, creates the organization's owner and an API key, sends a trace, and sends
-#    three MCP tool calls from two hours ago, then waits until the release reads them back.
+#    three MCP tool calls from two hours ago, then waits until the release reads them back. Signed in as the owner,
+#    it creates a second project, sends it a trace with a key of its own, reads it back, and deletes the project as
+#    docs/self-hosting/retention-and-deletion.md says.
 # 2. Upgrades the stack to the given image and restarts the server twice. The first start of the new image must log
 #    each migration step it adds to the ledger, and the two restarts must apply none, which the server's log shows.
 # 3. Reads the trace back, and the MCP tool calls of the last seven days. A read that long takes whole hours from the
 #    hourly MCP rollup, which must hold each call the release stored once: through the copy of migration step 0005
-#    when the release predates it.
+#    when the release predates it. The deleted project's list of deletion requests must show its purge, a request of
+#    kind `project` that has deleted its rows, within 180 s, and ClickHouse must hold no visible span of it.
 # 4. Removes step 0005 from the migrations ledger and starts the server without --migrate. It must stay not ready
 #    and refuse ingest, saying to run `crucible migrate`, and turn ready once that has run.
 #
@@ -64,7 +67,8 @@ services:
       - --data-dir=/var/lib/crucible/data
 EOF
 cd "$work"
-secrets=$(printf 'CLICKHOUSE_PASSWORD=%s\nPOSTGRES_PASSWORD=%s\nCRUCIBLE_MASTER_KEY=%s' "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -hex 32)")
+clickhouse_password=$(openssl rand -hex 16)
+secrets=$(printf 'CLICKHOUSE_PASSWORD=%s\nPOSTGRES_PASSWORD=%s\nCRUCIBLE_MASTER_KEY=%s' "$clickhouse_password" "$(openssl rand -hex 16)" "$(openssl rand -hex 32)")
 write_env() {
   printf '%s\nCRUCIBLE_IMAGE=%s\nCRUCIBLE_BIND_ADDRESS=127.0.0.1\nCRUCIBLE_HTTP_PORT=%s\nCRUCIBLE_OTLP_HTTP_PORT=%s\n' \
     "$secrets" "$1" "$http_port" "$otlp_port" > .env
@@ -77,6 +81,11 @@ server_log() {
 }
 log_lines() {
   docker logs "$(compose ps --quiet crucible)" 2>&1 | wc -l
+}
+# The rows of the project $1 in span_core that reads see, as ClickHouse's admin user counts them.
+span_rows() {
+  compose exec -T clickhouse clickhouse-client --user crucible_admin --password "$clickhouse_password" \
+    --query "SELECT count() FROM crucible.span_core WHERE project_id = toUUID('$1')"
 }
 # The ClickHouse migration steps that the ledger records, one per line.
 recorded_steps() {
@@ -96,24 +105,52 @@ wait_ready() {
   echo "/readyz did not answer $1 with '$2' within 120 s; last answer: $body" >&2
   return 1
 }
-# Waits until a GET of $1 with the API key answers JSON for which the jq filter $2 is true.
-wait_json() {
-  local body=""
-  for _ in $(seq 1 60); do
-    body=$(curl --silent --header "Authorization: Bearer $secret" "$1" || true)
+# Waits up to $3 seconds until a GET of $1, sent with the curl options that follow, answers JSON for which the jq
+# filter $2 is true.
+wait_for_json() {
+  local url=$1 filter=$2 seconds=$3 body=""
+  shift 3
+  for _ in $(seq 1 "$seconds"); do
+    body=$(curl --silent "$@" "$url" || true)
     # `input` fails on a body that holds no JSON value, where a bare filter would pass an empty answer.
-    if jq -e -n "input | $2" >/dev/null 2>&1 <<<"$body"; then
+    if jq -e -n "input | $filter" >/dev/null 2>&1 <<<"$body"; then
       return 0
     fi
     sleep 1
   done
-  echo "GET $1 did not answer JSON matching '$2' within 60 s; last response: $body" >&2
+  echo "GET $url did not answer JSON matching '$filter' within $seconds s; last response: $body" >&2
   return 1
 }
-# POSTs the OTLP JSON body $1 with the API key; prints the status.
+# Waits until a GET of $1 with the API key $3, the first project's by default, answers JSON for which the jq filter
+# $2 is true.
+wait_json() {
+  wait_for_json "$1" "$2" 60 --header "Authorization: Bearer ${3:-$secret}"
+}
+# POSTs the OTLP JSON body $1 with the API key $2, the first project's by default; prints the status.
 send() {
   curl --silent --output /dev/null --write-out '%{http_code}' -X POST "http://127.0.0.1:$otlp_port/v1/traces" \
-    --header "Authorization: Bearer $secret" --header 'Content-Type: application/json' --data "$1" || true
+    --header "Authorization: Bearer ${2:-$secret}" --header 'Content-Type: application/json' --data "$1" || true
+}
+# Sends the OTLP JSON body $1 with the API key $2 until ingest takes it: a key made outside the server reaches it
+# through the key feed within a few seconds (contract 11.8).
+send_until_taken() {
+  local status=""
+  for _ in $(seq 1 20); do
+    status=$(send "$1" "$2")
+    [ "$status" = 200 ] && return 0
+    sleep 1
+  done
+  echo "ingest answered $status for 20 s with a new key" >&2
+  return 1
+}
+# Signs in as the owner, keeping the session cookie in $cookies, and sets $csrf to the session's CSRF token.
+cookies="$work/cookies.txt"
+sign_in() {
+  csrf=$(curl --silent --cookie-jar "$cookies" -X POST "$base/api/v1/auth/login" \
+    --header 'Content-Type: application/json' --header 'X-Crucible-CSRF: prelogin' --header "Origin: $base" \
+    --data "$(jq -n --arg password "$owner_password" '{email: "owner@upgrade.example", password: $password}')" \
+    | jq -r '.csrf_token // empty' || true)
+  [ -n "$csrf" ] || { echo "signing in as the owner gave no CSRF token" >&2; return 1; }
 }
 
 echo "starting the release, $release"
@@ -121,7 +158,8 @@ write_env "$release"
 compose up --detach --wait --wait-timeout 240
 
 echo "creating the organization and its owner"
-printf '%s\n' "$(openssl rand -hex 16)" | compose exec -T crucible crucible admin init \
+owner_password=$(openssl rand -hex 16)
+printf '%s\n' "$owner_password" | compose exec -T crucible crucible admin init \
   --org-name Upgrade --email owner@upgrade.example --name Owner
 
 echo "making an API key for the first project, default"
@@ -150,17 +188,8 @@ call() {
 calls='{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"upgrade-mcp"}}]},
   "scopeSpans":[{"spans":['"$(call),$(call),$(call)"']}]}]}'
 
-# A key made outside the server reaches it through the key feed within a few seconds (contract 11.8).
 echo "sending trace $trace_id and three MCP tool calls"
-for attempt in $(seq 1 20); do
-  status=$(send "$trace")
-  [ "$status" = 200 ] && break
-  if [ "$attempt" = 20 ]; then
-    echo "ingest answered $status for 20 s with the new key" >&2
-    exit 1
-  fi
-  sleep 1
-done
+send_until_taken "$trace" "$secret"
 status=$(send "$calls")
 [ "$status" = 200 ] || { echo "ingest answered $status to the MCP tool calls" >&2; exit 1; }
 
@@ -172,6 +201,42 @@ echo "reading them back from the release"
 wait_json "$trace_url" "$span"
 # The release has stored the calls in the minute rollup, so only the copy of step 0005 brings them to the hourly one.
 wait_json "$week&to=$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$three"
+
+# A project that the release deletes: a release without project deletion requests leaves its data, which the purge
+# of the new image removes, and a release with them has purged it already.
+echo "signing in as the owner and creating a second project, deleted"
+sign_in
+created=$(curl --silent --cookie "$cookies" -X POST "$base/api/v1/projects" \
+  --header 'Content-Type: application/json' --header "X-Crucible-CSRF: $csrf" --header "Origin: $base" \
+  --data '{"name": "Deleted", "slug": "deleted"}' || true)
+deleted_id=$(jq -r '.id // empty' <<<"$created" 2>/dev/null || true)
+[ -n "$deleted_id" ] || { echo "POST projects made no project: $created" >&2; exit 1; }
+made=$(compose exec -T crucible crucible admin create-key --project deleted --note 'compose upgrade, deleted project')
+deleted_secret=$(printf '%s\n' "$made" | sed -n 's/^secret_key = "\(.*\)"$/\1/p')
+[ -n "$deleted_secret" ] || { echo "crucible admin create-key printed no key for the second project: $made" >&2; exit 1; }
+deleted_trace=$(openssl rand -hex 16)
+send_until_taken '{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"compose-upgrade"}}]},
+  "scopeSpans":[{"spans":[{"traceId":"'"$deleted_trace"'","spanId":"'"$(openssl rand -hex 8)"'","name":"deleted project span",
+  "kind":1,"startTimeUnixNano":"'"$now"'000000000","endTimeUnixNano":"'"$now"'250000000"}]}]}]}' "$deleted_secret"
+wait_json "$base/api/v1/projects/$deleted_id/traces/$deleted_trace" 'any(.spans[]?; .name == "deleted project span")' \
+  "$deleted_secret"
+# A read can come from the server's index of recent spans: the purge must find the span in ClickHouse.
+for attempt in $(seq 1 60); do
+  [ "$(span_rows "$deleted_id")" -gt 0 ] && break
+  if [ "$attempt" = 60 ]; then
+    echo "ClickHouse holds no span of the second project after 60 s" >&2
+    exit 1
+  fi
+  sleep 1
+done
+echo "deleting the second project, $deleted_id"
+etag=$(curl --silent --cookie "$cookies" --dump-header - --output /dev/null "$base/api/v1/projects/$deleted_id" \
+  | tr -d '\r' | grep -i '^etag:' | cut -d ' ' -f 2 || true)
+[ -n "$etag" ] || { echo "GET projects/$deleted_id answered no ETag" >&2; exit 1; }
+status=$(curl --silent --output /dev/null --write-out '%{http_code}' --cookie "$cookies" -X DELETE \
+  "$base/api/v1/projects/$deleted_id" --header "X-Crucible-CSRF: $csrf" --header "Origin: $base" \
+  --header "If-Match: $etag" || true)
+[ "$status" = 204 ] || { echo "DELETE projects/$deleted_id answered $status, expected 204" >&2; exit 1; }
 
 echo "upgrading to $image"
 before=$(recorded_steps)
@@ -216,6 +281,15 @@ wait_json "$trace_url" "$span"
 echo "ok: the trace came back"
 wait_json "$week&to=$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$three"
 echo "ok: a seven-day MCP read counts each call once"
+
+# Its deletes have run by `applied`; removal from storage waits for the mask cycle, 6 h.
+echo "waiting for the purge of the project the release deleted"
+sign_in
+purged='any(.data[]?; .kind == "project" and (.state == "applied" or .state == "verified" or .state == "completed"))'
+wait_for_json "$base/api/v1/projects/$deleted_id/deletion-requests" "$purged" 180 --cookie "$cookies"
+left=$(span_rows "$deleted_id")
+[ "$left" = 0 ] || { echo "ClickHouse still holds $left visible span_core rows of the deleted project" >&2; exit 1; }
+echo "ok: the project the release deleted is purged"
 
 echo "starting the server without --migrate on a ledger that lacks step 0005"
 compose exec -T postgres psql --username=crucible --dbname=crucible --quiet --command \

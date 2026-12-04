@@ -181,12 +181,20 @@ pub struct Swept {
     pub directories: u64,
 }
 
-/// Why a sweep, a purge or a file's commit stopped.
+/// Why a sweep or a file's commit stopped.
 #[derive(Debug, thiserror::Error)]
 pub enum FilesError {
     /// The disk failed.
     #[error("the exports directory failed: {0}")]
     Disk(#[from] DiskError),
+    /// The disk failed at a file or a directory of the exports root.
+    #[error("the exports directory failed at {path}: {error}")]
+    At {
+        /// The file or directory, from the server's data directory: `exports/<project>/<file>`.
+        path: String,
+        /// How the disk failed.
+        error: DiskError,
+    },
     /// The control store failed.
     #[error(transparent)]
     Store(#[from] TxError),
@@ -255,88 +263,78 @@ pub async fn sweep(
     let root = DiskPath::root_dir(Root::Exports);
     let projects = match disk.list(&root).await {
         Err(DiskError::NotFound) => return Ok(swept),
-        listed => listed?,
+        listed => listed.map_err(|error| at(&root, error))?,
     };
     for project in projects {
         let Ok(project_id) = ProjectId::parse(&project.name) else {
             continue;
         };
-        let dir = project_dir(project_id)?;
-        let entries = disk.list(&dir).await?;
-        let named: Vec<(String, Named)> = entries
-            .iter()
-            .filter_map(|e| parse_name(&e.name).map(|n| (e.name.clone(), n)))
-            .collect();
-        let mut ids: Vec<ExportJobId> = named.iter().map(|(_, n)| n.id).collect();
-        ids.sort();
-        ids.dedup();
-        let rows = repos.export_jobs().get_many(&ids).await?;
-        let mut removed = 0;
-        for (name, n) in &named {
-            let path = format!("{project_id}/{name}");
-            let row = rows
-                .iter()
-                .find(|job| job.new.id == n.id && job.new.project_id == project_id);
-            if stale(*n, &path, row, now) {
-                remove(disk, &path).await?;
-                removed += 1;
-            }
-        }
-        if removed > 0 {
-            disk.sync_dir(&dir).await?;
-            swept.files += removed;
-        }
-        if removed == entries.len() as u64 && disk.remove(&dir).await.is_ok() {
-            swept.directories += 1;
-        }
+        let one = sweep_project(repos, disk, project_id, now).await?;
+        swept.files += one.files;
+        swept.directories += one.directories;
     }
     Ok(swept)
 }
 
-/// What a purge did.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct Purged {
-    /// The exports it expired, as they are now.
-    pub expired: Vec<ExportJob>,
-    /// The files of those exports it removed from this node's exports root.
-    pub files_removed: u64,
-}
-
-/// The export side of a deletion request (contracts 13.3 step 8 and 13.4): every export of the project created
-/// before `requested_at` (the request's acceptance) is expired at `now`, so its download answers
-/// `export_expired`, and its file, which may hold deleted spans, is removed from this node's exports root. An
-/// export of a deployment with several nodes may have its file on another node, which removes it at its next
-/// sweep. Exports created at or after `requested_at` hold new data and are kept.
-///
-/// `repos` may be a transaction, for example the fenced transaction of the deletion executor; the files are
-/// removed after the expiry is written, so a purge that fails can be run again. A file on the object store is
-/// never removed here, because a transaction must not wait on the store: once the expiry has committed, pass
-/// [`Purged::expired`] to [`ExportObjects::remove`]; the sweep removes what that misses.
-pub async fn purge(
+/// Removes the files of one project's directory of this node's exports root that no export needs (see [`stale`]),
+/// and the directory once nothing is left in it. A project without a directory on this node has nothing to remove.
+/// The export side of a deletion request (contracts 13.3 step 8 and 13.4) runs it once the exports the request
+/// predates are expired, whose files may hold deleted spans; each other node removes its own such files at its next
+/// sweep.
+pub async fn sweep_project(
     repos: &dyn Repos,
     disk: &dyn Disk,
     project_id: ProjectId,
-    requested_at: Timestamp,
     now: Timestamp,
-) -> Result<Purged, FilesError> {
-    let expired = repos
-        .export_jobs()
-        .expire_before(project_id, requested_at, now)
-        .await?;
-    let mut files_removed = 0;
-    for job in &expired {
-        if let Some(file) = job.file.as_deref().filter(|file| object_of(file).is_none()) {
-            remove(disk, file).await?;
-            files_removed += 1;
+) -> Result<Swept, FilesError> {
+    let mut swept = Swept::default();
+    let dir = project_dir(project_id)?;
+    let entries = match disk.list(&dir).await {
+        Err(DiskError::NotFound) => return Ok(swept),
+        listed => listed.map_err(|error| at(&dir, error))?,
+    };
+    let named: Vec<(String, Named)> = entries
+        .iter()
+        .filter_map(|e| parse_name(&e.name).map(|n| (e.name.clone(), n)))
+        .collect();
+    let mut ids: Vec<ExportJobId> = named.iter().map(|(_, n)| n.id).collect();
+    ids.sort();
+    ids.dedup();
+    let rows = repos.export_jobs().get_many(&ids).await?;
+    for (name, n) in &named {
+        let path = format!("{project_id}/{name}");
+        let row = rows
+            .iter()
+            .find(|job| job.new.id == n.id && job.new.project_id == project_id);
+        if stale(*n, &path, row, now) {
+            remove(disk, &path).await.map_err(|error| FilesError::At {
+                path: format!("{}/{path}", Root::Exports.name()),
+                error,
+            })?;
+            swept.files += 1;
         }
     }
-    if files_removed > 0 {
-        disk.sync_dir(&project_dir(project_id)?).await?;
+    if swept.files > 0 {
+        match disk.sync_dir(&dir).await {
+            Ok(()) | Err(DiskError::NotFound) => {}
+            Err(error) => return Err(at(&dir, error)),
+        }
     }
-    Ok(Purged {
-        expired,
-        files_removed,
-    })
+    if swept.files == entries.len() as u64 && disk.remove(&dir).await.is_ok() {
+        swept.directories += 1;
+    }
+    Ok(swept)
+}
+
+/// A failure of the disk at `path`, named from the server's data directory.
+fn at(path: &DiskPath, error: DiskError) -> FilesError {
+    let rel = path.as_str();
+    let path = if rel.is_empty() {
+        path.root().name().to_owned()
+    } else {
+        format!("{}/{rel}", path.root().name())
+    };
+    FilesError::At { path, error }
 }
 
 #[cfg(test)]

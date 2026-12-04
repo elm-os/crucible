@@ -3,7 +3,8 @@
 
 use axum::http::Method;
 use crucible_auth::service::SessionVerdict;
-use crucible_control::{KeyScope, OrgRole};
+use crucible_control::{DeletionRequest, JsonDoc, KeyScope, Node, OrgRole, Project, Repos as _};
+use crucible_records::{DeletionRequestId, Lsn, Timestamp, WalEpoch};
 use serde_json::{Value, json};
 
 use crate::identity::{As, PASSWORD, call, platform_with, session};
@@ -200,9 +201,18 @@ fn a_deletion_request_is_durable_idempotent_and_bound_to_roles_and_scopes() {
             reply.assert_problem(422, "validation_failed");
             assert_eq!(reply.field_errors(), [(pointer, code)], "{body}");
         }
-        post(&p.owner, json!({"kind": "project"}), &[])
-            .await
-            .assert_problem(422, "validation_failed");
+        // A whole project is deleted with the project, and the refusal says how.
+        let whole = post(&p.owner, json!({"kind": "project"}), &[]).await;
+        whole.assert_problem(422, "validation_failed");
+        assert_eq!(whole.field_errors(), [("/kind", "invalid_value")]);
+        assert!(
+            whole.body["errors"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("DELETE /api/v1/projects/{project_id}"),
+            "{:#}",
+            whole.body
+        );
         post(
             &p.owner,
             by_trace.clone(),
@@ -381,5 +391,154 @@ fn a_deletion_request_is_durable_idempotent_and_bound_to_roles_and_scopes() {
         )
         .await
         .assert_problem(422, "validation_failed");
+    });
+}
+
+/// Contract 13.4: `DELETE projects/{id}` answers 204 as before, and the purge it starts is a deletion request of
+/// kind `project` that org owners and admins read after the project is gone; anyone else is answered as for a
+/// project they cannot see, and the project's keys stop working.
+#[test]
+fn deleting_a_project_starts_a_purge_that_org_admins_follow() {
+    run(|env| async move {
+        let world = World::new(12);
+        let p = platform_with(&env, &world, false).await;
+        let uri = format!("{}/deletion-requests", base());
+        let viewer = session(&p.identity.login("vic@example.com", PASSWORD).await.unwrap());
+        let deleted = call(
+            &p.router,
+            Method::DELETE,
+            &base(),
+            &p.owner,
+            None,
+            &[("if-match", "\"1\"")],
+        )
+        .await;
+        assert_eq!(deleted.status, 204, "{:#}", deleted.body);
+
+        let list = call(&p.router, Method::GET, &uri, &p.owner, None, &[]).await;
+        assert_eq!(list.status, 200, "{:#}", list.body);
+        let requests = list.body["data"].as_array().unwrap();
+        assert_eq!(requests.len(), 1, "{:#}", list.body);
+        let purge = &requests[0];
+        assert_eq!(purge["kind"], "project");
+        assert_eq!(purge["state"], "pending");
+        assert!(purge["requested_by"].as_str().unwrap().starts_with("user:"));
+        for member in ["trace_ids", "user_id", "session_id"] {
+            assert!(purge.get(member).is_none(), "{purge:#}");
+        }
+        let id = purge["id"].as_str().unwrap();
+        let one = call(
+            &p.router,
+            Method::GET,
+            &format!("{uri}/{id}"),
+            &p.owner,
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(one.status, 200, "{:#}", one.body);
+        assert_eq!(one.body["kind"], "project");
+
+        // Nobody else reads it, nothing is written to a deleted project, and its keys are revoked.
+        call(&p.router, Method::GET, &uri, &viewer, None, &[])
+            .await
+            .assert_problem(404, "not_found");
+        call(&p.router, Method::GET, &uri, &p.key, None, &[])
+            .await
+            .assert_problem(401, "unauthenticated");
+        let by_trace = json!({"kind": "trace", "trace_ids": ["0af7651916cd43dd8448eb211c80319c"]});
+        call(&p.router, Method::POST, &uri, &p.owner, Some(by_trace), &[])
+            .await
+            .assert_problem(404, "not_found");
+        // A project that never existed is not found for an org owner either.
+        let unknown = format!("/api/v1/projects/{}/deletion-requests", project(9));
+        call(&p.router, Method::GET, &unknown, &p.owner, None, &[])
+            .await
+            .assert_problem(404, "not_found");
+    });
+}
+
+/// Contract 13.4: a server of 0.1.4 or earlier reads no deletion request once a request of kind `project` exists, so
+/// it records none. While such a server is running and has not recorded a pending request, the request's `error`
+/// names it and says to upgrade or stop it, in the list and on its own; with no project deletion request in the
+/// deployment, the error is absent.
+#[test]
+fn a_pending_deletion_names_an_earlier_server_that_cannot_record_it() {
+    run(|env| async move {
+        let world = World::new(13);
+        let p = platform_with(&env, &world, false).await;
+        let uri = format!("{}/deletion-requests", base());
+        // A server of 0.1.4 that reports in and records no tombstone.
+        let epoch = WalEpoch::from_bytes([7; 16]);
+        p.model
+            .lifecycle()
+            .heartbeat(&Node {
+                wal_epoch: epoch,
+                heartbeat_at: Timestamp::EPOCH,
+                version: "0.1.4".to_owned(),
+                checkpoint_lsn: Lsn::ZERO,
+                address: String::new(),
+                node_clock: None,
+            })
+            .await
+            .unwrap();
+        let by_trace = json!({"kind": "trace", "trace_ids": ["0af7651916cd43dd8448eb211c80319c"]});
+        let made = call(&p.router, Method::POST, &uri, &p.owner, Some(by_trace), &[]).await;
+        assert_eq!(made.status, 201, "{:#}", made.body);
+        let id = made.body["id"].as_str().unwrap().to_owned();
+        let read = |path: String| {
+            let (router, owner) = (p.router.clone(), p.owner.clone());
+            async move { call(&router, Method::GET, &path, &owner, None, &[]).await }
+        };
+        let list = read(uri.clone()).await;
+        assert_eq!(list.body["data"][0]["state"], "pending", "{:#}", list.body);
+        assert!(
+            list.body["data"][0].get("error").is_none(),
+            "{:#}",
+            list.body
+        );
+
+        // A project deletion request in another project, which was deleted.
+        let now = env.clock.wall_now();
+        let gone = project(2);
+        p.model
+            .projects()
+            .insert(&Project {
+                id: gone,
+                name: "Two".to_owned(),
+                slug: "two".to_owned(),
+                settings: JsonDoc::empty(),
+                retention_days: None,
+                payload_retention_days: None,
+                mcp_content_retention_days: None,
+                config_version: 1,
+                version: 2,
+                deleted_at: Some(now),
+            })
+            .await
+            .unwrap();
+        p.model
+            .lifecycle()
+            .insert_request(&DeletionRequest::project(
+                DeletionRequestId::from_bytes([5; 16]),
+                gone,
+                now,
+                "user:test".to_owned(),
+            ))
+            .await
+            .unwrap();
+        let list = read(uri.clone()).await;
+        let one = read(format!("{uri}/{id}")).await;
+        assert_eq!(one.status, 200, "{:#}", one.body);
+        for request in [&list.body["data"][0], &one.body] {
+            assert_eq!(request["state"], "pending", "{request:#}");
+            let error = request["error"].as_str().unwrap_or_default();
+            assert!(
+                error.contains(&epoch.to_string())
+                    && error.contains("(0.1.4)")
+                    && error.contains("upgrade or stop it"),
+                "{request:#}"
+            );
+        }
     });
 }

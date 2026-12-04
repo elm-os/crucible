@@ -13,8 +13,9 @@
 //!   [`object_sweep_job`] the sweep of the object store, which one node at a time runs.
 //! - **Service.** [`Exports`] creates exports under the project's rate limit and the request's
 //!   `Idempotency-Key`, reads them and opens committed files for download, for the API and the MCP server.
-//! - **Deletion.** [`purge`] is the export side of a deletion request (contract 13.4), and
-//!   [`ExportObjects::remove`] its object side once the expiry has committed.
+//! - **Deletion.** Once a deletion request has expired the exports it predates (contract 13.4),
+//!   [`sweep_project`] removes their files from the disk of the node that runs it, and [`ExportObjects::remove`]
+//!   their objects; every other node removes its own such files at its next [`sweep`].
 
 mod files;
 mod job;
@@ -26,7 +27,7 @@ mod service;
 mod spec;
 mod stream;
 
-pub use files::{FilesError, Purged, Swept, purge, sweep};
+pub use files::{FilesError, Swept, sweep, sweep_project};
 pub use job::{
     EXPORT_LEASE, EXPORT_TTL, ExportRuntime, ExportState, SHIPPING_WAIT, SWEEP_EVERY, codes,
     expiry, job, object_sweep_job, sweep_job,

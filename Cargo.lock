@@ -1543,6 +1543,7 @@ dependencies = [
  "crucible-egress",
  "crucible-env",
  "crucible-env-prod",
+ "crucible-export",
  "crucible-ingest",
  "crucible-jobs",
  "crucible-lifecycle",

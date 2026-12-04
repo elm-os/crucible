@@ -23,8 +23,9 @@ use crucible_env::{
 };
 use crucible_export::{
     CreateError, CreateExport, Created, DOWNLOAD_TTL, Download, DownloadError, EXPORT_LEASE,
-    EXPORT_TTL, ExportObjects, ExportRuntime, ExportState, Exports, Options, PART_BYTES,
-    SWEEP_EVERY, Selector, job, object_sweep_job, purge, sweep, sweep_job, sweep_objects,
+    EXPORT_TTL, ExportObjects, ExportRuntime, ExportState, Exports, FilesError, Options,
+    PART_BYTES, SWEEP_EVERY, Selector, Swept, job, object_sweep_job, sweep, sweep_job,
+    sweep_objects, sweep_project,
 };
 use crucible_jobs::{Registry, Running};
 use crucible_plan::{BatchProbe, DeletePlan, Node, QueryPlan, Row, RowBlock, Value};
@@ -179,6 +180,17 @@ impl TelemetryStore for Spans {
         unsupported()
     }
     async fn masked_parts(&self, _: TableId, _: PartitionId) -> Result<u64, StoreError> {
+        unsupported()
+    }
+    async fn partitions(&self, _: TableId) -> Result<Vec<PartitionId>, StoreError> {
+        unsupported()
+    }
+    async fn holds_project(
+        &self,
+        _: TableId,
+        _: Option<PartitionId>,
+        _: ProjectId,
+    ) -> Result<bool, StoreError> {
         unsupported()
     }
     async fn apply_migration(&self, _: &MigrationStep) -> Result<(), StoreError> {
@@ -603,19 +615,90 @@ fn a_crash_at_any_disk_operation_leaves_no_partial_file_and_the_export_resumes()
 fn a_deletion_expires_the_exports_it_predates_and_removes_their_files() {
     crash_and_resume_then(|model, env, id, now| async move {
         // Five exports were created before the request, each with its file.
-        let purged = purge(&model, env.disk.as_ref(), PROJECT, now, now)
+        assert_eq!(files(&env).await.len(), 5);
+        let expired = model
+            .export_jobs()
+            .expire_before(PROJECT, now, now)
             .await
             .unwrap();
-        assert_eq!(purged.expired.len(), 5);
-        assert_eq!(purged.files_removed, 5);
+        assert_eq!(expired.len(), 5);
+        let swept = sweep_project(&model, env.disk.as_ref(), PROJECT, now)
+            .await
+            .unwrap();
+        assert_eq!(swept.files, 5);
         let job = row(&model, id).await;
         assert_eq!(ExportState::of(&job, now), ExportState::Expired);
         assert!(files(&env).await.is_empty());
-        // Again: nothing left to expire.
-        let again = purge(&model, env.disk.as_ref(), PROJECT, now, now)
+        // Again: nothing left to expire, and the project's directory, gone with its last file, holds nothing to
+        // remove.
+        let again = model
+            .export_jobs()
+            .expire_before(PROJECT, now, now)
             .await
             .unwrap();
-        assert!(again.expired.is_empty());
+        assert!(again.is_empty());
+        let swept = sweep_project(&model, env.disk.as_ref(), PROJECT, now)
+            .await
+            .unwrap();
+        assert_eq!(swept, Swept::default());
+    });
+}
+
+/// Contract 13.4: from the moment a project is deleted its exports stop. One waiting to run ends with
+/// `project_deleted` and writes no file.
+#[test]
+fn an_export_of_a_deleted_project_ends_without_a_file() {
+    crucible_sim::run(61, |sim| async move {
+        let database = sim.host("postgres", &sim.disk("postgres"), 0);
+        let model = PgModel::new(
+            database.clock.clone(),
+            sim.rng("pg").as_ref(),
+            PgFaults::default(),
+        );
+        model.projects().insert(&project()).await.unwrap();
+        let now = database.clock.wall_now();
+        let base = now.saturating_add_micros(-600_000_000);
+        let id = ExportJobId::from_bytes([0x0d; 16]);
+        let selector = Selector {
+            window: TimeWindow::new(base, now).unwrap(),
+            trace_ids: Vec::new(),
+            user_id: None,
+            session_id: None,
+        };
+        model
+            .export_jobs()
+            .insert(&NewExport {
+                id,
+                project_id: PROJECT,
+                format: ExportFormat::CrucibleJsonl,
+                selector: selector.to_text(),
+                options: Options::default().to_text(),
+                dedup_key: id.to_string(),
+                created_by: "user:test".to_owned(),
+                created_at: now,
+                as_of: now,
+            })
+            .await
+            .unwrap();
+        let deleted = Project {
+            deleted_at: Some(now),
+            version: 2,
+            ..project()
+        };
+        assert!(
+            model
+                .projects()
+                .update_if_version(&deleted, 1)
+                .await
+                .unwrap()
+        );
+        let host = sim.host("node", &sim.disk("node"), 0);
+        let _running = start(&host, &model, base, None);
+        database.clock.sleep(Duration::from_secs(120)).await;
+        let job = row(&model, id).await;
+        assert_eq!(job.error.as_deref(), Some("project_deleted"));
+        assert_eq!(job.file, None);
+        assert!(files(&host.env).await.is_empty());
     });
 }
 
@@ -893,22 +976,75 @@ fn the_sweep_removes_expired_export_objects() {
     });
 }
 
+/// Contract 13.4: a project directory that a node's disk does not hold has nothing to remove, and a removal that the
+/// disk cannot make durable says where it failed, from the server's data directory.
+#[test]
+fn a_removal_that_the_disk_refuses_names_its_path() {
+    crucible_sim::run(17, |sim| async move {
+        let database = sim.host("postgres", &sim.disk("postgres"), 0);
+        let model = PgModel::new(
+            database.clock.clone(),
+            sim.rng("pg").as_ref(),
+            PgFaults::default(),
+        );
+        let disk = sim.disk("node");
+        let node = sim.host("node", &disk, 0);
+        let now = node.env.clock.wall_now();
+        let swept = sweep_project(&model, node.env.disk.as_ref(), PROJECT, now)
+            .await
+            .unwrap();
+        assert_eq!(swept, Swept::default());
+        // A file that no export records, whose removal the disk cannot make durable.
+        let dir = DiskPath::new(Root::Exports, &PROJECT.to_string()).unwrap();
+        node.env.disk.create_dir_all(&dir).await.unwrap();
+        let id = ExportJobId::from_bytes([3; 16]);
+        let name = dir.join(&format!("{id}.1.jsonl")).unwrap();
+        drop(
+            node.env
+                .disk
+                .open(&name, OpenMode::CreateNew)
+                .await
+                .unwrap(),
+        );
+        disk.fail_dir_syncs(true);
+        let error = sweep_project(&model, node.env.disk.as_ref(), PROJECT, now)
+            .await
+            .unwrap_err();
+        let at = format!("exports/{PROJECT}");
+        assert!(
+            matches!(&error, FilesError::At { path, .. } if *path == at),
+            "{error}"
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("the exports directory failed at {at}: ")),
+            "{error}"
+        );
+    });
+}
+
 /// A deletion request expires the exports it predates and removes their objects once the expiry is recorded.
 #[test]
 fn a_deletion_removes_the_objects_of_the_exports_it_predates() {
     with_objects_then(13, false, |model, store, env, _, job, now| async move {
         let objects = ExportObjects::new(store.clone(), "media");
-        let purged = purge(&model, env.disk.as_ref(), PROJECT, now, now)
+        let expired = model
+            .export_jobs()
+            .expire_before(PROJECT, now, now)
             .await
             .unwrap();
-        assert_eq!(purged.expired.len(), 1);
-        assert_eq!(purged.files_removed, 0, "nothing on the node's disk");
+        assert_eq!(expired.len(), 1);
+        let swept = sweep_project(&model, env.disk.as_ref(), PROJECT, now)
+            .await
+            .unwrap();
+        assert_eq!(swept.files, 0, "nothing on the node's disk");
         assert_eq!(
             export_objects(&store).len(),
             1,
-            "the purge never calls the store"
+            "the expiry never calls the store"
         );
-        assert_eq!(objects.remove(&purged.expired).await.unwrap(), 1);
+        assert_eq!(objects.remove(&expired).await.unwrap(), 1);
         assert!(export_objects(&store).is_empty());
         let job = row(&model, job.new.id).await;
         assert_eq!(ExportState::of(&job, now), ExportState::Expired);

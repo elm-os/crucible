@@ -57,6 +57,93 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
   `PATCH /api/v1/projects/{project_id}/api-keys/{key_id}` and the key's version in `If-Match`. Apps that use the key
   gain or lose those permissions within seconds. A key that changed since the list loaded refreshes the list, and
   the dialog shows the key's stored scopes and says to check them and save again.
+- Deleting a project removes all of its data in the background, through a deletion request of kind `project` made
+  with the deletion: its telemetry in every table, the minute rollups, the hourly rollup, the MCP deploys and the
+  tool inventory included, then its remaining objects and its rows in Postgres (members, alert rules with their
+  history, channels with their secrets, saved queries, SQL runs, exports, API keys, retention floor and salt).
+  `DELETE projects/{project_id}` answers as before, and org owners and admins follow the purge with
+  `GET projects/{project_id}/deletion-requests` under the deleted project's id. A partition is dropped whole only
+  when no project, live or made later, can write there any more (it ends more than `ingest.max_event_age` before
+  the oldest live project was made, and before now) and every project with rows in it is deleted; elsewhere the
+  project's rows are deleted, so the rows of every other project stay.
+- Rows of a deleted project that reach ClickHouse after its purge, from a server that was behind, cut off from
+  Postgres or down, are deleted by the purge sweep within about an hour of landing for 30 days after the deletion,
+  and within a day after that. The request stays completed and reports `late_purges`, counted each time such a
+  purge has deleted rows, and `late_purged_at`, which the Settings list shows as late rows removed. One hourly pass
+  covers about 7,000 projects deleted in the last 30 days, a pass that runs past its hour does not delay the next,
+  and while a deletion still finds the project's rows the sweep checks the tables it has finished.
+- A deleted project that the purge sweep cannot check holds back no other: its request shows the error and the
+  failed attempts, after the reason a failed request already gives, the pass goes on, and the next pass checks it
+  again.
+- A table of a deleted project that the purge sweep cannot check holds back none of its other tables: the sweep
+  purges what they hold, checks that table partition by partition when a check of the whole table fails, and names
+  it in the request's error; a failed project deletion is finished only on a pass that checked every table.
+- A purge of late rows that the store gives up on shows on the completed project deletion as `error`, with the
+  table, the partition and the attempts, until a later purge there is verified; the purge sweep purges those rows
+  again at its next pass.
+- Rows of a deleted project that keep landing never fail its deletion: a purge that finds rows of the project that
+  landed after its delete runs again without counting a failed attempt. While they keep landing, the request's
+  `error` names the table, the partition and when rows were last found, and says that a server that cannot reach
+  Postgres keeps accepting the project's revoked keys under `auth.pg_outage_mode = "fail_open"`. A project deletion
+  that failed for good is finished by the purge sweep once no table holds a row of the project and the rows its
+  deletes hid are removed from storage: its objects and its rows in Postgres go, and the request completes.
+- While the object store refuses, a project deletion whose telemetry is removed stays `verified`, shows the error and
+  the failed attempts, and the server tries again every 30 seconds, up to 8 attempts; then the request is `failed`,
+  and once the store answers, the purge sweep finishes it at its next pass.
+- Retention keeps a row that a live project writes late into a partition whose other rows have expired. In 0.1.4 the
+  retention job dropped a partition once every project with rows in it had expired there, so a row that arrived
+  later, such as a span that a server that was behind shipped late, went with the drop. Retention now drops a
+  partition only when no project that keeps data there can still write into it: the partition ends more than
+  `ingest.max_event_age` before now and before each such live project was made, with an hour on each side for server
+  clocks, and every running server's clock is within 30 minutes of the Postgres server's clock. Everywhere else it
+  deletes the expired rows, once per partition, and ClickHouse removes them from storage within 24 hours. With the
+  default `ingest.max_event_age` of 400 days retention deletes rather than drops in practice; a lower
+  `ingest.max_event_age` lets it drop partitions sooner.
+- A deletion request completes once the server that holds the `lifecycle` lease has removed everything it can reach:
+  the rows in Postgres, the export files' objects when an object store keeps them, and the export files on its own
+  disk, where a project directory that the disk does not hold is nothing to remove. In 0.1.4 a deletion whose export
+  file was on another server's disk, or whose export directory was gone, stayed `applied` with no error and its export
+  unexpired: the removal of a file that was not there failed the last step at every run, every 30 seconds. Each server
+  removes the export files on its own disk whose export expired or is gone, within 10 minutes while it runs and when
+  it starts.
+- A removal that keeps failing ends a deletion request as `failed` after 8 attempts, and `attempts` never goes past
+  8. Its `error` names the server by its WAL epoch, the file or the object store's key prefix it could not remove, and
+  what to do: once that is fixed, the purge sweep finishes a project deletion at its next pass, and a deletion of
+  another kind is asked for again.
+- A deletion by session removes the session's `session_rollup` rows on every day that holds them, and a deletion by
+  user the user's `user_rollup` rows, also where an earlier deletion removed the spans of those days. In 0.1.4 a
+  deletion by session that followed a deletion by user of the session's traces left the session's rollup rows of the
+  days whose spans were gone, and a deletion by user after a deletion by session did the same to the user's.
+- A project deletion counts every purge of the purge sweep that deleted rows in `late_purges`, also while it waits at
+  `verified`, and its places count its own deletes only, so a completed request shows every table verified.
+- During a rolling upgrade from 0.1.4 or earlier, which cannot read a project deletion request, no such request is
+  made while a server of those versions runs or has reported within the last day: the deleted project's list of
+  deletion requests shows it as pending and names each server it waits for, running or with the time of its last
+  report. The server that holds the `lifecycle` lease makes it within a minute of the last such server being
+  upgraded in place, or a day after the last one stopped reporting. Servers register their version as the release
+  number followed by `+project-deletions`, and a server that registers a bare release number counts as one that
+  cannot read the request.
+- While a running server of 0.1.4 or earlier has not recorded a pending deletion request and a project deletion
+  request exists, which such a server cannot read, the pending request's `error` names that server and says to
+  upgrade or stop it, and the Settings list says: "A server of an earlier version can't read this request. Ask an
+  operator to upgrade or stop it, and the request goes on by itself."
+- Each server reports its clock with its heartbeat (Postgres migration `V13__node_clock` adds the column). While a
+  running server's clock is more than 30 minutes from the Postgres server's clock, or a running server reports none,
+  a project deletion deletes the project's rows instead of dropping partitions, and while it runs the log names the
+  server and how far its clock is off. Keep every server's clock within an hour of the Postgres server's clock, for
+  example with NTP.
+- Going back to 0.1.4 after the first start of this version means restoring Postgres, so back it up first: once
+  `V13__node_clock` is applied, 0.1.4 started with `--migrate` stays not ready, and once a project deletion request
+  exists, a 0.1.4 server reads no deletion request and holds up every one of them until it is upgraded or stopped.
+- A project deletion finds the partitions that hold the project's rows from ClickHouse's list of partitions and a
+  check that stops at the first row of the project in each, so a project of any size is found. A read that keeps
+  failing shows on the request as `error` with `attempts`, and the Settings list says that the server keeps trying.
+- A project deleted on an earlier version is purged for good after the upgrade: the server that holds the
+  `lifecycle` lease makes its deletion request of kind `project`, with `requested_by` set to `system:upgrade`.
+  Restoring a Postgres backup does not bring that telemetry back, so copy out of ClickHouse, with the ClickHouse
+  admin user, anything of such a project you still need before the first start of this version.
+- From the moment a project is deleted, the notification outbox sends nothing to its channels.
+- `POST deletion-requests` refuses the kind `project` with 422 and says to delete the project instead.
 - The trace and span views label a status that was never set "No error", with the tooltip "The span reported no
   status", and a warning-level span "Warning"; "OK" means the span reported success.
 - The span panel has a System tab with the span's system instructions.
