@@ -2803,3 +2803,52 @@ fn a_deletion_by_user_removes_its_rollup_rows_where_the_spans_are_gone() {
         );
     });
 }
+
+/// Contract 13.3: the attempts of a request's last step are counted on their own. Seven reads that find the deleted
+/// project's rows fail first, so the request reaches `verified` with seven failed attempts; then the object store
+/// refuses every call. The request ends as failed only once its last step has failed 8 times, not at its first
+/// failure, and its attempts stay at 8.
+#[test]
+fn a_project_deletion_fails_only_once_its_last_step_failed_every_attempt() {
+    directed(|node| async move {
+        let project = ProjectId::from_bytes(PROJECT);
+        node.ingest(1, 0..2).await;
+        node.sleep(Duration::from_secs(2)).await;
+        node.plant_project_rows(project).await;
+        node.hooked.failing.store(7, Ordering::SeqCst);
+        node.objects.set_faults(ObjectFaults {
+            throttle_ppm: 1_000_000,
+            ..ObjectFaults::default()
+        });
+        let request = purge_of(&node, project, 0x47);
+        node.mark_deleted(project, Some(request.clone())).await;
+        let verified = node
+            .wait_for(
+                request.id,
+                DeletionState::Verified,
+                Duration::from_secs(3 * 1_800),
+            )
+            .await;
+        assert_eq!(verified.state, DeletionState::Verified, "{verified:?}");
+        assert!(verified.attempts >= 7, "{verified:?}");
+        // A few more runs of the executor: the last step failed a few times, and the request waits.
+        node.sleep(Duration::from_secs(90)).await;
+        let waiting = node.request(request.id).await;
+        assert_eq!(waiting.state, DeletionState::Verified, "{waiting:?}");
+        let failed = node
+            .wait_for(request.id, DeletionState::Failed, Duration::from_secs(600))
+            .await;
+        assert_eq!(
+            (failed.state, failed.attempts),
+            (DeletionState::Failed, 8),
+            "{failed:?}"
+        );
+        assert!(
+            failed
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("failed 8 times")),
+            "{failed:?}"
+        );
+    });
+}

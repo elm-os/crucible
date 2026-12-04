@@ -188,18 +188,21 @@ pub struct DeletionRequest {
     /// purge waits for during a rolling upgrade, each running or with the time of its last report; a read of the
     /// telemetry store or a removal from the object store that failed, which the server tries again; while it is
     /// applied, the table and partition where rows of the project keep landing after its delete; once it has ended,
-    /// a purge of rows that landed after it that was given up, or tables that the purge sweep could not check.
+    /// a purge of rows that landed after it that was given up, or tables that the purge sweep could not check. For
+    /// any kind once its telemetry is verified: a removal of export files from the disk of the server that holds the
+    /// `lifecycle` lease that failed, naming that server by its WAL epoch, which it tries again; after 8 such
+    /// failures the request is `failed` and the error says what to do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     #[ts(optional)]
     pub error: Option<String>,
-    /// How many times a step of the request failed, when one did.
+    /// How many times a step of the request failed, when one did; never more than 8.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     #[ts(optional)]
     pub attempts: Option<u32>,
-    /// For a project deletion that has ended: how many times a purge deleted rows of the project that reached the
-    /// telemetry store after the purge, one per partition each time.
+    /// For a project deletion: how many times a purge of the purge sweep deleted rows of the project that reached the
+    /// telemetry store after the purge, one per partition each time, in any state of the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     #[ts(optional)]

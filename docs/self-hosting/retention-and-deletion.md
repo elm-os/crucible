@@ -215,11 +215,11 @@ keys after 5 seconds.
 - **A table that cannot be checked holds back no other.** A check reads past the rows that the project's deletes
   hide until the mask cycle removes them, so the check of a whole table can run out of time where the check of one
   partition does not: when it fails, the sweep checks that table partition by partition. A table it still cannot
-  check is named in the request's `error`, after anything the request showed before, with one more failed attempt;
-  the sweep purges what the project's other tables hold, goes on with the next project, and checks that table again
-  at its next pass. Once a pass checks every table, the error goes. The same holds for a project that cannot be
-  checked at all, or whose objects the object store refuses to remove. A pass that runs past the end of its hour
-  does not delay the next one.
+  check is named in the request's `error`, after anything the request showed before, with one more failed attempt
+  (`attempts` stays at most 8); the sweep purges what the project's other tables hold, goes on with the next project,
+  and checks that table again at its next pass. Once a pass checks every table, the error goes. The same holds for a
+  project that cannot be checked at all, or whose objects the object store refuses to remove. A pass that runs past
+  the end of its hour does not delay the next one.
 - **Every late purge is counted, and one that was given up shows.** `late_purges` counts the purges that deleted
   rows. A purge of late rows that ClickHouse refuses until it runs out of attempts leaves the completed request an
   `error` that names the table, the partition and the attempts; the sweep purges those rows again at its next pass,

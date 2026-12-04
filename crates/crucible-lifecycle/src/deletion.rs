@@ -47,10 +47,9 @@ use crucible_plan::{
     deletion_issuers, deletion_traces, lifecycle_column, lifecycle_oldest,
 };
 use crucible_records::{
-    DeletionRequestId, DeletionState, PartitionId, ProjectId, ProjectScope, TableId, TimeWindow,
-    Timestamp, TraceId, WalEpoch,
+    DeletionRequestId, DeletionState, PartitionId, ProjectId, ProjectScope, TableId, Timestamp,
+    TraceId, WalEpoch,
 };
-use crucible_schema::route;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::{self, LANDED_AGAIN, Place, SWEPT, Shared, advance, planned};
@@ -127,6 +126,10 @@ pub struct Progress {
     /// When such a purge last deleted rows, in microseconds since the epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub late_at: Option<i64>,
+    /// How many times the last step of the request, once its telemetry is verified, failed: the request ends as failed
+    /// when this reaches `max_attempts`, whatever its earlier steps' failed attempts were.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub finishing: u32,
     /// Whether every action of the request is planned.
     #[serde(default)]
     pub planned: bool,
@@ -672,8 +675,8 @@ impl Executor<'_> {
     }
 
     /// The UTC days on which the rollup of the request's own column ([`own_rollup`]) holds rows of it, whatever their
-    /// arrival: one day of each partition that holds some, read from the rollup itself, one read per such partition
-    /// and one more. On a cluster each read goes to every replica.
+    /// arrival: one day of each partition that holds some. Each partition that the store's catalogue lists is read on
+    /// its own, bounded by its window as the verification of a delete is, and on a cluster on every replica.
     async fn rollup_days(
         &self,
         selector: &DeletionSelector,
@@ -683,37 +686,32 @@ impl Executor<'_> {
         let Some((table, (name, value))) = own_rollup(selector) else {
             return Ok(days);
         };
-        let failed = |what: String| {
-            JobError::Failed(format!("the read of the days of {} {what}", table.name()))
-        };
+        let failed =
+            |what: String| JobError::Failed(format!("finding the days of {} {what}", table.name()));
         let column =
             lifecycle_column(table, name).ok_or_else(|| failed(format!("has no {name}")))?;
         let granularity = self.shared.config.granularity;
-        let mut from = Timestamp::EPOCH;
-        while let Ok(window) = TimeWindow::new(from, Timestamp::MAX_EXCLUSIVE) {
+        let partitions = self
+            .shared
+            .telemetry
+            .partitions(table)
+            .await
+            .map_err(|error| failed(format!("failed ({error})")))?;
+        for partition in partitions {
+            let Some(window) = partition_window(table, granularity, partition) else {
+                continue;
+            };
             let pred = Pred::Cmp(column, CmpOp::Eq, Literal::from(value));
             let plan = lifecycle_oldest(scope, table, window, pred)
-                .map_err(|error| failed(format!("was refused: {error}")))?
+                .map_err(|error| failed(format!("was refused ({error})")))?
                 .on_every_replica();
             let rows = match self.shared.telemetry.execute(plan).await {
                 Ok(stream) => stream.rows().await,
                 Err(error) => Err(error),
             }
-            .map_err(|error| failed(format!("failed: {error}")))?;
-            let Some(oldest) = crate::retention::oldest(&rows) else {
-                break;
-            };
-            let Some(day) = day_of(oldest) else {
-                break;
-            };
-            days.insert(day);
-            // The next read starts where the partition of that day ends.
-            let next = route(table, granularity, oldest)
-                .ok()
-                .and_then(|partition| partition_window(table, granularity, partition));
-            match next {
-                Some(next) if next.to() > from => from = next.to(),
-                _ => break,
+            .map_err(|error| failed(format!("failed ({error})")))?;
+            if let Some(day) = crate::retention::oldest(&rows).and_then(day_of) {
+                days.insert(day);
             }
         }
         Ok(days)
@@ -1053,16 +1051,23 @@ impl Executor<'_> {
     /// A step of a request whose telemetry is verified failed (contract 13.3, step 8). While the control store is
     /// unavailable or a transaction lost a race, the request stays as it is and the next run tries again. Any other
     /// failure, such as a removal that failed, stays `verified` and records it with one more failed attempt, so that
-    /// the list of deletion requests shows why, and the next run tries again; the attempt that reaches
-    /// `max_attempts` ends the request as failed, with what to do.
-    async fn retry(&self, request: &mut DeletionRequest, error: &JobError) -> JobResult {
+    /// the list of deletion requests shows why, and the next run tries again; once this step has failed
+    /// `max_attempts` times ([`Progress::finishing`]), the request ends as failed, with what to do.
+    async fn retry(
+        &self,
+        request: &mut DeletionRequest,
+        progress: &mut Progress,
+        error: &JobError,
+    ) -> JobResult {
         if let JobError::Store(store) = error
             && (store.is_retryable() || *store == TxError::CommitUnknown)
         {
             return Err(error.clone());
         }
         let config = &self.shared.config;
-        if request.attempts.saturating_add(1) >= config.max_attempts {
+        progress.finishing = progress.finishing.saturating_add(1);
+        request.places = progress.to_text();
+        if progress.finishing >= config.max_attempts {
             let next = if request.selector == DeletionSelector::Project {
                 format!(
                     "once that is fixed, the purge sweep finishes this deletion at its next pass, within {}",
@@ -1176,10 +1181,7 @@ impl Executor<'_> {
                 }
                 Err(JobError::LeaseLost) => return Err(JobError::LeaseLost),
                 // The request is saved as `verified`, its telemetry gone, with what failed.
-                Err(error) => {
-                    request.places = progress.to_text();
-                    return self.retry(&mut request, &error).await;
-                }
+                Err(error) => return self.retry(&mut request, &mut progress, &error).await,
             }
         }
         if (request.state, &progress) != (before.0, &before.1) {

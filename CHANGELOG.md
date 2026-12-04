@@ -102,8 +102,8 @@ Notable changes to Crucible, newest first. Versions follow [semantic versioning]
 - A deletion request completes once the server that holds the `lifecycle` lease has removed everything it can reach:
   the rows in Postgres, the export files' objects when an object store keeps them, and the export files on its own
   disk, where a project directory that the disk does not hold is nothing to remove. In 0.1.4 a deletion whose export
-  file was on another server's disk, or whose export directory was gone, stayed `verified` with the error "the control
-  plane is unavailable: the exports directory failed: not found" and a failed attempt every 30 seconds. Each server
+  file was on another server's disk, or whose export directory was gone, stayed `applied` with no error and its export
+  unexpired: the removal of a file that was not there failed the last step at every run, every 30 seconds. Each server
   removes the export files on its own disk whose export expired or is gone, within 10 minutes while it runs and when
   it starts.
 - A removal that keeps failing ends a deletion request as `failed` after 8 attempts, and `attempts` never goes past
