@@ -93,7 +93,8 @@ mod tests {
         assert_eq!(members().len(), 11);
         let paging = ["from", "to", "limit", "cursor"].map(str::to_owned);
         let mut spans = names(SpanListParams::into_params(|| None));
-        for name in &paging {
+        let ranking = ["order", "min_duration_us"].map(str::to_owned);
+        for name in paging.iter().chain(&ranking) {
             assert!(spans.remove(name), "{name}");
         }
         assert_eq!(spans, members());

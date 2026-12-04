@@ -130,3 +130,35 @@ fn span_page(
         meta: meta(&page.meta),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crucible_api_types::ProblemCode;
+    use crucible_env::QueryError;
+    use crucible_query::QueryServiceError;
+    use crucible_records::RequestId;
+
+    use super::*;
+
+    /// A read of the slowest spans that the store refuses as too broad says to set a larger `min_duration_us`; a
+    /// list newest first keeps the words every list uses.
+    #[test]
+    fn a_broad_ranking_says_to_set_a_larger_least_duration() {
+        let rid = RequestId::from_bytes([1; 16]);
+        let broad = QueryServiceError::Store(QueryError::TooBroad);
+        assert_eq!(
+            read_error(rid, SpanOrder::DurationDesc, &broad),
+            ApiError::new(
+                rid,
+                ProblemCode::QueryTooBroad,
+                "the query reads too much; narrow the window, or set a larger min_duration_us",
+            )
+        );
+        for error in [broad, QueryServiceError::CursorInvalid] {
+            assert_eq!(
+                read_error(rid, SpanOrder::StartDesc, &error),
+                ApiError::query(rid, &error)
+            );
+        }
+    }
+}

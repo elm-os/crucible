@@ -250,6 +250,83 @@ fn the_service_filter_tests_the_head_span_of_a_trace_and_each_span() {
     });
 }
 
+/// Five spans of trace 7, a second apart, that lasted 0.5, 3, 1.5, 1 and 2.5 ms.
+fn durations() -> World {
+    let mut world = World::new(100);
+    let lasted = [500u64, 3_000, 1_500, 1_000, 2_500];
+    let spans: Vec<SpanEntry> = lasted
+        .iter()
+        .enumerate()
+        .map(|(i, micros)| {
+            let start = ago(50 - i as i64);
+            let parent = if i == 0 { 0 } else { 70 };
+            let mut entry = span(7, 70 + i as u64, parent, start);
+            entry.summary.end_time = start.saturating_add_micros(*micros as i64);
+            entry
+        })
+        .collect();
+    for (entry, micros) in spans.iter().zip(lasted) {
+        let stored = crucible_plan::Value::UInt(micros);
+        world.set_stored_columns(entry, vec![("duration_us", stored)]);
+    }
+    world.ack(spans);
+    world.settle();
+    world
+}
+
+/// `order=duration_desc` lists the slowest spans first and `min_duration_us` keeps the spans that lasted at least
+/// that long, as the MCP server's list_spans does. The next cursor pages on; a cursor continues only a list of
+/// its own order and least duration; an order other than the two is refused at `order`.
+#[test]
+fn the_span_list_ranks_spans_by_duration() {
+    run(|env| async move {
+        let world = durations();
+        let api = api(&env, &world);
+        let slowest = "&order=duration_desc&min_duration_us=1000&limit=3";
+
+        let first = get(&api, &uri("/spans", slowest)).await;
+        assert_eq!(first.status, StatusCode::OK, "{:#}", first.body);
+        assert_eq!(
+            field(&first.body["data"], "span_id"),
+            ["0000000000000047", "000000000000004a", "0000000000000048"]
+        );
+        let durations: Vec<u64> = first.body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|span| span["duration_us"].as_u64().unwrap())
+            .collect();
+        assert_eq!(durations, [3_000, 2_500, 1_500]);
+        assert_eq!(first.body["has_more"], true);
+        let next = first.body["next_cursor"].as_str().unwrap().to_owned();
+        let second = get(&api, &uri("/spans", &format!("{slowest}&cursor={next}"))).await;
+        assert_eq!(second.status, StatusCode::OK, "{:#}", second.body);
+        assert_eq!(field(&second.body["data"], "span_id"), ["0000000000000049"]);
+        assert_eq!(second.body["next_cursor"], Value::Null);
+
+        for other in [
+            "&limit=3",
+            "&order=start_desc&min_duration_us=1000&limit=3",
+            "&order=duration_desc&min_duration_us=2000&limit=3",
+            "&order=duration_desc&limit=3",
+        ] {
+            get(&api, &uri("/spans", &format!("{other}&cursor={next}")))
+                .await
+                .assert_problem(400, "cursor_invalid");
+        }
+        let fastest = get(&api, &uri("/spans", "&order=fastest")).await;
+        fastest.assert_problem(422, "validation_failed");
+        assert_eq!(
+            fastest.body["errors"],
+            serde_json::json!([{
+                "pointer": "/order",
+                "code": "invalid_value",
+                "message": "`order` is `start_desc` (the default) or `duration_desc`",
+            }])
+        );
+    });
+}
+
 #[test]
 fn list_cursors_page_and_are_bound_to_their_filters_and_scope() {
     run(|env| async move {
