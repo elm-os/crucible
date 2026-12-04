@@ -12,7 +12,7 @@ use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::world::{NOW, World, span, span_payload_row};
+use crate::world::{NOW, World, span, span_payload_row, text};
 use crate::{Reply, api, api_without_store, key, path, run, send};
 
 const MINUTE: i64 = 60_000_000;
@@ -81,18 +81,18 @@ fn request(query: &str) -> Value {
 }
 
 /// Three spans of trace 1 a minute apart, newest first, whose inputs all mention a refund, each with its own
-/// environment, name, level and metadata.
+/// environment, name, level, service and metadata.
 fn teams() -> World {
     let mut world = World::new(100);
     let spans = [
-        ("prod", "checkout", Level::Default, "team=pay"),
-        ("dev", "refund-tool", Level::Error, "team=ops"),
-        ("prod", "chat", Level::Error, "team=pay"),
+        ("prod", "checkout", Level::Default, "go-orders-service", "team=pay"),
+        ("dev", "refund-tool", Level::Error, "go-orders-service", "team=ops"),
+        ("prod", "chat", Level::Error, "billing", "team=pay"),
     ];
     let entries: Vec<_> = spans
         .iter()
         .enumerate()
-        .map(|(i, (environment, name, level, _))| {
+        .map(|(i, (environment, name, level, ..))| {
             let start = NOW.saturating_add_micros(-(i as i64) * MINUTE);
             let mut entry = span(1, 10 + i as u64, 0, start);
             entry.summary.environment = Arc::from(*environment);
@@ -101,6 +101,9 @@ fn teams() -> World {
             entry
         })
         .collect();
+    for (entry, (.., service, _)) in entries.iter().zip(spans) {
+        world.set_stored_columns(entry, vec![("service_name", text(service))]);
+    }
     let lsn = world.ack(entries.clone());
     for (entry, (.., metadata)) in entries.iter().zip(spans) {
         let row = span_payload_row(entry, lsn, NOW, "a refund", &[metadata]);
@@ -137,6 +140,11 @@ fn search_takes_the_filters_of_the_lists() {
         assert_eq!(span_ids(&both), ["000000000000000c"]);
         let named = search(&api, &filtered(json!({"name": "REFUND"}))).await;
         assert_eq!(span_ids(&named), ["000000000000000b"]);
+        // The service, on the span's core row.
+        let orders = json!({"service_name": ["go-orders-service"]});
+        let orders = search(&api, &filtered(orders)).await;
+        assert_eq!(span_ids(&orders), ["000000000000000a", "000000000000000b"]);
+        assert_eq!(orders.body["data"][1]["span"]["service_name"], "go-orders-service");
         // No filter, and an empty one, find every span.
         assert_eq!(span_ids(&search(&api, &request("refund")).await).len(), 3);
         assert_eq!(span_ids(&search(&api, &filtered(json!({}))).await).len(), 3);

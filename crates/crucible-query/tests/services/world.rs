@@ -531,6 +531,21 @@ impl World {
         lsn
     }
 
+    /// Stores a trace of one root span as a node wrote it before schema step 0006 gave trace heads a service: the
+    /// span's `span_core` row names `service`, and the trace's `trace_heads` row has none. Only the store holds the
+    /// trace.
+    pub fn store_before_the_service_step(&self, entry: &SpanEntry, service: &str) {
+        let lsn = Lsn::new(900);
+        let mut core = span_core_row(entry, lsn, NOW);
+        set_core_columns(&mut core, &[("service_name", text(service))]);
+        self.store.insert(TableId::SpanCore, core);
+        let head = trace_head_row(entry, HeadKind::Root, lsn, NOW);
+        self.store.insert(TableId::TraceHeads, head);
+        for row in trace_stats_rows(std::slice::from_ref(entry), lsn) {
+            self.store.insert(TableId::TraceStats, row);
+        }
+    }
+
     /// Makes a frame of spans durable (the ack) without stage B applying it.
     pub fn ack_only(&mut self, spans: Vec<SpanEntry>) -> Lsn {
         let received_at = self.clock.wall_now();
@@ -652,6 +667,28 @@ impl World {
         self.index = index;
         self.writer = writer;
     }
+}
+
+/// Four traces in the store, 40 to 10 ms before [`NOW`], each span's service written as the shipper writes it:
+/// 1. its root span 10 is go-orders-service's;
+/// 2. its root span 20 is billing's;
+/// 3. its root span 30 is billing's, and its child span 31 is go-orders-service's;
+/// 4. stored before schema step 0006: its root span 40 is go-orders-service's, and its head row has no service.
+pub fn four_services() -> World {
+    let mut world = World::new(100);
+    let at = |ms: i64| NOW.saturating_add_micros(ms * 1_000);
+    let served = |world: &mut World, entry: SpanEntry, service: &str| {
+        world.set_stored_columns(&entry, vec![("service_name", text(service))]);
+        entry
+    };
+    let first = served(&mut world, span(1, 10, 0, at(-40)), "go-orders-service");
+    let second = served(&mut world, span(2, 20, 0, at(-30)), "billing");
+    let third = served(&mut world, span(3, 30, 0, at(-20)), "billing");
+    let child = served(&mut world, span(3, 31, 30, at(-19)), "go-orders-service");
+    world.ack(vec![first, second, third, child]);
+    world.settle();
+    world.store_before_the_service_step(&span(4, 40, 0, at(-10)), "go-orders-service");
+    world
 }
 
 fn frame_lsn(frame: &Frame) -> Lsn {

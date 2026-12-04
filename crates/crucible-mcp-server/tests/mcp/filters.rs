@@ -13,7 +13,7 @@ use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::world::{NOW, World, project};
+use crate::world::{NOW, World, four_services, project, trace};
 use crate::{Client, cursor_keys, key, keys, mcp, run};
 
 const DAY: i64 = 86_400_000_000;
@@ -164,5 +164,39 @@ fn one_invalid_filter_is_refused_alike_by_every_surface() {
             let listed = client.output("list_spans", arguments(&filter)).await;
             assert!(listed["data"].is_array(), "{listed:#}");
         }
+    });
+}
+
+/// The service member keeps on `list_traces` the traces whose head span is the service's, as the REST trace list
+/// does, and on `list_spans` every span of the service; each trace row carries its head span's service.
+#[test]
+fn the_service_member_tests_the_head_span_of_a_trace_and_each_span() {
+    run(|env| async move {
+        let world = four_services();
+        let server = mcp(&env, &world);
+        let mut client = Client::modern(&server, &key(1));
+        let orders = json!({ "service_name": ["go-orders-service"] });
+        let ids = |page: &Value, name: &str| -> Vec<String> {
+            page["data"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{page:#}"))
+                .iter()
+                .map(|row| row[name].as_str().unwrap().to_owned())
+                .collect()
+        };
+
+        let traces = client.output("list_traces", arguments(&orders)).await;
+        assert_eq!(ids(&traces, "trace_id"), [trace(1).to_string()]);
+        assert_eq!(traces["data"][0]["service_name"], "go-orders-service");
+        let spans = client.output("list_spans", arguments(&orders)).await;
+        assert_eq!(
+            ids(&spans, "span_id"),
+            ["0000000000000028", "000000000000001f", "000000000000000a"]
+        );
+        let all = client.output("list_traces", arguments(&json!({}))).await;
+        assert_eq!(
+            ids(&all, "service_name"),
+            ["", "billing", "billing", "go-orders-service"]
+        );
     });
 }

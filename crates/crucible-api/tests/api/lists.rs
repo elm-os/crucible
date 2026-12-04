@@ -9,7 +9,7 @@ use crucible_recent::SpanEntry;
 use crucible_records::{Level, ObservationType, Timestamp};
 use serde_json::Value;
 
-use crate::world::{NOW, World, span, text, trace};
+use crate::world::{NOW, World, four_services, span, text, trace};
 use crate::{api, api_without_store, get, path, run, window};
 
 const SECOND: i64 = 1_000_000;
@@ -204,6 +204,49 @@ fn the_span_list_and_the_trace_filters_answer_with_their_wire_shapes() {
         assert_eq!(spans.body["data"][0]["service_name"], Value::Null);
         assert_eq!(spans.body["data"][0]["service_version"], Value::Null);
         assert_whole(&spans.body);
+    });
+}
+
+/// `service_name` on the trace list tests the head span's service: it keeps trace 1 and drops the trace headed by
+/// a billing span, the trace whose only span of the service is a child, and the trace whose head row was written
+/// before heads carried a service. On the span list it tests each span's own. Each trace row carries its head
+/// span's service, empty while only the recent index holds the head.
+#[test]
+fn the_service_filter_tests_the_head_span_of_a_trace_and_each_span() {
+    run(|env| async move {
+        let mut world = four_services();
+        let api = api(&env, &world);
+        let orders = "&service_name=go-orders-service";
+
+        let traces = get(&api, &uri("/traces", orders)).await;
+        assert_eq!(traces.status, StatusCode::OK, "{:#}", traces.body);
+        assert_eq!(
+            field(&traces.body["data"], "trace_id"),
+            [trace(1).to_string()]
+        );
+        assert_eq!(traces.body["data"][0]["service_name"], "go-orders-service");
+        assert_whole(&traces.body);
+        let spans = get(&api, &uri("/spans", orders)).await;
+        assert_eq!(spans.status, StatusCode::OK, "{:#}", spans.body);
+        assert_eq!(
+            field(&spans.body["data"], "span_id"),
+            ["0000000000000028", "000000000000001f", "000000000000000a"]
+        );
+
+        let all = get(&api, &uri("/traces", "")).await;
+        assert_eq!(
+            field(&all.body["data"], "service_name"),
+            ["", "billing", "billing", "go-orders-service"]
+        );
+        let recent = span(5, 50, 0, NOW.saturating_add_micros(-1_000));
+        world.set_stored_columns(&recent, vec![("service_name", text("go-orders-service"))]);
+        world.ack(vec![recent]);
+        let newest = get(&api, &uri("/traces", "&limit=1")).await;
+        assert_eq!(
+            field(&newest.body["data"], "trace_id"),
+            [trace(5).to_string()]
+        );
+        assert_eq!(newest.body["data"][0]["service_name"], "");
     });
 }
 

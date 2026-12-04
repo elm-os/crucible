@@ -86,7 +86,7 @@ mod tests {
     // The lists take the filter as query parameters, so a member added to one must be added to the others.
     #[test]
     fn the_lists_take_every_member_of_the_filter_as_a_parameter() {
-        assert_eq!(members().len(), 10);
+        assert_eq!(members().len(), 11);
         let paging = ["from", "to", "limit", "cursor"].map(str::to_owned);
         let mut spans = names(SpanListParams::into_params(|| None));
         for name in &paging {

@@ -209,7 +209,7 @@ fn filter_at_caps(text: &[TextField], tags: usize, metadata: bool, types: bool) 
 
 /// A trace list filter: `text[i]` values in the i-th text member, `tags` tags, every level, and either observation
 /// types or `metadata` entries (the trace list tests one span table).
-fn trace_filter(text: &[usize; 5], tags: usize, types: bool, metadata: usize) -> Filter {
+fn trace_filter(text: &[usize; 6], tags: usize, types: bool, metadata: usize) -> Filter {
     let mut all: Vec<Filter> = TEXT_FIELDS
         .iter()
         .zip(text)
@@ -231,12 +231,13 @@ fn trace_filter(text: &[usize; 5], tags: usize, types: bool, metadata: usize) ->
     Filter::And(all)
 }
 
-const TEXT_FIELDS: [TextField; 5] = [
+const TEXT_FIELDS: [TextField; 6] = [
     TextField::Environment,
     TextField::Release,
     TextField::Version,
     TextField::UserId,
     TextField::SessionId,
+    TextField::ServiceName,
 ];
 
 #[test]
@@ -272,19 +273,19 @@ fn trace_plans_fit_one_request() {
         // observation types, never both. Its members hold at most TRACE_LIST_MAX_VALUES values together,
         // spread here so that padding costs the most.
         for types in [true, false] {
-            let filter = trace_filter(&[65, 65, 65, 41, 0], TRACE_LIST_MAX_TAGS, types, 0);
+            let filter = trace_filter(&[65, 65, 65, 0, 0, 41], TRACE_LIST_MAX_TAGS, types, 0);
             assert_eq!(filter.values(), TRACE_LIST_MAX_VALUES);
             budget.plan(
                 "filtered_trace_list",
                 filtered_trace_list(s, hour(), &c, caller, request(cursor, None), &filter),
             );
         }
-        let filter = trace_filter(&[65, 65, 65, 0, 0], TRACE_LIST_MAX_TAGS, false, 41);
+        let filter = trace_filter(&[65, 65, 65, 0, 0, 0], TRACE_LIST_MAX_TAGS, false, 41);
         budget.plan(
             "filtered_trace_list",
             filtered_trace_list(s, hour(), &c, caller, request(cursor, None), &filter),
         );
-        let over = trace_filter(&[65, 65, 65, 42, 0], TRACE_LIST_MAX_TAGS, false, 0);
+        let over = trace_filter(&[65, 65, 65, 0, 0, 42], TRACE_LIST_MAX_TAGS, false, 0);
         assert_eq!(
             filtered_trace_list(s, hour(), &c, caller, request(cursor, None), &over),
             Err(PlanError::ListLength("filter"))
@@ -1012,7 +1013,7 @@ proptest! {
     /// deletions a read carries.
     #[test]
     fn trace_list_filters_within_their_cap_fit_one_request(
-        text in prop::array::uniform5(prop::sample::select(vec![0usize, 1, 2, 3, 5, 9, 17, 33, 64, 65, 100])),
+        text in prop::array::uniform6(prop::sample::select(vec![0usize, 1, 2, 3, 5, 9, 17, 33, 64, 65, 100])),
         tags in 0..=TRACE_LIST_MAX_TAGS,
         metadata in prop::sample::select(vec![0usize, 1, 17, 33, 65, 100]),
         types in any::<bool>(),
